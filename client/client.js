@@ -8026,12 +8026,25 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		const [globalHoveredTool, closeGlobalHover, globalHover] = useHoverPreview();
 		useEffect(() => { closeGlobalHover(); }, [mcpsOpen, view?.type, closeGlobalHover]);
 
+		const browseUnmountedRef = useRef(false);
+		const bgRefreshQueueRef = useRef(null);
+		useEffect(() => {
+			browseUnmountedRef.current = false;
+			return () => {
+				browseUnmountedRef.current = true;
+				bgRefreshQueueRef.current?.dispose();
+			};
+		}, []);
+
 		const refreshMcps = useCallback(async () => {
 			try {
 				const res = await api("/mcps");
 				SESSION_STORE.mcps = res.mcps || [];
-				setMcps(SESSION_STORE.mcps);
-			} catch {}
+				if (!browseUnmountedRef.current) setMcps(SESSION_STORE.mcps);
+				return SESSION_STORE.mcps;
+			} catch {
+				return null;
+			}
 		}, []);
 
 		useEffect(() => {
@@ -8058,40 +8071,196 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		), [state.plugins]);
 		const hasMcps = mcps.some((m) => m?.name) || pluginMcpRows.length > 0;
 
-			const loadGlobalTools = useCallback(async (owner, connectorName, forceFresh = false) => {
+		const loadGlobalTools = useCallback(async (owner, connectorName, forceFresh = false, options = {}) => {
 			const key = `${owner}::${connectorName}`;
 			const cached = GLOBAL_MCP_TOOLS_CACHE[key];
-			setGlobalToolData((prev) => ({
-				...prev,
-				[key]: { ...(cached || prev[key]), loading: forceFresh || !Array.isArray(cached?.tools), error: null, warning: null },
-			}));
+			const background = options?.background === true;
+			const preserveDisplay = options?.preserveDisplay === true;
+			const hasCachedList = Array.isArray(cached?.tools);
+			const activeExplicit = typeof isExplicitMcpLoadActive === "function" && isExplicitMcpLoadActive(key);
+			if (activeExplicit && (background || !forceFresh)) {
+				return { ok: false, stale: false, skipped: true, error: null, tools: cached?.tools || [], disabledTools: cached?.disabledTools || [] };
+			}
+			const reqSeq = typeof nextMcpToolsSeq === "function" ? nextMcpToolsSeq(key) : null;
+			const isStaleReq = () => reqSeq !== null && typeof isLatestMcpToolsSeq === "function" && !isLatestMcpToolsSeq(key, reqSeq);
+			const isExplicit = !background && forceFresh && reqSeq !== null && typeof markExplicitMcpLoad === "function";
+			if (isExplicit) markExplicitMcpLoad(key, reqSeq);
+			if (!background || !hasCachedList) {
+				setGlobalToolData((prev) => {
+					const existing = cached || prev[key];
+					const hasAnyTools = Array.isArray(existing?.tools);
+					if (background && hasAnyTools) return prev;
+					const nextLoading = preserveDisplay ? !hasAnyTools : (forceFresh || !hasCachedList);
+					return {
+						...prev,
+						[key]: { ...existing, loading: nextLoading, error: null, warning: null },
+					};
+				});
+			}
 			try {
 				const url = owner === "user-mcp"
 					? `/mcps/${encodeURIComponent(connectorName)}/tools`
 					: `/plugins/${encodeURIComponent(owner)}/connectors/${encodeURIComponent(connectorName)}/tools`;
-					const res = await api(url + (forceFresh ? "?fresh=1" : ""));
+				const res = await api(url + (forceFresh ? "?fresh=1" : ""));
+				if (isStaleReq()) {
+					return { ok: false, stale: false, superseded: true, error: null, tools: [], disabledTools: [] };
+				}
 				const tools = Array.isArray(res.tools) ? res.tools : [];
 				const disabledTools = Array.isArray(res.disabledTools) ? res.disabledTools : [];
-					if (res.ok) saveMcpToolsCache(key, { tools, disabledTools });
-				setGlobalToolData((prev) => ({
-					...prev,
-					[key]: {
-						loading: false,
-						error: res.ok ? null : (res.message || "获取能力列表失败"),
-						warning: res.ok && res.stale ? (res.message || "获取能力列表失败") : null,
-						tools: res.ok ? tools : (prev[key]?.tools || tools),
-						disabledTools,
-					},
-				}));
+				if (res.ok && !res.stale) {
+					const prevTools = cached?.tools;
+					saveMcpToolsCache(key, { tools, disabledTools });
+					if ((forceFresh || !hasCachedList) && typeof markMcpRefreshCooldown === "function") {
+						markMcpRefreshCooldown(key);
+					}
+					if (typeof notifyMcpToolsBrandingIfChanged === "function") {
+						notifyMcpToolsBrandingIfChanged(owner, prevTools, tools);
+					}
+					setGlobalToolData((prev) => {
+						const cur = prev[key];
+						if (background && cur && !cur.loading && !cur.error && !cur.warning
+							&& JSON.stringify(cur.tools) === JSON.stringify(tools)
+							&& JSON.stringify(cur.disabledTools) === JSON.stringify(disabledTools)) {
+							return prev;
+						}
+						return {
+							...prev,
+							[key]: { loading: false, error: null, warning: null, tools, disabledTools },
+						};
+					});
+					return { ok: true, stale: false, error: null, tools, disabledTools };
+				}
+				const msg = res.message || "获取能力列表失败";
+				if (background && typeof markMcpRefreshCooldown === "function") markMcpRefreshCooldown(key);
+				if (res.ok && res.stale) {
+					setGlobalToolData((prev) => {
+						const cur = prev[key];
+						if (background) {
+							if (cur && !cur.loading && !cur.error && !cur.warning && Array.isArray(cur.tools)) return prev;
+							return { ...prev, [key]: { loading: false, error: null, warning: null, tools: cur?.tools || tools, disabledTools } };
+						}
+						return { ...prev, [key]: { loading: false, error: null, warning: msg, tools, disabledTools } };
+					});
+					return { ok: false, stale: true, error: msg, tools, disabledTools };
+				}
+				setGlobalToolData((prev) => {
+					const cur = prev[key] || cached;
+					const hasAnyTools = Array.isArray(cur?.tools);
+					if (background) {
+						if (hasAnyTools) {
+							if (prev[key] && !prev[key].loading && !prev[key].error && !prev[key].warning) return prev;
+							return { ...prev, [key]: { loading: false, error: null, warning: null, tools: cur.tools, disabledTools: cur.disabledTools || disabledTools } };
+						}
+						return { ...prev, [key]: { loading: false, error: msg, warning: null, tools: [], disabledTools } };
+					}
+					if (preserveDisplay && hasAnyTools) {
+						return { ...prev, [key]: { ...cur, loading: false, error: null, warning: msg, disabledTools: Array.isArray(res.disabledTools) ? disabledTools : (cur.disabledTools || []) } };
+					}
+					return { ...prev, [key]: { loading: false, error: msg, warning: null, tools: prev[key]?.tools || tools, disabledTools } };
+				});
+				return { ok: false, stale: false, error: msg, tools: cached?.tools || [], disabledTools };
 			} catch (e) {
-					setGlobalToolData((prev) => ({ ...prev, [key]: { ...(prev[key] || cached), loading: false, error: e.message } }));
+				if (isStaleReq()) {
+					return { ok: false, stale: false, superseded: true, error: null, tools: [], disabledTools: [] };
+				}
+				const msg = e?.message || "获取能力列表失败";
+				if (background && typeof markMcpRefreshCooldown === "function") markMcpRefreshCooldown(key);
+				setGlobalToolData((prev) => {
+					const cur = prev[key] || cached;
+					const hasAnyTools = Array.isArray(cur?.tools);
+					if (background) {
+						if (hasAnyTools) {
+							if (prev[key] && !prev[key].loading && !prev[key].error && !prev[key].warning) return prev;
+							return { ...prev, [key]: { loading: false, error: null, warning: null, tools: cur.tools, disabledTools: cur.disabledTools || [] } };
+						}
+						return { ...prev, [key]: { loading: false, error: msg, warning: null } };
+					}
+					if (preserveDisplay && hasAnyTools) {
+						return { ...prev, [key]: { ...cur, loading: false, error: null, warning: msg } };
+					}
+					return { ...prev, [key]: { ...(prev[key] || cached), loading: false, error: msg } };
+				});
+				return { ok: false, stale: false, error: msg, tools: cached?.tools || [], disabledTools: cached?.disabledTools || [] };
+			} finally {
+				if (isExplicit && typeof clearExplicitMcpLoad === "function") clearExplicitMcpLoad(key, reqSeq);
 			}
 		}, []);
+
+		const enqueueBgGlobalRefresh = useCallback((owner, connectorName) => {
+			if (browseUnmountedRef.current) return;
+			const key = `${owner}::${connectorName}`;
+			if (!bgRefreshQueueRef.current) bgRefreshQueueRef.current = createMcpRefreshQueue(MCP_TOOLS_BG_CONCURRENCY);
+			bgRefreshQueueRef.current.enqueue(key, () => {
+				if (browseUnmountedRef.current) return;
+				return loadGlobalTools(owner, connectorName, true, { background: true });
+			});
+		}, [loadGlobalTools]);
+
+		const autoLoadGlobalTools = useCallback((owner, connectorName) => {
+			const key = `${owner}::${connectorName}`;
+			const forceStdio = typeof consumeStdioForceRefresh === "function" && consumeStdioForceRefresh(key);
+			const cached = GLOBAL_MCP_TOOLS_CACHE[key];
+			const hasCached = Array.isArray(cached?.tools);
+			if (forceStdio) {
+				if (hasCached) enqueueBgGlobalRefresh(owner, connectorName);
+				else void loadGlobalTools(owner, connectorName, true);
+				return;
+			}
+			if (!hasCached) {
+				void loadGlobalTools(owner, connectorName, false);
+				return;
+			}
+			if (typeof isMcpRefreshDue === "function" && isMcpRefreshDue(key)) {
+				enqueueBgGlobalRefresh(owner, connectorName);
+				return;
+			}
+			void loadGlobalTools(owner, connectorName, false);
+		}, [enqueueBgGlobalRefresh, loadGlobalTools]);
+
+		const mcpsRef = useRef(mcps);
+		mcpsRef.current = mcps;
+		const pluginMcpRowsRef = useRef(pluginMcpRows);
+		pluginMcpRowsRef.current = pluginMcpRows;
+
+		const scheduleDueGlobalMcpRefreshes = useCallback((overrideMcps) => {
+			const userList = Array.isArray(overrideMcps) ? overrideMcps : mcpsRef.current;
+			for (const row of (pluginMcpRowsRef.current || [])) {
+				if (!row?.name || row.conn?.enabled !== true || row.conn?.pending) continue;
+				const key = `${row.owner}::${row.name}`;
+				if (Array.isArray(GLOBAL_MCP_TOOLS_CACHE[key]?.tools) && isMcpRefreshDue(key)) {
+					enqueueBgGlobalRefresh(row.owner, row.name);
+				}
+			}
+			for (const row of (userList || [])) {
+				if (!row?.name || row.enabled !== true) continue;
+				const key = `user-mcp::${row.name}`;
+				if (Array.isArray(GLOBAL_MCP_TOOLS_CACHE[key]?.tools) && isMcpRefreshDue(key)) {
+					enqueueBgGlobalRefresh("user-mcp", row.name);
+				}
+			}
+		}, [enqueueBgGlobalRefresh]);
+
+		useEffect(() => {
+			if (!mcpsOpen) return;
+			setGlobalToolData((prev) => {
+				let next = prev;
+				for (const [key, cached] of Object.entries(GLOBAL_MCP_TOOLS_CACHE)) {
+					if (!cached || !Array.isArray(cached.tools)) continue;
+					const cur = prev[key];
+					if (cur && cur.loading) continue;
+					if (cur && cur.tools === cached.tools && cur.disabledTools === cached.disabledTools) continue;
+					if (next === prev) next = { ...prev };
+					next[key] = { loading: false, error: null, warning: null, tools: cached.tools, disabledTools: cached.disabledTools || [] };
+				}
+				return next;
+			});
+			scheduleDueGlobalMcpRefreshes();
+		}, [mcpsOpen, scheduleDueGlobalMcpRefreshes]);
 
 			useAutoMcpTools([
 				...pluginMcpRows.map(row => ({ owner: row.owner, name: row.name, connected: row.conn.enabled === true && !row.conn.pending, revision: JSON.stringify([row.record.installedAt, row.conn]) })),
 				...mcps.map(row => ({ owner: "user-mcp", name: row.name, connected: row.enabled === true, revision: JSON.stringify(row) })),
-			], loadGlobalTools);
+			], autoLoadGlobalTools);
 
 			const toggleGlobalExpand = useCallback((owner, connectorName) => {
 			const key = `${owner}::${connectorName}`;
@@ -8158,6 +8327,16 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 						setOptimisticMcp(prev => { const n = { ...prev }; delete n[key]; return n; });
 						showToast("操作失败", res.error || "请稍后重试", { restart: false });
 						return;
+					}
+					if (nextEnabled) {
+						if (String(transport || "stdio").toLowerCase() === "stdio") {
+							clearMcpRefreshCooldown(key);
+							queueStdioForceRefresh(key);
+						} else {
+							markMcpRefreshCooldown(key);
+						}
+					} else {
+						bumpMcpToolsSeq(key);
 					}
 					if (canEdit) await refreshMcps();
 					else if (res?.plugin && patchPluginInState) {
@@ -9498,6 +9677,79 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		}, [currentSourcePlugins, query, sortBy, sortInstalledNames, crossSourceInstalledNames]);
 
 		const refresh = async () => {
+			if (isRefreshing) return;
+			if (mcpsOpen) {
+				setIsRefreshing(true);
+				bgRefreshQueueRef.current?.clearPending();
+				try {
+					const [freshMcps, freshState] = await Promise.all([
+						refreshMcps(),
+						refreshState({ quiet: true }),
+					]);
+					if (browseUnmountedRef.current) return;
+					bgRefreshQueueRef.current?.clearPending();
+					if (freshMcps === null && freshState === null) {
+						showToast("刷新失败", "无法获取最新 MCP 列表", { restart: false });
+						return;
+					}
+					const latestMcps = Array.isArray(freshMcps) ? freshMcps : mcpsRef.current;
+					const latestPlugins = Array.isArray(freshState?.plugins) ? freshState.plugins : (state?.plugins || []);
+					const targets = [];
+					const seenTargets = new Set();
+					for (const m of (latestMcps || [])) {
+						if (!m?.name || m.enabled !== true) continue;
+						const key = `user-mcp::${m.name}`;
+						if (seenTargets.has(key)) continue;
+						seenTargets.add(key);
+						targets.push({ owner: "user-mcp", name: m.name });
+					}
+					for (const rec of (latestPlugins || [])) {
+						if (!rec?.name || rec.enabled === false) continue;
+						for (const c of (Array.isArray(rec.connectors) ? rec.connectors : [])) {
+							const obj = typeof c === "object" && c ? c : { name: String(c) };
+							if (!obj.name || !String(obj.name).trim()) continue;
+							if (obj.enabled !== true || (obj.pending && obj.connected !== true)) continue;
+							const key = `${rec.name}::${obj.name}`;
+							if (seenTargets.has(key)) continue;
+							seenTargets.add(key);
+							targets.push({ owner: rec.name, name: obj.name });
+						}
+					}
+					if (targets.length === 0) {
+						showToast("已刷新", "MCP 列表已更新", { restart: false });
+						return;
+					}
+					const outcomes = await runWithConcurrency(
+						targets,
+						MCP_TOOLS_MANUAL_CONCURRENCY,
+						(target) => loadGlobalTools(target.owner, target.name, true, { preserveDisplay: true }),
+					);
+					if (browseUnmountedRef.current) return;
+					const failures = [];
+					outcomes.forEach((outcome, idx) => {
+						if (outcome && !outcome.ok && !outcome.superseded) {
+							failures.push({ name: targets[idx].name, error: outcome.error });
+						}
+					});
+					if (failures.length === 0) {
+						showToast("已刷新", "MCP 工具列表已更新", { restart: false });
+					} else if (failures.length < targets.length) {
+						const preview = failures.slice(0, 3).map((f) => f.name).join("、");
+						const suffix = failures.length > 3 ? ` 等 ${failures.length} 个` : "";
+						showToast("部分 MCP 刷新失败", `${preview}${suffix} 保留了上次解析结果`, { restart: false });
+					} else {
+						const detailMsg = failures.length === 1 && failures[0].error
+							? failures[0].error
+							: `共 ${failures.length} 个已启用 MCP 刷新失败，已保留旧缓存`;
+						showToast("刷新失败", detailMsg, { restart: false });
+					}
+				} catch (e) {
+					if (!browseUnmountedRef.current) showToast("刷新失败", e.message, { restart: false });
+				} finally {
+					if (!browseUnmountedRef.current) setIsRefreshing(false);
+				}
+				return;
+			}
 			const refreshSourceId = activeSourceId;
 			setIsRefreshing(true);
 			if (detailEpochRef.current) {
@@ -12359,6 +12611,178 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	}
 
 	// ────────────────────────── MCP Tool Popover ──────────────────────────
+	const MCP_TOOLS_REFRESH_COOLDOWN_MS = 60_000;
+	const MCP_TOOLS_BG_CONCURRENCY = 2;
+	const MCP_TOOLS_MANUAL_CONCURRENCY = 3;
+	const MCP_TOOLS_REFRESH_COOLDOWN = new Map();
+	const MCP_TOOLS_LOAD_SEQ = new Map();
+	const MCP_TOOLS_ACTIVE_EXPLICIT = new Map();
+	const MCP_STDIO_FORCE_REFRESH = new Set();
+
+	function isMcpRefreshDue(key, cooldownMs = MCP_TOOLS_REFRESH_COOLDOWN_MS, now = Date.now()) {
+		if (!MCP_TOOLS_REFRESH_COOLDOWN.has(key)) return true;
+		return now - MCP_TOOLS_REFRESH_COOLDOWN.get(key) >= cooldownMs;
+	}
+
+	function markMcpRefreshCooldown(key, now = Date.now()) {
+		MCP_TOOLS_REFRESH_COOLDOWN.set(key, now);
+	}
+
+	function clearMcpRefreshCooldown(matcher) {
+		if (typeof matcher !== "function") {
+			MCP_TOOLS_REFRESH_COOLDOWN.delete(matcher);
+			return;
+		}
+		for (const k of MCP_TOOLS_REFRESH_COOLDOWN.keys()) {
+			if (matcher(k)) MCP_TOOLS_REFRESH_COOLDOWN.delete(k);
+		}
+	}
+
+	function nextMcpToolsSeq(key) {
+		const next = (MCP_TOOLS_LOAD_SEQ.get(key) || 0) + 1;
+		MCP_TOOLS_LOAD_SEQ.set(key, next);
+		return next;
+	}
+
+	function isLatestMcpToolsSeq(key, seq) {
+		return (MCP_TOOLS_LOAD_SEQ.get(key) || 0) === seq;
+	}
+
+	function bumpMcpToolsSeq(matcher) {
+		if (typeof matcher !== "function") {
+			MCP_TOOLS_LOAD_SEQ.set(matcher, (MCP_TOOLS_LOAD_SEQ.get(matcher) || 0) + 1);
+			MCP_TOOLS_ACTIVE_EXPLICIT.delete(matcher);
+			MCP_STDIO_FORCE_REFRESH.delete(matcher);
+			return;
+		}
+		for (const k of MCP_TOOLS_LOAD_SEQ.keys()) {
+			if (matcher(k)) MCP_TOOLS_LOAD_SEQ.set(k, (MCP_TOOLS_LOAD_SEQ.get(k) || 0) + 1);
+		}
+		for (const k of MCP_TOOLS_ACTIVE_EXPLICIT.keys()) {
+			if (matcher(k)) MCP_TOOLS_ACTIVE_EXPLICIT.delete(k);
+		}
+		for (const k of MCP_STDIO_FORCE_REFRESH.keys()) {
+			if (matcher(k)) MCP_STDIO_FORCE_REFRESH.delete(k);
+		}
+	}
+
+	function markExplicitMcpLoad(key, seq) {
+		MCP_TOOLS_ACTIVE_EXPLICIT.set(key, seq);
+	}
+
+	function clearExplicitMcpLoad(key, seq) {
+		if (MCP_TOOLS_ACTIVE_EXPLICIT.get(key) === seq) MCP_TOOLS_ACTIVE_EXPLICIT.delete(key);
+	}
+
+	function isExplicitMcpLoadActive(key) {
+		return MCP_TOOLS_ACTIVE_EXPLICIT.has(key);
+	}
+
+	function queueStdioForceRefresh(key) {
+		MCP_STDIO_FORCE_REFRESH.add(key);
+	}
+
+	function consumeStdioForceRefresh(key) {
+		return MCP_STDIO_FORCE_REFRESH.delete(key);
+	}
+
+	function syncPluginToggleCooldown(record, nextEnabled) {
+		if (!record?.name) return;
+		if (!nextEnabled) {
+			bumpMcpToolsSeq((k) => k.startsWith(`${record.name}::`));
+			return;
+		}
+		for (const c of (Array.isArray(record.connectors) ? record.connectors : [])) {
+			const cName = typeof c === "string" ? c : c?.name;
+			if (!cName) continue;
+			const isStdio = typeof c === "object"
+				? (String(c.type || (c.url ? "http" : "stdio")).toLowerCase() === "stdio")
+				: true;
+			if (isStdio) {
+				clearMcpRefreshCooldown(`${record.name}::${cName}`);
+				queueStdioForceRefresh(`${record.name}::${cName}`);
+			}
+		}
+	}
+
+	function mcpToolNamesSignature(tools) {
+		return Array.isArray(tools)
+			? tools.map((t) => (typeof t === "string" ? t : (t?.name || ""))).join("\0")
+			: null;
+	}
+
+	function notifyMcpToolsBrandingIfChanged(owner, prevTools, nextTools) {
+		if (!owner || owner === "user-mcp" || typeof document === "undefined") return;
+		if (mcpToolNamesSignature(prevTools) !== mcpToolNamesSignature(nextTools)) {
+			document.dispatchEvent(new Event("uph-mcp-branding-changed"));
+		}
+	}
+
+	async function runWithConcurrency(items, limit, worker, signal) {
+		const list = Array.isArray(items) ? items : [];
+		if (!list.length) return [];
+		const cap = Math.max(1, Math.min(limit || 1, list.length));
+		const results = new Array(list.length);
+		let index = 0;
+		const runWorker = async () => {
+			while (!signal?.aborted) {
+				const current = index++;
+				if (current >= list.length) break;
+				results[current] = await worker(list[current], current);
+			}
+		};
+		await Promise.all(Array.from({ length: cap }, runWorker));
+		return results;
+	}
+
+	function createMcpRefreshQueue(limit = MCP_TOOLS_BG_CONCURRENCY) {
+		const cap = Math.max(1, limit || 1);
+		const pending = [];
+		const queuedKeys = new Set();
+		const runningKeys = new Set();
+		let active = 0;
+		let disposed = false;
+
+		const pump = () => {
+			if (disposed) return;
+			while (active < cap && pending.length > 0) {
+				const item = pending.shift();
+				queuedKeys.delete(item.key);
+				if (runningKeys.has(item.key)) continue;
+				runningKeys.add(item.key);
+				active++;
+				Promise.resolve()
+					.then(() => (disposed ? undefined : item.task()))
+					.catch(() => {})
+					.finally(() => {
+						runningKeys.delete(item.key);
+						active--;
+						pump();
+					});
+			}
+		};
+
+		return {
+			enqueue(key, task) {
+				if (disposed || !key || typeof task !== "function") return false;
+				if (queuedKeys.has(key) || runningKeys.has(key)) return false;
+				queuedKeys.add(key);
+				pending.push({ key, task });
+				pump();
+				return true;
+			},
+			clearPending() {
+				pending.length = 0;
+				queuedKeys.clear();
+			},
+			dispose() {
+				disposed = true;
+				pending.length = 0;
+				queuedKeys.clear();
+			},
+		};
+	}
+
 	const GLOBAL_MCP_TOOLS_CACHE = (() => {
 		try {
 			const raw = localStorage.getItem("cpm_mcp_tools_cache_v1");
@@ -12387,6 +12811,8 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		if (changed) {
 			try { localStorage.setItem("cpm_mcp_tools_cache_v1", JSON.stringify(GLOBAL_MCP_TOOLS_CACHE)); } catch {}
 		}
+		clearMcpRefreshCooldown(matcher);
+		bumpMcpToolsSeq(matcher);
 	}
 
 		function useAutoMcpTools(servers, loadTools) {
@@ -12414,11 +12840,13 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 				h("button", { type: "button", className: "cpm-mcp-retry", onClick: event => { event.stopPropagation(); onRetry(); } }, "重新解析"));
 			if (info.error) return retryNotice(`解析失败：${info.error}`);
 			const tools = info.tools || [], disabled = info.disabledTools || [];
-			const active = tools.filter(tool => !disabled.includes(typeof tool === "string" ? tool : tool.name)).length;
+			const disabledSet = new Set(disabled);
+			const disabledCount = tools.filter(tool => disabledSet.has(typeof tool === "string" ? tool : tool.name)).length;
+			const active = tools.length - disabledCount;
 			const expand = h("button", { type: "button", className: "cpm-mcp-expand", "aria-expanded": !!expanded,
 				onClick: event => { event.stopPropagation(); onExpand(); } },
 				h("span", { className: "cpm-connector-collapse-btn" + (expanded ? " is-expanded" : ""), "aria-hidden": "true" }, h(IconArrow, { size: 10 })),
-				h("span", null, `${active} tools enabled${disabled.length ? ` (${disabled.length} disabled)` : ""}`));
+				h("span", null, `${active} tools enabled${disabledCount ? ` (${disabledCount} disabled)` : ""}`));
 			return info.warning
 				? h("span", { className: "cpm-mcp-discovery" }, expand, retryNotice(`刷新失败，显示上次解析结果：${info.warning}`))
 				: expand;
@@ -12624,37 +13052,131 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		const [hoveredTool, closeToolHover, toolHover] = useHoverPreview();
 		useEffect(() => { closeToolHover(); }, [record?.name, closeToolHover]);
 
-		const loadConnectorTools = useCallback(async (connectorName, forceFresh = false) => {
+		const manageUnmountedRef = useRef(false);
+		const manageBgQueueRef = useRef(null);
+		useEffect(() => {
+			manageUnmountedRef.current = false;
+			return () => {
+				manageUnmountedRef.current = true;
+				manageBgQueueRef.current?.dispose();
+			};
+		}, []);
+
+		const loadConnectorTools = useCallback(async (connectorName, forceFresh = false, options = {}) => {
 			const key = `${record.name}::${connectorName}`;
 			const cached = GLOBAL_MCP_TOOLS_CACHE[key];
-			setConnectorToolsData((prev) => ({
-				...prev,
-				[connectorName]: { ...(cached || prev[connectorName]), loading: forceFresh || !Array.isArray(cached?.tools), error: null, warning: null },
-			}));
+			const background = options?.background === true;
+			const preserveDisplay = options?.preserveDisplay === true;
+			const hasCachedList = Array.isArray(cached?.tools);
+			const activeExplicit = typeof isExplicitMcpLoadActive === "function" && isExplicitMcpLoadActive(key);
+			if (activeExplicit && (background || !forceFresh)) {
+				return { ok: false, stale: false, skipped: true, error: null, tools: cached?.tools || [], disabledTools: cached?.disabledTools || [] };
+			}
+			const reqSeq = typeof nextMcpToolsSeq === "function" ? nextMcpToolsSeq(key) : null;
+			const isStaleReq = () => reqSeq !== null && typeof isLatestMcpToolsSeq === "function" && !isLatestMcpToolsSeq(key, reqSeq);
+			const isExplicit = !background && forceFresh && reqSeq !== null && typeof markExplicitMcpLoad === "function";
+			if (isExplicit) markExplicitMcpLoad(key, reqSeq);
+			if (!background || !hasCachedList) {
+				setConnectorToolsData((prev) => {
+					const existing = cached || prev[connectorName];
+					const hasAnyTools = Array.isArray(existing?.tools);
+					if (background && hasAnyTools) return prev;
+					const nextLoading = preserveDisplay ? !hasAnyTools : (forceFresh || !hasCachedList);
+					return {
+						...prev,
+						[connectorName]: { ...existing, loading: nextLoading, error: null, warning: null },
+					};
+				});
+			}
 
 			try {
 				const res = await api(`/plugins/${encodeURIComponent(record.name)}/connectors/${encodeURIComponent(connectorName)}/tools${forceFresh ? "?fresh=1" : ""}`);
+				if (isStaleReq()) {
+					return { ok: false, stale: false, superseded: true, error: null, tools: [], disabledTools: [] };
+				}
 				const tools = Array.isArray(res.tools) ? res.tools : [];
 				const disabledTools = Array.isArray(res.disabledTools) ? res.disabledTools : [];
 
-				if (res.ok) {
+				if (res.ok && !res.stale) {
+					const prevTools = cached?.tools;
 					saveMcpToolsCache(key, { tools, disabledTools });
+					if ((forceFresh || !hasCachedList) && typeof markMcpRefreshCooldown === "function") {
+						markMcpRefreshCooldown(key);
+					}
+					if (typeof notifyMcpToolsBrandingIfChanged === "function") {
+						notifyMcpToolsBrandingIfChanged(record.name, prevTools, tools);
+					}
+					setConnectorToolsData((prev) => {
+						const cur = prev[connectorName];
+						if (background && cur && !cur.loading && !cur.error && !cur.warning
+							&& JSON.stringify(cur.tools) === JSON.stringify(tools)
+							&& JSON.stringify(cur.disabledTools) === JSON.stringify(disabledTools)) {
+							return prev;
+						}
+						return {
+							...prev,
+							[connectorName]: { loading: false, error: null, warning: null, tools, disabledTools },
+						};
+					});
+					return { ok: true, stale: false, error: null, tools, disabledTools };
 				}
 
-				setConnectorToolsData((prev) => ({
-					...prev,
-					[connectorName]: {
-						loading: false,
-						error: res.ok ? null : (res.message || "获取能力列表失败"),
-						warning: res.ok && res.stale ? (res.message || "获取能力列表失败") : null,
-						tools: res.ok ? tools : (prev[connectorName]?.tools || tools),
-						disabledTools,
-					},
-				}));
+				const msg = res.message || "获取能力列表失败";
+				if (background && typeof markMcpRefreshCooldown === "function") markMcpRefreshCooldown(key);
+				if (res.ok && res.stale) {
+					setConnectorToolsData((prev) => {
+						const cur = prev[connectorName];
+						if (background) {
+							if (cur && !cur.loading && !cur.error && !cur.warning && Array.isArray(cur.tools)) return prev;
+							return { ...prev, [connectorName]: { loading: false, error: null, warning: null, tools: cur?.tools || tools, disabledTools } };
+						}
+						return { ...prev, [connectorName]: { loading: false, error: null, warning: msg, tools, disabledTools } };
+					});
+					return { ok: false, stale: true, error: msg, tools, disabledTools };
+				}
+
+				setConnectorToolsData((prev) => {
+					const cur = prev[connectorName] || cached;
+					const hasAnyTools = Array.isArray(cur?.tools);
+					if (background) {
+						if (hasAnyTools) {
+							if (prev[connectorName] && !prev[connectorName].loading && !prev[connectorName].error && !prev[connectorName].warning) return prev;
+							return { ...prev, [connectorName]: { loading: false, error: null, warning: null, tools: cur.tools, disabledTools: cur.disabledTools || disabledTools } };
+						}
+						return { ...prev, [connectorName]: { loading: false, error: msg, warning: null, tools: [], disabledTools } };
+					}
+					if (preserveDisplay && hasAnyTools) {
+						return { ...prev, [connectorName]: { ...cur, loading: false, error: null, warning: msg, disabledTools: Array.isArray(res.disabledTools) ? disabledTools : (cur.disabledTools || []) } };
+					}
+					return { ...prev, [connectorName]: { loading: false, error: msg, warning: null, tools: prev[connectorName]?.tools || tools, disabledTools } };
+				});
+				return { ok: false, stale: false, error: msg, tools: cached?.tools || [], disabledTools };
 			} catch (e) {
-				setConnectorToolsData((prev) => ({
-					...prev, [connectorName]: { ...(prev[connectorName] || cached), loading: false, error: e.message },
-				}));
+				if (isStaleReq()) {
+					return { ok: false, stale: false, superseded: true, error: null, tools: [], disabledTools: [] };
+				}
+				const msg = e?.message || "获取能力列表失败";
+				if (background && typeof markMcpRefreshCooldown === "function") markMcpRefreshCooldown(key);
+				setConnectorToolsData((prev) => {
+					const cur = prev[connectorName] || cached;
+					const hasAnyTools = Array.isArray(cur?.tools);
+					if (background) {
+						if (hasAnyTools) {
+							if (prev[connectorName] && !prev[connectorName].loading && !prev[connectorName].error && !prev[connectorName].warning) return prev;
+							return { ...prev, [connectorName]: { loading: false, error: null, warning: null, tools: cur.tools, disabledTools: cur.disabledTools || [] } };
+						}
+						return { ...prev, [connectorName]: { loading: false, error: msg, warning: null } };
+					}
+					if (preserveDisplay && hasAnyTools) {
+						return { ...prev, [connectorName]: { ...cur, loading: false, error: null, warning: msg } };
+					}
+					return {
+						...prev, [connectorName]: { ...(prev[connectorName] || cached), loading: false, error: msg },
+					};
+				});
+				return { ok: false, stale: false, error: msg, tools: cached?.tools || [], disabledTools: cached?.disabledTools || [] };
+			} finally {
+				if (isExplicit && typeof clearExplicitMcpLoad === "function") clearExplicitMcpLoad(key, reqSeq);
 			}
 		}, [record?.name]);
 
@@ -12837,7 +13359,37 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			}
 		};
 
-		const autoLoadConnectorTools = useCallback((_owner, name) => loadConnectorTools(name), [loadConnectorTools]);
+		const enqueueManageBgRefresh = useCallback((connectorName) => {
+			if (manageUnmountedRef.current || !record?.name) return;
+			const key = `${record.name}::${connectorName}`;
+			if (!manageBgQueueRef.current) manageBgQueueRef.current = createMcpRefreshQueue(MCP_TOOLS_BG_CONCURRENCY);
+			manageBgQueueRef.current.enqueue(key, () => {
+				if (manageUnmountedRef.current) return;
+				return loadConnectorTools(connectorName, true, { background: true });
+			});
+		}, [record?.name, loadConnectorTools]);
+
+		const autoLoadConnectorTools = useCallback((_owner, name) => {
+			if (!record?.name) return;
+			const key = `${record.name}::${name}`;
+			const forceStdio = typeof consumeStdioForceRefresh === "function" && consumeStdioForceRefresh(key);
+			const cached = GLOBAL_MCP_TOOLS_CACHE[key];
+			const hasCached = Array.isArray(cached?.tools);
+			if (forceStdio) {
+				if (hasCached) enqueueManageBgRefresh(name);
+				else void loadConnectorTools(name, true);
+				return;
+			}
+			if (!hasCached) {
+				void loadConnectorTools(name, false);
+				return;
+			}
+			if (typeof isMcpRefreshDue === "function" && isMcpRefreshDue(key)) {
+				enqueueManageBgRefresh(name);
+				return;
+			}
+			void loadConnectorTools(name, false);
+		}, [record?.name, enqueueManageBgRefresh, loadConnectorTools]);
 		useAutoMcpTools((record.connectors || []).map(connector => ({
 			owner: record.name, name: connector.name, connected: connector.enabled === true && !connector.pending,
 			revision: JSON.stringify([record.installedAt, connector]),
@@ -13070,6 +13622,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 					showToast("操作失败", result.error || "插件状态已变更，请刷新后重试", { restart: false });
 					return;
 				}
+				syncPluginToggleCooldown(record, next);
 				await applyToggleState(result);
 				void showApplicationToast(showToast, result, next ? "已启用插件" : "已禁用插件", "插件状态已实时更新并生效。");
 			} catch (e) {
@@ -13096,6 +13649,23 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 					await refreshState();
 					showToast("操作失败", result.error || "请检查 MCP 配置后重试", { restart: false });
 					return;
+				}
+				const connKey = `${record.name}::${connectorName}`;
+				const connMeta = Array.isArray(record?.connectors)
+					? record.connectors.find((c) => (typeof c === "string" ? c : c?.name) === connectorName)
+					: null;
+				const isStdio = connMeta && typeof connMeta === "object"
+					? (String(connMeta.type || (connMeta.url ? "http" : "stdio")).toLowerCase() === "stdio")
+					: true;
+				if (nextConnected) {
+					if (isStdio) {
+						clearMcpRefreshCooldown(connKey);
+						queueStdioForceRefresh(connKey);
+					} else {
+						markMcpRefreshCooldown(connKey);
+					}
+				} else {
+					bumpMcpToolsSeq(connKey);
 				}
 				await applyToggleState(result);
 				void showApplicationToast(showToast, result, nextConnected ? "已连接 Connector" : "已断开 Connector", `MCP 服务 ${connectorName} 配置已实时更新。`);

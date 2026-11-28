@@ -351,9 +351,11 @@ function setRemoteVerification(pluginName, connectorName, payload, verified) {
   if (live && remoteConfigFingerprint(remoteConfigFromEntry(live) || live) !== fingerprint) return
   const key = `${pluginName}::${connectorName}`
   const state = readMcpToolsState()
+  const nextFingerprint = verified ? fingerprint : null
+  if (state[key]?.verifiedRemoteConfig === nextFingerprint) return
   state[key] = {
     ...(state[key] || {}),
-    verifiedRemoteConfig: verified ? fingerprint : null,
+    verifiedRemoteConfig: nextFingerprint,
   }
   writeMcpToolsState(state)
 }
@@ -2280,8 +2282,13 @@ function cacheConnectorTools(key, tools) {
   const owner = key.slice(0, key.indexOf('::'))
   if (owner !== 'user-mcp' && !readState().plugins.some((p) => p.name === owner)) return
   const state = readMcpToolsState()
-  state[key] = { ...state[key], cachedTools: tools, cachedToolsResolved: true }
-  writeMcpToolsState(state)
+  const prev = state[key]
+  const unchanged = prev?.cachedToolsResolved === true
+    && JSON.stringify(prev.cachedTools || []) === JSON.stringify(tools || [])
+  if (!unchanged) {
+    state[key] = { ...prev, cachedTools: tools, cachedToolsResolved: true }
+    writeMcpToolsState(state)
+  }
   MEMORY_TOOLS_CACHE.set(key, { tools })
 }
 
