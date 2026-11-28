@@ -761,6 +761,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	z-index: 10;
 }
 .cpm-topbar-left {
+	position: relative;
 	display: flex;
 	align-items: center;
 	gap: 2px;
@@ -770,6 +771,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	min-width: 0;
 	scrollbar-width: none;
 	-ms-overflow-style: none;
+	scroll-padding-inline: 28px;
 	padding: 4px 0;
 }
 .cpm-topbar-left::-webkit-scrollbar {
@@ -6569,31 +6571,74 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 
 	let currentTabAnim = null;
 	let currentTabTarget = null;
-	// Per-source tab scroll position the user had when they navigated away
-	// from BrowseView. Restored on remount so the user comes back to the
-	// exact tabs they were looking at, not the auto-scroll's "active tab
-	// near the left edge" default.
+	// Retained for test/source compatibility; active tab scroll persistence uses SESSION_STORE.tabsScrollLeft.
 	const savedTabScrolls = new Map();
+	/** Compute the clamped scrollLeft needed to fully expose a tab outside edge fade masks. */
+	function computeTabRevealScrollLeft(container, tabEl, baseScroll) {
+		if (!container || !tabEl) return null;
+		const containerWidth = container.clientWidth;
+		const scrollWidth = container.scrollWidth;
+		if (!Number.isFinite(containerWidth) || !Number.isFinite(scrollWidth) || containerWidth <= 0) return null;
+		const maxScroll = Math.max(0, scrollWidth - containerWidth);
+		if (maxScroll <= 0) return 0;
+
+		const rawBase = typeof baseScroll === "number" ? baseScroll : container.scrollLeft;
+		const currentScroll = Math.max(0, Math.min(maxScroll, Number.isFinite(rawBase) ? rawBase : 0));
+
+		let tabLeft = tabEl.offsetLeft;
+		let tabWidth = tabEl.offsetWidth;
+		if (typeof container.getBoundingClientRect === "function" && typeof tabEl.getBoundingClientRect === "function") {
+			const cRect = container.getBoundingClientRect();
+			const tRect = tabEl.getBoundingClientRect();
+			if (cRect && tRect && Number.isFinite(tRect.left) && Number.isFinite(cRect.left) && Number.isFinite(tRect.width) && tRect.width > 0) {
+				tabLeft = tRect.left - cRect.left + (Number.isFinite(container.scrollLeft) ? container.scrollLeft : 0);
+				tabWidth = tRect.width;
+			}
+		}
+		if (!Number.isFinite(tabLeft) || !Number.isFinite(tabWidth) || tabWidth <= 0) return null;
+		const tabRight = tabLeft + tabWidth;
+
+		const LEFT_CLEARANCE = 28;
+		const RIGHT_CLEARANCE = 32;
+		if (tabWidth >= containerWidth - LEFT_CLEARANCE - RIGHT_CLEARANCE) {
+			return Math.max(0, Math.min(maxScroll, tabLeft <= LEFT_CLEARANCE ? 0 : tabLeft - LEFT_CLEARANCE));
+		}
+
+		const hasLeftFade = currentScroll > 2;
+		const hasRightFade = currentScroll < maxScroll - 2;
+		const visibleLeft = currentScroll + (hasLeftFade ? LEFT_CLEARANCE : 0);
+		const visibleRight = currentScroll + containerWidth - (hasRightFade ? RIGHT_CLEARANCE : 0);
+
+		let targetScroll = currentScroll;
+		if (tabLeft < visibleLeft) {
+			targetScroll = tabLeft <= LEFT_CLEARANCE ? 0 : (tabLeft - LEFT_CLEARANCE);
+		} else if (tabRight > visibleRight) {
+			targetScroll = (scrollWidth - tabRight) <= RIGHT_CLEARANCE ? maxScroll : (tabRight - containerWidth + RIGHT_CLEARANCE);
+		}
+		return Math.max(0, Math.min(maxScroll, targetScroll));
+	}
+
 	function smoothScrollTabsTo(container, targetLeft, duration = 280, onUpdate) {
 		if (!container) return;
 		const startLeft = container.scrollLeft;
 		const maxLeft = Math.max(0, container.scrollWidth - container.clientWidth);
 		const clampTarget = Math.max(0, Math.min(maxLeft, targetLeft));
+		const reducedMotion = typeof window !== "undefined" && Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
 
-		// If already at target, finish instantly and cleanly
-		if (Math.abs(startLeft - clampTarget) < 0.5) {
+		// Finish instantly when already at target or when reduced motion is enabled.
+		if (Math.abs(startLeft - clampTarget) < 0.5 || reducedMotion || duration <= 0) {
 			container.scrollLeft = clampTarget;
 			if (currentTabAnim) {
 				cancelAnimationFrame(currentTabAnim);
 				currentTabAnim = null;
 			}
 			currentTabTarget = null;
+			if (typeof SESSION_STORE === "object" && SESSION_STORE) SESSION_STORE.tabsScrollLeft = clampTarget;
 			if (typeof onUpdate === "function") onUpdate();
 			return;
 		}
 
-		// If an animation is already in progress to this exact target (within 6px tolerance for active font-weight expansion), do not interrupt or twitch!
-		if (currentTabAnim && currentTabTarget !== null && Math.abs(currentTabTarget - clampTarget) < 6) {
+		if (currentTabAnim && currentTabTarget !== null && Math.abs(currentTabTarget - clampTarget) < 0.5) {
 			return;
 		}
 
@@ -6624,6 +6669,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 				container.scrollLeft = clampTarget;
 				currentTabAnim = null;
 				currentTabTarget = null;
+				if (typeof SESSION_STORE === "object" && SESSION_STORE) SESSION_STORE.tabsScrollLeft = clampTarget;
 				if (typeof onUpdate === "function") onUpdate();
 			}
 		}
@@ -6838,6 +6884,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		state: cachedState,
 		scrollTops: {},
 		scrollTop: 0,
+		tabsScrollLeft: null,
 		// Survives the BrowseView unmount caused by opening the manage page, so
 		// returning from a plugin's MCP page lands back on the MCP tab.
 		mcpsOpen: false,
@@ -7224,8 +7271,11 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		// does NOT run when opening management inside BrowseView, so returning
 		// from manage still restores the saved position.
 		useEffect(() => {
+			SESSION_STORE.panelUnmounting = false;
 			return () => {
+				SESSION_STORE.panelUnmounting = true;
 				if (SESSION_STORE.scrollTops) SESSION_STORE.scrollTops = {};
+				SESSION_STORE.tabsScrollLeft = null;
 				// Closing the panel is a fresh start: reopen on the plugin list,
 				// not on whichever MCP tab happened to be active.
 				SESSION_STORE.mcpsOpen = false;
@@ -8621,7 +8671,8 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 
 				if (hoveredPreview) closePluginHover();
 
-				const targetLeft = Math.max(0, Math.min(maxLeft, el.scrollLeft + delta));
+				const baseLeft = (currentTabAnim && currentTabTarget !== null) ? currentTabTarget : el.scrollLeft;
+				const targetLeft = Math.max(0, Math.min(maxLeft, baseLeft + delta));
 				smoothScrollTabsTo(el, targetLeft, 180, updateTabsMask);
 			};
 
@@ -8635,53 +8686,46 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			closePluginHover();
 		}, [activeSourceId, view?.type]);
 
-		useEffect(() => {
-			return () => {
-				if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
-				if (currentTabAnim) {
-					cancelAnimationFrame(currentTabAnim);
-					currentTabAnim = null;
-					currentTabTarget = null;
-				}
-			};
-		}, []);
-
 		useSafeLayoutEffect(() => {
 			updateTabsMask();
+			const el = tabsRef.current;
+			const observer = el && typeof ResizeObserver === "function" ? new ResizeObserver(updateTabsMask) : null;
+			if (observer) observer.observe(el);
 			window.addEventListener("resize", updateTabsMask);
 			return () => {
+				observer?.disconnect();
 				window.removeEventListener("resize", updateTabsMask);
 			};
-		}, [updateTabsMask, state.sources, view?.type]);
+		}, [updateTabsMask, state.sources, hasMcps, activeSourceId, mcpsOpen, view?.type]);
 
+		const activeTabId = mcpsOpen ? "__mcps" : activeSourceId;
 		const prevSourceRef = useRef(activeSourceId);
+		const prevTabIdRef = useRef(activeTabId);
+		const pendingRevealTabRef = useRef(null);
+		const didRestoreTabScrollRef = useRef(false);
+		const tabsScrollLeftRef = useRef(typeof SESSION_STORE.tabsScrollLeft === "number" ? SESSION_STORE.tabsScrollLeft : 0);
 
 		const scrollActiveTabIntoView = useCallback((tabId, animated = true) => {
 			const container = tabsRef.current;
 			const tabEl = tabRefs.current[tabId];
 			if (!container || !tabEl) return;
 
-			const tabLeft = tabEl.offsetLeft;
-			const tabWidth = tabEl.offsetWidth;
-			const tabRight = tabLeft + tabWidth;
-			const currentScroll = (currentTabTarget !== null) ? currentTabTarget : container.scrollLeft;
-			const containerWidth = container.clientWidth;
-
-			let targetScroll = currentScroll;
-			// 1. Rightward overflow: if tab is covered by right feathering mask (28px)
-			if (tabRight > currentScroll + containerWidth - 28) {
-				targetScroll = tabRight - containerWidth + 26;
-			}
-			// 2. Leftward overflow: if tab is covered by left feathering mask (26px safe distance)
-			else if (tabLeft < currentScroll + 26) {
-				targetScroll = Math.max(0, tabLeft - 26);
-			}
+			const baseScroll = (currentTabAnim && currentTabTarget !== null) ? currentTabTarget : container.scrollLeft;
+			const targetScroll = computeTabRevealScrollLeft(container, tabEl, baseScroll);
+			if (targetScroll === null) return;
 
 			if (Math.abs(targetScroll - container.scrollLeft) > 1) {
 				if (animated) {
 					smoothScrollTabsTo(container, targetScroll, 280, updateTabsMask);
 				} else {
+					if (currentTabAnim) {
+						cancelAnimationFrame(currentTabAnim);
+						currentTabAnim = null;
+					}
+					currentTabTarget = null;
 					container.scrollLeft = targetScroll;
+					tabsScrollLeftRef.current = targetScroll;
+					if (didRestoreTabScrollRef.current) SESSION_STORE.tabsScrollLeft = targetScroll;
 					updateTabsMask();
 				}
 			} else {
@@ -8698,75 +8742,84 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		useEffect(() => {
 			if (prevSourceRef.current !== activeSourceId) {
 				prevSourceRef.current = activeSourceId;
-				scrollActiveTabIntoView(activeSourceId, true);
 				setMcpsOpen(false);
 			}
-		}, [activeSourceId, scrollActiveTabIntoView]);
+			if (prevTabIdRef.current !== activeTabId) {
+				prevTabIdRef.current = activeTabId;
+				if (tabRefs.current[activeTabId]) {
+					pendingRevealTabRef.current = null;
+					scrollActiveTabIntoView(activeTabId, true);
+				} else {
+					pendingRevealTabRef.current = activeTabId;
+				}
+			}
+		}, [activeSourceId, activeTabId, scrollActiveTabIntoView, setMcpsOpen]);
 
-		// Restore the user's previous tab-bar scroll position on remount.
-		// The tab container is a horizontal scroller the user controls with
-		// the wheel, by dragging, or by clicking the feathered edges. Their
-		// chosen position is a real UI state. `scrollActiveTabIntoView` is
-		// designed to drag the active tab to a "near the left edge" default
-		// and would overwrite that position on every Back, so:
-		//   - first mount (no saved value): auto-scroll to bring the active
-		//     tab into view, as a convenience
-		//   - every remount after that: restore the exact saved scroll and
-		//     skip the auto-scroll entirely
-		//
-		// `currentTabTarget` is also reset so the auto-scroll's `currentScroll`
-		// baseline is the DOM's real scrollLeft, not an in-flight target from
-		// an animation that the BrowseView unmount interrupted.
-		//
-		// The deps include `state.sources` (and its length) so a state
-		// refresh that changes the source list after mount re-applies the
-		// correct position once the new layout is committed.
+		// Restore or initially reveal the active tab once on mount, and never
+		// clobber the user's current tab scroll when `state.sources` refreshes
+		// (e.g. entering ManagePage or background polling).
 		useSafeLayoutEffect(() => {
-			currentTabTarget = null;
 			const container = tabsRef.current;
 			if (!container) return;
-			const saved = savedTabScrolls.get(activeSourceId);
-			if (typeof saved === "number") {
-				container.scrollLeft = saved;
+			if (didRestoreTabScrollRef.current) {
+				if (pendingRevealTabRef.current && tabRefs.current[pendingRevealTabRef.current]) {
+					const pendingId = pendingRevealTabRef.current;
+					pendingRevealTabRef.current = null;
+					scrollActiveTabIntoView(pendingId, true);
+				}
 				updateTabsMask();
 				return;
 			}
-			scrollActiveTabIntoView(activeSourceId, false);
-		}, [activeSourceId, state.sources, state.sources.length, scrollActiveTabIntoView, updateTabsMask]);
+			currentTabTarget = null;
+			const saved = SESSION_STORE.tabsScrollLeft;
+			if (typeof saved === "number") {
+				if (container.scrollWidth > container.clientWidth || state.sources.length > 0 || hasMcps) {
+					const maxScroll = Math.max(0, container.scrollWidth - container.clientWidth);
+					const restored = Math.max(0, Math.min(maxScroll, saved));
+					container.scrollLeft = restored;
+					tabsScrollLeftRef.current = restored;
+					didRestoreTabScrollRef.current = true;
+					updateTabsMask();
+				}
+				return;
+			}
+			if (tabRefs.current[activeTabId]) {
+				didRestoreTabScrollRef.current = true;
+				scrollActiveTabIntoView(activeTabId, false);
+				tabsScrollLeftRef.current = container.scrollLeft;
+				SESSION_STORE.tabsScrollLeft = container.scrollLeft;
+				return;
+			}
+			updateTabsMask();
+		}, [activeTabId, state.sources, hasMcps, scrollActiveTabIntoView, updateTabsMask]);
 
-		// Mirror the tab container's scrollLeft into a regular ref so the
-		// unmount-cleanup below can read it after `tabsRef.current` is nulled
-		// (React detaches DOM refs before running useEffect cleanups). Without
-		// this, the save on manage→back never lands and the new mount falls
-		// through to the auto-scroll default.
-		const tabsScrollLeftRef = useRef(0);
 		useEffect(() => {
 			const el = tabsRef.current;
 			if (!el) return;
-			tabsScrollLeftRef.current = el.scrollLeft;
 			const handler = () => {
 				tabsScrollLeftRef.current = el.scrollLeft;
+				if (didRestoreTabScrollRef.current) SESSION_STORE.tabsScrollLeft = el.scrollLeft;
 			};
 			el.addEventListener("scroll", handler, { passive: true });
 			return () => el.removeEventListener("scroll", handler);
-		}, [state.sources, state.sources.length]);
+		}, []);
 
-		// Persist the user's current scroll for the active source so a later
-		// remount of BrowseView (e.g. after the user opens and closes an
-		// installed plugin's manage page) lands them at the exact same
-		// scroll position rather than at scrollLeft=0.
 		useEffect(() => {
 			return () => {
-				if (!activeSourceId) return;
-				// Prefer the in-flight animation target if the user navigated
-				// away mid-scroll — the mid-animation scrollLeft is a value
-				// they never saw.
-				const final = (currentTabAnim && currentTabTarget !== null)
-					? currentTabTarget
-					: tabsScrollLeftRef.current;
-				savedTabScrolls.set(activeSourceId, final);
+				if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+				if (!SESSION_STORE.panelUnmounting && didRestoreTabScrollRef.current) {
+					const final = (currentTabAnim && currentTabTarget !== null)
+						? currentTabTarget
+						: tabsScrollLeftRef.current;
+					SESSION_STORE.tabsScrollLeft = final;
+				}
+				if (currentTabAnim) {
+					cancelAnimationFrame(currentTabAnim);
+					currentTabAnim = null;
+					currentTabTarget = null;
+				}
 			};
-		}, [activeSourceId]);
+		}, []);
 
 		// ────────────────────────────── Tab Long-Press Drag Reorder ──────────────────────────────
 		const [dragState, setDragState] = useState(null);
@@ -9895,6 +9948,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 						// when only plugin-provided servers exist — the page lists both.
 						hasMcps && h("button", {
 							key: "__mcps",
+							ref: (el) => { tabRefs.current["__mcps"] = el; },
 							className: "cpm-tab" + (mcpsOpen ? " active" : ""),
 							onClick: () => {
 								if (isSourceBrowse && gridRef.current) {
@@ -9903,6 +9957,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 								}
 								stopScrollTopAnim();
 								setMcpsOpen(true); refreshMcps();
+								if (typeof mcpsOpen === "boolean" && mcpsOpen && typeof scrollActiveTabIntoView === "function") scrollActiveTabIntoView("__mcps", true);
 							},
 						}, h("span", null, "MCP")),
 						state.sources.map((s, idx) => {
