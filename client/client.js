@@ -965,13 +965,17 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	z-index: 10;
 	background: transparent;
 }
+.cpm-root .cpm-tab-close {
+	border-radius: 50%;
+	corner-shape: initial;
+}
 .cpm-tab-close {
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
 	width: 14px;
 	height: 14px;
-	border-radius: 50%;
+	flex-shrink: 0;
 	border: 1px solid var(--cpm-border);
 	background: var(--cpm-card-bg, #fff);
 	color: var(--cpm-muted);
@@ -1274,14 +1278,14 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
-.cpm-root :is(.cpm-card-pill, .cpm-toggle) {
+.cpm-root :is(.cpm-card-pill, .cpm-toggle, .cpm-badge.is-capsule) {
 	border-radius: 9999px;
 	corner-shape: initial;
 }
 @supports (border-shape: shape(from 0 0, line to 100% 100%, close)) {
 	/* Each end keeps its middle 120° of circular arc. The cubic shoulders
 	   match the tangent and curvature of the straight edge and the arc. */
-	.cpm-root :is(.cpm-card-pill, .cpm-toggle) {
+	.cpm-root :is(.cpm-card-pill, .cpm-toggle, .cpm-badge.is-capsule) {
 		--cap-start: calc(var(--cap-radius) * 1.1);
 		--cap-control-flat: calc(var(--cap-radius) * .947441);
 		--cap-control-arc: calc(var(--cap-radius) * .732051);
@@ -1569,18 +1573,38 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	font-weight: 700;
 	color: var(--cpm-text);
 }
+.cpm-root .cpm-badge {
+	border-radius: 50%;
+	corner-shape: initial;
+}
 .cpm-badge {
+	width: 20px;
 	min-width: 20px;
 	height: 20px;
-	border-radius: 50%;
 	background: var(--cpm-pill-bg);
 	border: 1px solid var(--cpm-pill-border);
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
+	flex-shrink: 0;
 	font-size: 11.5px;
-	padding: 0 5px;
+	font-weight: 500;
+	line-height: 1;
+	padding: 0;
 	color: var(--cpm-text);
+	white-space: nowrap;
+}
+.cpm-badge.is-capsule {
+	--cap-radius: 9.5px;
+	width: auto;
+	min-width: 26px;
+	padding: 0 6px;
+}
+.cpm-badge-num {
+	display: block;
+	line-height: 1;
+	font-variant-numeric: tabular-nums;
+	text-box: trim-both cap alphabetic;
 }
 .cpm-section-sub {
 	color: var(--cpm-muted);
@@ -1820,20 +1844,36 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	position: absolute;
 	right: 0;
 	top: 34px;
-	background: var(--cpm-modal-bg);
-	border: 1px solid var(--cpm-modal-border);
-	border-radius: var(--dsw-radius-md, 12px);
-	padding: 5px;
 	z-index: 100;
 	min-width: 120px;
-	box-shadow: var(--cpm-shadow);
-	backdrop-filter: blur(16px);
-	animation: cpmPopIn 0.15s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 	transform-origin: top right;
+}
+.cpm-menu-pop,
+.cpm-select-menu {
+	background: rgba(255, 255, 255, 0.72);
+	backdrop-filter: blur(20px) saturate(180%);
+	-webkit-backdrop-filter: blur(20px) saturate(180%);
+	border: 1px solid rgba(0, 0, 0, 0.08);
+	border-radius: var(--dsw-radius-lg, 16px);
+	corner-shape: squircle;
+	padding: 5px;
+	box-shadow: 0 16px 36px -4px rgba(0, 0, 0, 0.10), 0 2px 8px rgba(0, 0, 0, 0.04);
+	animation: cpmPopIn 0.15s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+.cpm-dark :is(.cpm-menu-pop, .cpm-select-menu) {
+	background: rgba(32, 32, 35, 0.75);
+	backdrop-filter: blur(22px) saturate(180%);
+	-webkit-backdrop-filter: blur(22px) saturate(180%);
+	border: 1px solid var(--cpm-modal-border);
+	box-shadow: var(--cpm-shadow);
+}
+.cpm-menu-item,
+.cpm-select-item {
+	border-radius: calc(var(--dsw-radius-lg, 16px) - 5px);
+	corner-shape: squircle;
 }
 .cpm-menu-item {
 	padding: 7px 10px;
-	border-radius: var(--dsw-radius-md, 12px);
 	font-size: 12.5px;
 	cursor: pointer;
 	color: var(--cpm-text);
@@ -3619,24 +3659,14 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	top: calc(100% + 4px);
 	left: 0;
 	right: 0;
-	background: #ffffff;
-	border: 1px solid rgba(0, 0, 0, 0.12);
-	border-radius: 8px;
-	padding: 4px;
 	z-index: 10005;
-	box-shadow: 0 12px 32px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.08);
-}
-.cpm-dark .cpm-select-menu {
-	background: #1f1f23;
-	border: 1px solid rgba(255, 255, 255, 0.14);
-	box-shadow: 0 16px 40px rgba(0, 0, 0, 0.6), 0 4px 12px rgba(0, 0, 0, 0.4);
+	transform-origin: top center;
 }
 .cpm-select-item {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
 	padding: 7px 10px;
-	border-radius: 8px;
 	font-size: 13px;
 	color: #18181b;
 	cursor: pointer;
@@ -4880,6 +4910,10 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		will-change: opacity;
 		transition: opacity 0.1s ease;
 	}
+	.cpm-menu-pop,
+	.cpm-select-menu {
+		animation: none;
+	}
 	.cpm-tooltip:is(:popover-open, .\\:popover-open, [data-open="true"]) .cpm-tooltip-surface {
 		transform: none;
 		transition: opacity 0.1s ease;
@@ -4937,6 +4971,14 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	.cpm-tooltip.cpm-dark .cpm-tooltip-surface {
 		background: #222226;
 	}
+	.cpm-root :is(.cpm-menu-pop, .cpm-select-menu) {
+		backdrop-filter: none;
+		-webkit-backdrop-filter: none;
+		background: #ffffff;
+	}
+	.cpm-root.cpm-dark :is(.cpm-menu-pop, .cpm-select-menu) {
+		background: #202023;
+	}
 }
 @media (prefers-contrast: more) {
 	.cpm-tooltip-surface {
@@ -4946,6 +4988,14 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	.cpm-root.cpm-dark .cpm-tooltip-surface,
 	.cpm-tooltip.cpm-dark .cpm-tooltip-surface {
 		background: rgba(34, 34, 38, 0.96);
+		border-color: rgba(255, 255, 255, 0.34);
+	}
+	.cpm-root :is(.cpm-menu-pop, .cpm-select-menu) {
+		background: rgba(255, 255, 255, 0.96);
+		border-color: rgba(0, 0, 0, 0.28);
+	}
+	.cpm-root.cpm-dark :is(.cpm-menu-pop, .cpm-select-menu) {
+		background: rgba(32, 32, 35, 0.96);
 		border-color: rgba(255, 255, 255, 0.34);
 	}
 }
@@ -4965,6 +5015,15 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 }
 @media (forced-colors: active) {
 	.cpm-tooltip-surface {
+		backdrop-filter: none;
+		-webkit-backdrop-filter: none;
+		background: Canvas;
+		color: CanvasText;
+		border: 1px solid CanvasText;
+		box-shadow: none;
+	}
+	.cpm-root :is(.cpm-menu-pop, .cpm-select-menu),
+	.cpm-root.cpm-dark :is(.cpm-menu-pop, .cpm-select-menu) {
 		backdrop-filter: none;
 		-webkit-backdrop-filter: none;
 		background: Canvas;
@@ -6182,6 +6241,15 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			h("circle", { cx: 12, cy: 12, r: 3 }),
 		);
 
+	function renderCountBadge(value) {
+		const text = String(value ?? "");
+		return h(
+			"span",
+			{ className: "cpm-badge" + (text.length > 1 ? " is-capsule" : "") },
+			h("span", { className: "cpm-badge-num" }, text),
+		);
+	}
+
 	function CustomSelect({ value, options, onChange, openUp = false }) {
 		const [open, setOpen] = useState(false);
 		const ref = useRef(null);
@@ -6193,8 +6261,17 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 					setOpen(false);
 				}
 			};
+			const handleKeyDown = (e) => {
+				if (e.key === "Escape") {
+					setOpen(false);
+				}
+			};
 			document.addEventListener("mousedown", handleOutside);
-			return () => document.removeEventListener("mousedown", handleOutside);
+			document.addEventListener("keydown", handleKeyDown);
+			return () => {
+				document.removeEventListener("mousedown", handleOutside);
+				document.removeEventListener("keydown", handleKeyDown);
+			};
 		}, [open]);
 
 		const activeOption = options.find((o) => o.value === value) || options[0];
@@ -6203,6 +6280,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			h("button", {
 				type: "button",
 				className: "cpm-select-trigger" + (open ? " open" : ""),
+				"aria-expanded": open,
 				onClick: () => setOpen(!open),
 			},
 				h("span", null, activeOption?.label || ""),
@@ -8025,8 +8103,10 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			SESSION_STORE.installedFilterSources = sourceIds;
 			setInstalledFilterSourcesRaw(sourceIds);
 		};
-		const [showFilter, setShowFilter] = useState(false);
-		const [showSort, setShowSort] = useState(false);
+		const [openTopMenu, setOpenTopMenu] = useState(null);
+		const showFilter = openTopMenu === "filter";
+		const showSort = openTopMenu === "sort";
+		const showAddMenu = openTopMenu === "add";
 		const [busy, setBusy] = useState(null);
 		const [isRefreshing, setIsRefreshing] = useState(false);
 		const [skillBusy, setSkillBusy] = useState(null);
@@ -8038,7 +8118,6 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		useEffect(() => {
 			if (!addDialog) addDialogBusyRef.current = false;
 		}, [addDialog]);
-		const [showAddMenu, setShowAddMenu] = useState(false);
 		const localSource = state.sources.find((s) => s.id === "local");
 		const hasLocalPlugins = typeof localSource?.pluginCount === "number" ? localSource.pluginCount > 0 : (rows?.local?.length || 0) > 0;
 		const ensureActiveSource = useCallback((sources) => {
@@ -9340,16 +9419,27 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		useEffect(() => {
 			const onDocClick = (e) => {
 				if (!e.target.closest(".cpm-filter") && !e.target.closest(".cpm-sort") && !e.target.closest(".cpm-add-btn") && !e.target.closest(".cpm-menu-pop")) {
-					setShowFilter(false);
-					setShowSort(false);
-					setShowAddMenu(false);
+					setOpenTopMenu(null);
 				}
 			};
-			if (showFilter || showSort || showAddMenu) {
+			const onKeyDown = (e) => {
+				if (e.key === "Escape") {
+					setOpenTopMenu(null);
+				}
+			};
+			if (openTopMenu) {
 				document.addEventListener("mousedown", onDocClick);
-				return () => document.removeEventListener("mousedown", onDocClick);
+				document.addEventListener("keydown", onKeyDown);
+				return () => {
+					document.removeEventListener("mousedown", onDocClick);
+					document.removeEventListener("keydown", onKeyDown);
+				};
 			}
-		}, [showFilter, showSort, showAddMenu]);
+		}, [openTopMenu]);
+
+		useEffect(() => {
+			setOpenTopMenu(null);
+		}, [activeSourceId, mcpsOpen, view.type]);
 
 		const loadMarket = useCallback(async (sourceId) => {
 			if (!sourceId) return;
@@ -9949,13 +10039,13 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 					h("div", { className: "cpm-topbar-right" },
 						h("button", { className: "cpm-icon-btn" + (isRefreshing ? " is-refreshing" : ""), onClick: refresh, disabled: isRefreshing }, h(IconRefresh)),
 						activeSourceId && activeSourceId !== "skills-local" && h("div", { style: { position: "relative" } },
-							h("button", { className: "cpm-filter" + (showFilter ? " open" : ""), onClick: () => { setShowFilter(!showFilter); setShowSort(false); } },
+							h("button", { type: "button", className: "cpm-filter" + (showFilter ? " open" : ""), "aria-expanded": showFilter, onClick: () => setOpenTopMenu((cur) => cur === "filter" ? null : "filter") },
 								h("span", null, filter === "installed" ? "已安装" : "全部插件"),
 								h("span", { className: "cpm-filter-chevron" }, h(IconArrow)),
 							),
 							showFilter && h("div", { className: "cpm-menu-pop", style: { top: 34, right: 0, minWidth: 120 } },
 								h("div", { className: "cpm-menu-item", onClick: () => {
-									setShowFilter(false);
+									setOpenTopMenu(null);
 									if (filter !== "installed") return;
 									if (!SESSION_STORE.scrollTops) SESSION_STORE.scrollTops = {};
 									for (const sourceId of installedFilterSources) delete SESSION_STORE.scrollTops[sourceId];
@@ -9965,7 +10055,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 								} }, `全部插件 (${totalSourcePluginsCount})`),
 								h("div", { className: "cpm-menu-item", onClick: () => {
 									setInstalledFilterSources(new Set(installedFilterSources).add(activeSourceId));
-									setShowFilter(false);
+									setOpenTopMenu(null);
 									if (!SESSION_STORE.scrollTops) SESSION_STORE.scrollTops = {};
 									SESSION_STORE.scrollTops[activeSourceId] = 0;
 									scrollContentToTop();
@@ -9973,38 +10063,40 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 							),
 						),
 						h("div", { style: { position: "relative" } },
-							h("button", { className: "cpm-sort" + (showSort ? " open" : ""), onClick: () => { setShowSort(!showSort); setShowFilter(false); } },
+							h("button", { type: "button", className: "cpm-sort" + (showSort ? " open" : ""), "aria-expanded": showSort, onClick: () => setOpenTopMenu((cur) => cur === "sort" ? null : "sort") },
 								h("span", null, sortBy === "name-asc" ? "名称 A-Z" : sortBy === "name-desc" ? "名称 Z-A" : "默认排序"),
 								h("span", { className: "cpm-filter-chevron" }, h(IconArrow)),
 							),
 							showSort && h("div", { className: "cpm-menu-pop", style: { top: 34, right: 0, minWidth: 120 } },
 								h("div", { className: "cpm-menu-item", onClick: () => {
 									setSortBy("default");
-									setShowSort(false);
+									setOpenTopMenu(null);
 								} }, "默认排序"),
 								h("div", { className: "cpm-menu-item", onClick: () => {
 									setSortBy("name-asc");
-									setShowSort(false);
+									setOpenTopMenu(null);
 								} }, "名称 (A-Z)"),
 								h("div", { className: "cpm-menu-item", onClick: () => {
 									setSortBy("name-desc");
-									setShowSort(false);
+									setOpenTopMenu(null);
 								} }, "名称 (Z-A)"),
 							),
 						),
 						h("div", { style: { position: "relative" } },
 							h("button", {
+								type: "button",
 								className: "cpm-add-btn" + (showAddMenu ? " open" : ""),
+								"aria-expanded": showAddMenu,
 								style: { width: "auto", padding: "0 8px", gap: 3 },
-								onClick: () => { setShowAddMenu(!showAddMenu); },
+								onClick: () => setOpenTopMenu((cur) => cur === "add" ? null : "add"),
 							},
 								h(IconPlus),
 								h("span", { className: "cpm-filter-chevron" }, h(IconArrow)),
 							),
 							showAddMenu && h("div", { className: "cpm-menu-pop", style: { top: 34, right: 0, minWidth: 150 } },
-								h("div", { className: "cpm-menu-item", onClick: () => { setShowAddMenu(false); setAddDialog({ initialPhase: "url" }); } }, "添加插件市场"),
-								h("div", { className: "cpm-menu-item", onClick: () => { setShowAddMenu(false); setAddDialog({ initialPhase: "upload" }); } }, "上传插件 / Skills"),
-								h("div", { className: "cpm-menu-item", onClick: () => { setShowAddMenu(false); setEditMcp(null); setMcpDialog(true); } }, "添加 MCP"),
+								h("div", { className: "cpm-menu-item", onClick: () => { setOpenTopMenu(null); setAddDialog({ initialPhase: "url" }); } }, "添加插件市场"),
+								h("div", { className: "cpm-menu-item", onClick: () => { setOpenTopMenu(null); setAddDialog({ initialPhase: "upload" }); } }, "上传插件 / Skills"),
+								h("div", { className: "cpm-menu-item", onClick: () => { setOpenTopMenu(null); setEditMcp(null); setMcpDialog(true); } }, "添加 MCP"),
 							),
 						),
 					),
@@ -10089,7 +10181,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 						h("div", { className: "cpm-installed-group-header" },
 							h("div", { className: "cpm-installed-group-title-wrap" },
 								h("span", { className: "cpm-installed-group-title" }, grp.source.name),
-								h("span", { className: "cpm-badge" }, grp.plugins.length),
+								renderCountBadge(grp.plugins.length),
 							),
 							idx > 0 && h("div", { className: "cpm-installed-group-line" }),
 						),
@@ -12251,7 +12343,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		return h("div", { ref: sectionRef, className: "cpm-section" },
 			h("div", { className: "cpm-section-title" },
 				title,
-				h("span", { className: "cpm-badge" }, count !== undefined ? count : total),
+				renderCountBadge(count !== undefined ? count : total),
 				isLong && expanded && h("button", {
 					type: "button",
 					className: "cpm-section-collapse-btn",

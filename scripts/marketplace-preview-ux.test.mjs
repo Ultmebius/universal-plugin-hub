@@ -304,13 +304,35 @@ test('真实浏览器渲染验证：版本徽标对齐、暗/亮色选择卡无�
   const htmlFile = join(dir, 'preview.html')
   writeFileSync(htmlFile, `<!doctype html><meta charset="utf-8"><style>${css}
     body { margin: 0; font-family: sans-serif; }
-    .cpm-dialog, .cpm-dialog-box { animation: none; }
+    .cpm-dialog, .cpm-dialog-box, .cpm-menu-pop, .cpm-select-menu { animation: none; }
     .cpm-radio-card, .cpm-custom-radio { transition: none; }
-    .cpm-root div { corner-shape: squircle; }
+    .cpm-root :is(div, span) { corner-shape: squircle; }
     .cpm-root :is(button, input), .cpm-root input::after { border-radius: 8px; corner-shape: squircle; }
   </style>
   <div class="cpm-root" id="light-root" style="width:1280px;padding:24px;">
     <button class="cpm-icon-btn" aria-label="刷新"></button>
+    <div class="cpm-preview-popover cpm-smart-hover" id="light-preview" style="position:relative;">Preview</div>
+    <div class="cpm-menu-pop" id="light-menu-pop" style="position:relative;top:auto;right:auto;">
+      <div class="cpm-menu-item" id="light-menu-item">添加插件市场</div>
+    </div>
+    <div class="cpm-custom-select" style="width:180px;position:relative;">
+      <div class="cpm-select-menu" id="light-select-menu" style="position:relative;top:auto;">
+        <div class="cpm-select-item" id="light-select-item">stdio</div>
+      </div>
+    </div>
+    <div style="display:flex;align-items:center;gap:8px;margin-top:8px;">
+      <span class="cpm-badge" id="badge-1"><span class="cpm-badge-num">1</span></span>
+      <span class="cpm-badge" id="badge-9"><span class="cpm-badge-num">9</span></span>
+      <span class="cpm-badge is-capsule" id="badge-12"><span class="cpm-badge-num">12</span></span>
+      <span class="cpm-badge is-capsule" id="badge-999"><span class="cpm-badge-num">999</span></span>
+      <span class="cpm-badge is-capsule" id="badge-1234"><span class="cpm-badge-num">1234</span></span>
+      <span class="cpm-tab-close" id="light-tab-close" style="opacity:1;transform:none;">
+        <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
+      </span>
+    </div>
     <div class="cpm-dialog-box cpm-source-dialog-box" role="dialog" aria-modal="true" style="position:relative;margin:0 auto;">
       <div class="cpm-source-header cpm-detect-header">
         <div class="cpm-source-header-title">发现插件市场</div>
@@ -356,7 +378,21 @@ test('真实浏览器渲染验证：版本徽标对齐、暗/亮色选择卡无�
     <button class="cpm-icon-btn" aria-label="刷新"></button>
     <button class="cpm-filter">全部插件</button>
     <button class="cpm-sort">默认排序</button>
-    <div class="cpm-menu-pop">添加插件市场</div>
+    <div class="cpm-preview-popover cpm-smart-hover" id="dark-preview" style="position:relative;">Preview</div>
+    <div class="cpm-menu-pop" id="dark-menu-pop" style="position:relative;top:auto;right:auto;">
+      <div class="cpm-menu-item" id="dark-menu-item">添加插件市场</div>
+    </div>
+    <div class="cpm-custom-select" style="width:180px;position:relative;">
+      <div class="cpm-select-menu" id="dark-select-menu" style="position:relative;top:auto;">
+        <div class="cpm-select-item" id="dark-select-item">stdio</div>
+      </div>
+    </div>
+    <span class="cpm-tab-close" id="dark-tab-close" style="opacity:1;transform:none;">
+      <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="18" y1="6" x2="6" y2="18"></line>
+        <line x1="6" y1="6" x2="18" y2="18"></line>
+      </svg>
+    </span>
     <div class="cpm-card"><button class="cpm-card-pill">安装</button></div>
     <div class="cpm-card"><button class="cpm-card-pill cpm-card-pill-installed">管理</button></div>
     <div class="cpm-card"><input class="cpm-toggle on" type="checkbox" checked aria-label="启用插件"></div>
@@ -412,8 +448,62 @@ test('真实浏览器渲染验证：版本徽标对齐、暗/亮色选择卡无�
     const afterRect = cardLocal.getBoundingClientRect();
     const checkedBorderAfter = getComputedStyle(cardLocal).borderColor;
     const darkVerStyle = getComputedStyle(document.getElementById('dark-row-ver'));
-    const darkControlBackgrounds = ['.cpm-icon-btn', '.cpm-filter', '.cpm-sort', '.cpm-menu-pop'].map((selector) =>
+    const darkControlBackgrounds = ['.cpm-icon-btn', '.cpm-filter', '.cpm-sort'].map((selector) =>
       getComputedStyle(document.querySelector('#dark-root ' + selector)).backgroundColor);
+    const glassProps = (el) => {
+      const style = getComputedStyle(el);
+      return {
+        bg: style.backgroundColor,
+        backdrop: style.backdropFilter,
+        borderColor: style.borderTopColor,
+        radius: style.borderTopLeftRadius,
+        cornerShape: style.getPropertyValue('corner-shape'),
+      };
+    };
+    const itemProps = (el) => {
+      const style = getComputedStyle(el);
+      return {
+        radius: style.borderTopLeftRadius,
+        cornerShape: style.getPropertyValue('corner-shape'),
+      };
+    };
+    const centerDelta = (outer, inner) => {
+      const o = outer.getBoundingClientRect();
+      const i = inner.getBoundingClientRect();
+      return {
+        dx: Math.abs((o.left + o.width / 2) - (i.left + i.width / 2)),
+        dy: Math.abs((o.top + o.height / 2) - (i.top + i.height / 2)),
+      };
+    };
+    const inspectBadgeCircle = (id) => {
+      const el = document.getElementById(id);
+      const rect = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      const num = el.querySelector('.cpm-badge-num');
+      return {
+        circle: isCircle(el) && Math.abs(rect.width - 20) < 0.25 && Math.abs(rect.height - 20) < 0.25,
+        noBorderShape: !supportsBorderShape || style.getPropertyValue('border-shape') === 'none',
+        ...centerDelta(el, num),
+      };
+    };
+    const inspectBadgeCapsule = (id) => {
+      const el = document.getElementById(id);
+      const rect = el.getBoundingClientRect();
+      const num = el.querySelector('.cpm-badge-num');
+      return {
+        capsule: isCapsule(el) && Math.abs(rect.height - 20) < 0.25 && rect.width >= 25.9,
+        ...centerDelta(el, num),
+      };
+    };
+    const inspectTabClose = (id) => {
+      const el = document.getElementById(id);
+      const rect = el.getBoundingClientRect();
+      const svg = el.querySelector('svg');
+      return {
+        circle: isCircle(el) && Math.abs(rect.width - 14) < 0.25 && Math.abs(rect.height - 14) < 0.25,
+        ...centerDelta(el, svg),
+      };
+    };
     document.getElementById('metrics').textContent = JSON.stringify({
       verRightOfName: verRect.left >= nameRect.right - 1,
       verSameLineAsName: Math.abs((verRect.top + verRect.height / 2) - (nameRect.top + nameRect.height / 2)) < 6,
@@ -435,6 +525,23 @@ test('真实浏览器渲染验证：版本徽标对齐、暗/亮色选择卡无�
       darkVerColor: darkVerStyle.color,
       darkControlBackgrounds,
       lightControlBackground: getComputedStyle(document.querySelector('#light-root .cpm-icon-btn')).backgroundColor,
+      lightPreviewGlass: glassProps(document.getElementById('light-preview')),
+      lightMenuGlass: glassProps(document.getElementById('light-menu-pop')),
+      lightSelectGlass: glassProps(document.getElementById('light-select-menu')),
+      darkPreviewGlass: glassProps(document.getElementById('dark-preview')),
+      darkMenuGlass: glassProps(document.getElementById('dark-menu-pop')),
+      darkSelectGlass: glassProps(document.getElementById('dark-select-menu')),
+      lightMenuItem: itemProps(document.getElementById('light-menu-item')),
+      lightSelectItem: itemProps(document.getElementById('light-select-item')),
+      darkMenuItem: itemProps(document.getElementById('dark-menu-item')),
+      darkSelectItem: itemProps(document.getElementById('dark-select-item')),
+      badge1: inspectBadgeCircle('badge-1'),
+      badge9: inspectBadgeCircle('badge-9'),
+      badge12: inspectBadgeCapsule('badge-12'),
+      badge999: inspectBadgeCapsule('badge-999'),
+      badge1234: inspectBadgeCapsule('badge-1234'),
+      lightTabClose: inspectTabClose('light-tab-close'),
+      darkTabClose: inspectTabClose('dark-tab-close'),
     });
   </script>`)
   const dump = execFileSync(browser, [
@@ -456,6 +563,32 @@ test('真实浏览器渲染验证：版本徽标对齐、暗/亮色选择卡无�
   assert.equal(m.noHeightShift, true, '切换选中状态不得产生卡片高度抖动')
   assert.equal(m.noWidthShift, true, '切换选中状态不得产生卡片宽度抖动')
   assert.equal(m.checkedBorderAfter, m.checkedBorderBefore, ':has(> input:checked) 应激活高亮边框色')
-  assert.deepEqual(m.darkControlBackgrounds, Array(4).fill('rgb(32, 32, 35)'))
+  assert.deepEqual(m.darkControlBackgrounds, Array(3).fill('rgb(32, 32, 35)'))
   assert.equal(m.lightControlBackground, 'rgb(255, 255, 255)')
+  assert.deepEqual(m.lightMenuGlass, m.lightPreviewGlass, '浅色顶栏下拉窗应与详情浮窗采用同款毛玻璃与 16px squircle')
+  assert.deepEqual(m.lightSelectGlass, m.lightPreviewGlass, '浅色表单下拉窗应与详情浮窗采用同款毛玻璃与 16px squircle')
+  assert.deepEqual(m.darkMenuGlass, m.darkPreviewGlass, '深色顶栏下拉窗应与详情浮窗采用同款毛玻璃与 16px squircle')
+  assert.deepEqual(m.darkSelectGlass, m.darkPreviewGlass, '深色表单下拉窗应与详情浮窗采用同款毛玻璃与 16px squircle')
+  for (const [label, item] of [
+    ['浅色菜单项', m.lightMenuItem],
+    ['浅色选择项', m.lightSelectItem],
+    ['深色菜单项', m.darkMenuItem],
+    ['深色选择项', m.darkSelectItem],
+  ]) {
+    assert.equal(item.radius, '11px', `${label}应为 11px 同心内圆角`)
+    assert.equal(item.cornerShape, m.lightPreviewGlass.cornerShape, `${label}应保持 squircle 曲率`)
+  }
+  for (const [id, badge] of [['1', m.badge1], ['9', m.badge9]]) {
+    assert.equal(badge.circle, true, `单数数量徽标 ${id} 应为 20×20 正圆`)
+    assert.equal(badge.noBorderShape, true, `单数数量徽标 ${id} 不得套用胶囊 border-shape`)
+    assert.ok(badge.dx <= 0.75 && badge.dy <= 0.75, `单数数量徽标 ${id} 数字应居中 (dx=${badge.dx}, dy=${badge.dy})`)
+  }
+  for (const [id, badge] of [['12', m.badge12], ['999', m.badge999], ['1234', m.badge1234]]) {
+    assert.equal(badge.capsule, true, `多位数数量徽标 ${id} 应切换为左右半圆平滑胶囊`)
+    assert.ok(badge.dx <= 0.75 && badge.dy <= 0.75, `多位数数量徽标 ${id} 数字应居中 (dx=${badge.dx}, dy=${badge.dy})`)
+  }
+  for (const [theme, btn] of [['浅色', m.lightTabClose], ['深色', m.darkTabClose]]) {
+    assert.equal(btn.circle, true, `${theme}标签关闭按钮 × 应为 14×14 正圆`)
+    assert.ok(btn.dx <= 0.5 && btn.dy <= 0.5, `${theme}标签关闭按钮 × 图标应居中 (dx=${btn.dx}, dy=${btn.dy})`)
+  }
 })

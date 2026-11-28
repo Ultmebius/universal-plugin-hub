@@ -76,7 +76,7 @@ test('every switch in the plugin draws the same control', () => {
   // the inset is whatever is left, split evenly.
   assert.match(base[1], /--sw-knob: calc\(var\(--sw-h\) \* 0\.7\);/)
   assert.match(base[1], /--sw-inset: calc\(\(var\(--sw-h\) - var\(--sw-knob\)\) \/ 2\);/)
-  assert.match(client, /\.cpm-root :is\(\.cpm-card-pill, \.cpm-toggle\) \{[^}]*border-radius: 9999px;/)
+  assert.match(client, /\.cpm-root :is\(\.cpm-card-pill, \.cpm-toggle, \.cpm-badge\.is-capsule\) \{[^}]*border-radius: 9999px;/)
   // Off and on are the mockup's two states: a faint wash under a hairline,
   // and the solid blue. The hairline is an inset shadow — a border would push
   // the box, and an outline renders worse corners than a shadow.
