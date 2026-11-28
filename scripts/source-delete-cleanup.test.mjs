@@ -3,8 +3,9 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
+import { Readable } from 'node:stream'
 import { mountRoutes } from '../src/routes.js'
-import { readState, writeState, sourceCacheDir } from '../src/store.js'
+import { readState, writeState, sourceCacheDir, statePath } from '../src/store.js'
 import { createSkillsManager } from '../src/skills.js'
 
 function write(file, data) {
@@ -28,7 +29,7 @@ test('DELETE /sources/:sourceId cleans up state.tabOrder and preserves remaining
     })(),
   )
 
-  const request = async (method, path, headers = {}) => {
+  const request = async (method, path, headers = {}, body) => {
     const res = {
       status: 0,
       headers: {},
@@ -41,11 +42,61 @@ test('DELETE /sources/:sourceId cleans up state.tabOrder and preserves remaining
         this.body = chunk ? JSON.parse(String(chunk)) : null
       },
     }
-    await handler({ method, url: `/universal-plugin-hub/api${path}`, headers }, res)
+    const req = Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))])
+    await handler(Object.assign(req, { method, url: `/universal-plugin-hub/api${path}`, headers }), res)
     return res
   }
 
   try {
+    await t.test('fresh state seeds Anthropic once', async () => {
+      const initial = readState()
+      assert.deepEqual(initial.sources.map((source) => source.id), ['anthropic'])
+      assert.equal(Object.hasOwn(initial.sources[0], 'builtin'), false)
+      const del = await request('DELETE', '/sources/anthropic')
+      assert.equal(del.status, 200)
+      assert.deepEqual(readState().sources, [])
+    })
+
+    await t.test('legacy Anthropic can be reordered, deleted with its cache, and added again', async () => {
+      const url = 'https://github.com/anthropics/claude-plugins-official.git'
+      write(join(sourceCacheDir('anthropic'), '.claude-plugin', 'marketplace.json'), { plugins: [] })
+      write(statePath(), {
+        sources: [
+          { id: 'anthropic', name: 'Anthropic', url, builtin: true },
+          { id: 'custom-alpha', name: 'Alpha', url: 'https://github.com/example/alpha.git' },
+        ],
+        plugins: [],
+      })
+      const before = await request('GET', '/state')
+      assert.equal(Object.hasOwn(before.body.sources.find((source) => source.id === 'anthropic'), 'builtin'), false)
+
+      const order = ['custom-alpha', 'skills-local', 'anthropic']
+      const reordered = await request('POST', '/sources/reorder', {}, { sourceIds: order })
+      assert.equal(reordered.status, 200)
+      assert.deepEqual((await request('GET', '/state')).body.sources.map((source) => source.id), order)
+
+      const del = await request('DELETE', '/sources/anthropic')
+      assert.equal(del.status, 200)
+      assert.deepEqual(readState().tabOrder, ['custom-alpha', 'skills-local'])
+      assert.deepEqual((await request('GET', '/state')).body.sources.map((source) => source.id), ['custom-alpha', 'skills-local'])
+      assert.equal(existsSync(sourceCacheDir('anthropic')), false)
+
+      const staleReorder = await request('POST', '/sources/reorder', {}, { sourceIds: order })
+      assert.equal(staleReorder.status, 200)
+      assert.deepEqual(readState().tabOrder, ['custom-alpha', 'skills-local'])
+
+      // Supply a cached checkout for the new add, so the test does not need GitHub.
+      write(join(sourceCacheDir('anthropic'), '.git', 'uph-clone-complete'), '')
+      write(join(sourceCacheDir('anthropic'), '.git', 'config'), `[remote "origin"]\n  url = ${url}\n`)
+      const preview = await request('POST', '/sources/ensure', {}, { url: 'anthropics/claude-plugins-official' })
+      assert.equal(preview.status, 200)
+      assert.equal(preview.body.sourceId, 'anthropic')
+      const added = await request('POST', '/sources', {}, { url, name: 'Anthropic' })
+      assert.equal(added.status, 200)
+      assert.equal(added.body.source.id, 'anthropic')
+      assert.deepEqual((await request('GET', '/state')).body.sources.map((source) => source.id), order)
+    })
+
     await t.test('removes deleted sourceId from state.tabOrder and reflects immediately in GET /state', async () => {
       write(join(sourceCacheDir('custom-alpha'), '.claude-plugin', 'marketplace.json'), {
         plugins: [{ name: 'alpha-plugin', source: './' }],
@@ -55,7 +106,7 @@ test('DELETE /sources/:sourceId cleans up state.tabOrder and preserves remaining
       })
       writeState({
         sources: [
-          { id: 'anthropic', name: 'Anthropic', url: 'https://github.com/anthropics/claude-plugins-official.git', builtin: true },
+          { id: 'anthropic', name: 'Anthropic', url: 'https://github.com/anthropics/claude-plugins-official.git' },
           { id: 'custom-alpha', name: 'Alpha', url: 'https://github.com/example/alpha.git' },
           { id: 'custom-beta', name: 'Beta', url: 'https://github.com/example/beta.git' },
         ],
@@ -81,7 +132,7 @@ test('DELETE /sources/:sourceId cleans up state.tabOrder and preserves remaining
       write(join(sourceCacheDir('custom-gamma'), '.claude-plugin', 'marketplace.json'), { plugins: [] })
       writeState({
         sources: [
-          { id: 'anthropic', name: 'Anthropic', url: 'https://github.com/anthropics/claude-plugins-official.git', builtin: true },
+          { id: 'anthropic', name: 'Anthropic', url: 'https://github.com/anthropics/claude-plugins-official.git' },
           { id: 'custom-gamma', name: 'Gamma', url: 'https://github.com/example/gamma.git' },
         ],
         plugins: [],
@@ -93,13 +144,16 @@ test('DELETE /sources/:sourceId cleans up state.tabOrder and preserves remaining
       assert.equal(saved.tabOrder, undefined)
     })
 
-    await t.test('failed deletes (installed plugin, builtin, cross-origin) leave state.tabOrder untouched', async () => {
+    await t.test('installed plugins and cross-origin requests still block deletion', async () => {
       writeState({
         sources: [
-          { id: 'anthropic', name: 'Anthropic', url: 'https://github.com/anthropics/claude-plugins-official.git', builtin: true },
+          { id: 'anthropic', name: 'Anthropic', url: 'https://github.com/anthropics/claude-plugins-official.git' },
           { id: 'custom-busy', name: 'Busy', url: 'https://github.com/example/busy.git' },
         ],
-        plugins: [{ name: 'busy-plugin', sourceId: 'custom-busy', enabled: true }],
+        plugins: [
+          { name: 'github', sourceId: 'anthropic', enabled: false },
+          { name: 'busy-plugin', sourceId: 'custom-busy', enabled: true },
+        ],
         tabOrder: ['anthropic', 'custom-busy', 'skills-local'],
       })
 
@@ -107,8 +161,9 @@ test('DELETE /sources/:sourceId cleans up state.tabOrder and preserves remaining
       assert.equal(busyRes.status, 500)
       assert.deepEqual(readState().tabOrder, ['anthropic', 'custom-busy', 'skills-local'])
 
-      const builtinRes = await request('DELETE', '/sources/anthropic')
-      assert.equal(builtinRes.status, 500)
+      const anthropicRes = await request('DELETE', '/sources/anthropic')
+      assert.equal(anthropicRes.status, 500)
+      assert.match(anthropicRes.body.error, /仍有已安装插件/)
       assert.deepEqual(readState().tabOrder, ['anthropic', 'custom-busy', 'skills-local'])
 
       const xOriginRes = await request('DELETE', '/sources/custom-busy', {

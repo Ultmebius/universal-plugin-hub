@@ -17,7 +17,7 @@ function walk(node) {
 walk(ast)
 
 test('MCP preserves plugin and Skill detail views when returning to the same or another source', () => {
-  const start = source.indexOf('const switchSource = useCallback(')
+  const start = source.indexOf('const setActiveSourceId = useCallback(')
   const end = source.indexOf('const setQuery = useCallback(', start)
   for (const type of ['detail', 'skill-detail']) {
     const saved = { type, sourceId: 'a', plugin: { name: 'example' }, skill: { id: 'skill' } }
@@ -26,13 +26,13 @@ test('MCP preserves plugin and Skill detail views when returning to the same or 
       gridRef: { current: null }, stopScrollTopAnim() {}, refreshMcps() {},
       setMcpsOpen(value) { store.mcpsOpen = value },
       setView(value) { store.view = value; store.sourceViews.a = value },
-      useCallback: callback => callback, setActiveSourceIdRaw() {}, setFilterRaw() {}, setViewRaw() {},
+      useCallback: callback => callback, setActiveSourceIdRaw() {}, setViewRaw() {},
     }
     vm.runInNewContext('(' + source.slice(mcpClick.start, mcpClick.end) + ')()', context)
     assert.equal(store.mcpsOpen, true)
     assert.equal(store.view, saved, 'opening MCP must not replace the source detail view with browse')
     assert.equal(store.sourceViews.a, saved)
-    vm.runInNewContext(source.slice(start, end) + '\nswitchSource("b"); switchSource("a");', context)
+    vm.runInNewContext(source.slice(start, end) + '\nsetActiveSourceId("b"); setActiveSourceId("a");', context)
     assert.equal(store.view, saved, 'switching via another source must preserve the original detail page')
   }
 })

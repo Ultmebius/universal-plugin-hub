@@ -8,7 +8,7 @@
  */
 import { mountRoutes } from './routes.js'
 import { cancelAllOAuthVerifications } from './oauth.js'
-import { syncAllInstalledSkillsToDsh, installProfilePackages, findDshMainNodeModules, toolCallIconGroups, LSP_HOST_PACKAGES, HOOK_HOST_PACKAGES } from './install.js'
+import { syncAllInstalledSkillsToDsh, installProfilePackages, hasHostPackagesInstalled, findDshMainNodeModules, toolCallIconGroups, LSP_HOST_PACKAGES, HOOK_HOST_PACKAGES } from './install.js'
 import { createSkillsManager } from './skills.js'
 import { sweepTrash } from './store.js'
 import { restoreUploadedSkills } from './skill-uploads.js'
@@ -34,6 +34,33 @@ export function apply(ctx) {
   // Everything below that resolves a profile path has to run *after* this, so
   // it lives inside the injection rather than beside it.
   let provisioned = Promise.resolve()
+  let inFlightProvision = null
+
+  async function ensureHostPackages(packages) {
+    const list = Array.from(new Set((packages || []).filter((n) => typeof n === 'string' && n.trim())))
+    if (list.length === 0 || hasHostPackagesInstalled(list)) {
+      return { ok: true, installed: [] }
+    }
+    await provisioned.catch(() => {})
+    if (hasHostPackagesInstalled(list)) {
+      return { ok: true, installed: [] }
+    }
+    if (!inFlightProvision) {
+      inFlightProvision = installProfilePackages(list).then((res) => {
+        if (res && !res.ok) {
+          ctx.logger?.warn?.(`[universal-plugin-hub] host package provisioning skipped: ${res.error}`)
+        }
+        return res
+      }).catch((err) => {
+        ctx.logger?.warn?.(`[universal-plugin-hub] host package provisioning skipped: ${err.message}`)
+        return { ok: false, error: err.message, installed: [] }
+      }).finally(() => {
+        inFlightProvision = null
+      })
+    }
+    return inFlightProvision
+  }
+
   ctx.inject(['profileContext'], async (hostCtx) => {
     const name = hostCtx.profileContext?.name
     if (typeof name === 'string' && name.trim()) process.env.DSH_PROFILE = name.trim()
@@ -60,8 +87,14 @@ export function apply(ctx) {
     // Detached on purpose: Cordis awaits whatever apply returns, and this does
     // network probes and tarball extraction — the hub fiber must not wait on it.
     // Exposed on the callback for tests that need to await it.
-    const provisioning = installProfilePackages([...LSP_HOST_PACKAGES, ...HOOK_HOST_PACKAGES]).catch((err) => {
+    const provisioning = installProfilePackages([...LSP_HOST_PACKAGES, ...HOOK_HOST_PACKAGES]).then((res) => {
+      if (res && !res.ok) {
+        ctx.logger?.warn?.(`[universal-plugin-hub] host package provisioning skipped: ${res.error}`)
+      }
+      return res
+    }).catch((err) => {
       ctx.logger?.warn?.(`[universal-plugin-hub] host package provisioning skipped: ${err.message}`)
+      return { ok: false, error: err.message, installed: [] }
     })
     provisioned = provisioning
   })
@@ -96,7 +129,7 @@ export function apply(ctx) {
   })
   ctx.inject(['webServer'], (hostCtx) => {
     hostCtx.effect(() => {
-      const unmount = mountRoutes(hostCtx.webServer, skills, createProfileApplicator(ctx))
+      const unmount = mountRoutes(hostCtx.webServer, skills, createProfileApplicator(ctx), ensureHostPackages)
       const offBoot = hostCtx.on?.('webserver/index-inject', (table) => {
         try {
           const value = []

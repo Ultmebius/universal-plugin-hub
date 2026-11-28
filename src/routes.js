@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto'
 import { join, dirname } from 'node:path'
 import { sendJson, readJsonBody, sameOrigin } from './http.js'
 import {
-  readState, writeState, slugify, suggestSourceName, parseGitUrl, normalizeGitRepoUrl, findDuplicateSource, installedDir, sourceCacheDir, safeRmDir,
+  readState, writeState, sourceIdFromGitUrl, suggestSourceName, parseGitUrl, normalizeGitRepoUrl, findDuplicateSource, installedDir, sourceCacheDir, safeRmDir,
 } from './store.js'
 import { ensureSourceCloned, pullSource, safeSegment, materializePlugin } from './market.js'
 import { readMarketplace, readMarketplaceName, pluginDetail, invalidateMarketplaceCache, resolveMarketplacePluginDir } from './parser.js'
@@ -17,9 +17,9 @@ import {
   installPlugin, uninstallPlugin, togglePlugin, updatePlugin, installedDetails, installedPluginDetail, isScanDirRegistered, toolCallIconGroups,
   toggleConnector, isConnectorActive, isOAuthConnectorAuthenticated, verifyConnectorAuth, saveConnectorAuth, enableConnector, probeConnectorAuth, probeUserMcpUpdate,
   fetchConnectorTools, setToolDisabled, isLspActive, readCordisPatch, unregisterConnector, removeUserMcp, renameUserMcp, getConnectorEntry, getConnectorId, readMcpToolsState, userMcpConfig,
-  withPluginLock, withSourceLock, removeManagedDirAsync, cancelActivePluginProbes,
+  withPluginLock, withSourceLock, removeManagedDirAsync, cancelActivePluginProbes, requiredHostPackagesForPlugin,
 } from './install.js'
-import { inspectLocalPlugin, importLocalPlugin, importLocalSkills, importLocalMarketplace, saveUploadedZip, saveUploadedStream, MAX_UPLOAD_BYTES } from './local.js'
+import { inspectLocalPlugin, importLocalPlugin, importLocalSkills, importLocalMarketplace, deleteLocalPlugin, saveUploadedZip, saveUploadedStream, MAX_UPLOAD_BYTES } from './local.js'
 import { uninstallUploadedSkill, uploadedSkillRecord } from './skill-uploads.js'
 import { getOAuthVerification, cancelOAuthVerification, readSavedOAuthClient } from './oauth.js'
 import { remoteConfigFromEntry } from './oauth-config.js'
@@ -29,6 +29,67 @@ import { listAtPlugins, invalidateAtPluginsCache } from './at-plugins.js'
 function scheduledIfOk(result, applyProfile, ids) {
   if (!result || result.ok === false) return result
   return scheduledResult(result, applyProfile, ids)
+}
+
+async function ensurePluginHostPackages(ensureHostPackages, pluginName, result, enabled = true) {
+  if (!enabled || result?.ok === false || typeof ensureHostPackages !== 'function') return result
+  const needed = requiredHostPackagesForPlugin(pluginName)
+  if (needed.length > 0) await ensureHostPackages(needed).catch(() => {})
+  return result
+}
+
+function createNdjsonStream(req, res) {
+  const wantsStream = String(req?.headers?.accept || '').toLowerCase().includes('application/x-ndjson')
+  let started = false
+  let ended = false
+  const ensureStarted = () => {
+    if (started) return
+    started = true
+    res.writeHead(200, {
+      'Content-Type': 'application/x-ndjson; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      'X-Accel-Buffering': 'no',
+    })
+    res.flushHeaders?.()
+  }
+  const writeLine = (payload) => {
+    res.write(JSON.stringify(payload) + '\n')
+    res.flush?.()
+  }
+  return {
+    wantsStream,
+    get started() { return started },
+    progress(event) {
+      if (!wantsStream || ended || res.writableEnded) return
+      ensureStarted()
+      writeLine({ type: 'progress', ...(event || {}) })
+    },
+    result(data) {
+      if (ended) return
+      ended = true
+      if (started) {
+        if (!res.writableEnded) {
+          writeLine({ type: 'result', percent: 100, data })
+          res.end()
+        }
+        return
+      }
+      sendJson(res, 200, data)
+    },
+    error(err) {
+      if (!started || ended) return false
+      ended = true
+      if (!res.writableEnded) {
+        writeLine({
+          type: 'error',
+          status: (err && typeof err === 'object' && err.status) ? err.status : 500,
+          error: err instanceof Error ? err.message : String(err),
+        })
+        res.end()
+      }
+      return true
+    },
+  }
 }
 
 function withPluginDetail(outcome, pluginName) {
@@ -105,11 +166,11 @@ async function resolveLocalImportTarget(body) {
   return { target: body?.path, stagedId: null, tempUploadDir: null }
 }
 
-export function mountRoutes(webServer, skills = null, applyProfile = null) {
+export function mountRoutes(webServer, skills = null, applyProfile = null, ensureHostPackages = null) {
   const r = webServer.register({
     kind: 'prefix',
     path: API_PREFIX,
-    handler: (req, res) => handle(req, res, API_PREFIX, skills, applyProfile),
+    handler: (req, res) => handle(req, res, API_PREFIX, skills, applyProfile, ensureHostPackages),
   })
   return () => {
     cleanupAllStagedUploads()
@@ -169,7 +230,7 @@ function resolvePluginIconDir(sourceId, name) {
 }
 
 
-async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile = null) {
+async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile = null, ensureHostPackages = null) {
   const url = new URL(req.url, 'http://localhost')
   const path = url.pathname.slice(prefix.length).replace(/\/+$/, '') || '/'
   const method = req.method ?? 'GET'
@@ -337,7 +398,7 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
         throw new Error('请输入有效的 Git 仓库地址或 owner/repo（例如 anthropics/claude-plugins-community）')
       }
       const parsed = parseGitUrl(url)
-      const id = slugify(parsed ? `${parsed.owner}-${parsed.repo}` : url)
+      const id = sourceIdFromGitUrl(url)
       if (!id) throw new Error('无法从该地址识别仓库')
 
       const { pluginCount, marketName } = await withSourceLock(id, async () => {
@@ -368,6 +429,7 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
     if (method === 'POST' && path === '/plugins/local/inspect') {
       requireSameOrigin(req)
       disableUploadTimeouts(req, res)
+      const stream = createNdjsonStream(req, res)
       const contentType = String(req.headers?.['content-type'] || '').toLowerCase()
       let target = ''
       let stagedUpload = null
@@ -389,22 +451,40 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
           target = body.path
         }
       }
+      const inspectStart = stagedUpload ? 30 : 5
+      if (stagedUpload) {
+        stream.progress({ stage: 'extracting', percent: 30, detail: '文件已就绪，开始解压…' })
+      } else {
+        stream.progress({ stage: 'extracting', percent: 5, detail: '正在解析本地路径与清单…' })
+      }
       let result
       try {
-        result = await inspectLocalPlugin(target)
+        try {
+          result = await inspectLocalPlugin(target, {
+            onProgress: (evt) => {
+              const raw = Math.max(0, Math.min(100, Number(evt?.percent) || 0))
+              const scaled = inspectStart + Math.round((raw / 100) * (96 - inspectStart))
+              stream.progress({ ...evt, percent: scaled })
+            },
+          })
+        } catch (err) {
+          if (stagedUpload) safeRmDir(stagedUpload.uploadDir)
+          throw err
+        }
+        // The extraction is only for this preview: clean up the temp extract dir,
+        // while staging valid streamed uploads behind an opaque token so confirm does not re-upload.
+        stream.progress({ stage: 'finalizing', percent: 97, detail: '正在整理预览信息…' })
+        if (result.tempExtractDir) safeRmDir(result.tempExtractDir)
+        if (!result.ok && stagedUpload) {
+          safeRmDir(stagedUpload.uploadDir)
+        }
+        const uploadId = (result.ok && stagedUpload) ? registerStagedUpload(stagedUpload.file, stagedUpload.uploadDir) : undefined
+        const { tempExtractDir, effectiveDir, entries, ...preview } = result
+        return stream.result(uploadId ? { ...preview, uploadId } : preview)
       } catch (err) {
-        if (stagedUpload) safeRmDir(stagedUpload.uploadDir)
+        if (stream.error(err)) return
         throw err
       }
-      // The extraction is only for this preview: clean up the temp extract dir,
-      // while staging valid streamed uploads behind an opaque token so confirm does not re-upload.
-      if (result.tempExtractDir) safeRmDir(result.tempExtractDir)
-      if (!result.ok && stagedUpload) {
-        safeRmDir(stagedUpload.uploadDir)
-      }
-      const uploadId = (result.ok && stagedUpload) ? registerStagedUpload(stagedUpload.file, stagedUpload.uploadDir) : undefined
-      const { tempExtractDir, effectiveDir, entries, ...preview } = result
-      return sendJson(res, 200, uploadId ? { ...preview, uploadId } : preview)
     }
 
     if (method === 'POST' && path === '/plugins/local/upload-cancel') {
@@ -417,18 +497,36 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
     if (method === 'POST' && path === '/plugins/local/import') {
       requireSameOrigin(req)
       disableUploadTimeouts(req, res)
+      const stream = createNdjsonStream(req, res)
       const body = await readJsonBody(req, 30_000_000)
       const { target, stagedId, tempUploadDir } = await resolveLocalImportTarget(body)
+      stream.progress({ stage: 'extracting', percent: 5, detail: '正在准备导入文件…' })
       let result
       try {
-        result = await importLocalPlugin({ path: target, overwrite: body.overwrite, sourceName: body.sourceName })
-      } finally {
-        if (tempUploadDir) safeRmDir(tempUploadDir)
+        try {
+          result = await importLocalPlugin({
+            path: target,
+            overwrite: body.overwrite,
+            sourceName: body.sourceName,
+            onProgress: (evt) => stream.progress(evt),
+          })
+        } finally {
+          if (tempUploadDir) safeRmDir(tempUploadDir)
+        }
+        if (stagedId) discardStagedUpload(stagedId)
+        invalidateLocalIconCache('local')
+        invalidateAtPluginsCache()
+        if (Array.isArray(result?.refreshed) && result.refreshed.length > 0) {
+          for (const refreshedName of result.refreshed) {
+            await ensurePluginHostPackages(ensureHostPackages, refreshedName, result)
+          }
+          return stream.result(scheduledIfOk(result, applyProfile))
+        }
+        return stream.result(result)
+      } catch (err) {
+        if (stream.error(err)) return
+        throw err
       }
-      if (stagedId) discardStagedUpload(stagedId)
-      invalidateLocalIconCache('local')
-      invalidateAtPluginsCache()
-      return sendJson(res, 200, result)
     }
 
     // Pure skill packages bypass the plugin pipeline: upload, private copy,
@@ -436,40 +534,66 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
     if (method === 'POST' && path === '/skills/import') {
       requireSameOrigin(req)
       disableUploadTimeouts(req, res)
+      const stream = createNdjsonStream(req, res)
       const body = await readJsonBody(req, 30_000_000)
       const { target, stagedId, tempUploadDir } = await resolveLocalImportTarget(body)
+      stream.progress({ stage: 'extracting', percent: 5, detail: '正在准备导入 Skill…' })
       let result
       try {
-        result = await importLocalSkills(target, {
-          overwrite: body.overwrite === true,
-          overwriteNames: Array.isArray(body.overwriteNames) ? body.overwriteNames.map(String) : null,
-        })
-      } finally {
-        if (tempUploadDir) safeRmDir(tempUploadDir)
+        try {
+          result = await importLocalSkills(target, {
+            overwrite: body.overwrite === true,
+            overwriteNames: Array.isArray(body.overwriteNames) ? body.overwriteNames.map(String) : null,
+            onProgress: (evt) => stream.progress(evt),
+          })
+        } finally {
+          if (tempUploadDir) safeRmDir(tempUploadDir)
+        }
+        if (stagedId) discardStagedUpload(stagedId)
+        skills?.refresh()
+        return stream.result(result)
+      } catch (err) {
+        if (stream.error(err)) return
+        throw err
       }
-      if (stagedId) discardStagedUpload(stagedId)
-      skills?.refresh()
-      return sendJson(res, 200, result)
     }
 
     // An uploaded marketplace becomes its own plugin source tab.
     if (method === 'POST' && path === '/marketplaces/import') {
       requireSameOrigin(req)
       disableUploadTimeouts(req, res)
+      const stream = createNdjsonStream(req, res)
       const body = await readJsonBody(req, 30_000_000)
       const { target, stagedId, tempUploadDir } = await resolveLocalImportTarget(body)
+      stream.progress({ stage: 'extracting', percent: 5, detail: '正在准备导入插件市场…' })
       let result
       try {
-        result = await importLocalMarketplace(target, { sourceName: body.sourceName, overwrite: body.overwrite === true, target: body.target })
-      } finally {
-        if (tempUploadDir) safeRmDir(tempUploadDir)
+        try {
+          result = await importLocalMarketplace(target, {
+            sourceName: body.sourceName,
+            overwrite: body.overwrite === true,
+            target: body.target,
+            onProgress: (evt) => stream.progress(evt),
+          })
+        } finally {
+          if (tempUploadDir) safeRmDir(tempUploadDir)
+        }
+        if (stagedId) discardStagedUpload(stagedId)
+        if (result?.sourceId) {
+          invalidateLocalIconCache(result.sourceId)
+        }
+        invalidateAtPluginsCache()
+        if (Array.isArray(result?.refreshed) && result.refreshed.length > 0) {
+          for (const refreshedName of result.refreshed) {
+            await ensurePluginHostPackages(ensureHostPackages, refreshedName, result)
+          }
+          return stream.result(scheduledIfOk(result, applyProfile))
+        }
+        return stream.result(result)
+      } catch (err) {
+        if (stream.error(err)) return
+        throw err
       }
-      if (stagedId) discardStagedUpload(stagedId)
-      if (result?.sourceId) {
-        invalidateLocalIconCache(result.sourceId)
-      }
-      invalidateAtPluginsCache()
-      return sendJson(res, 200, result)
     }
 
     if (method === 'POST' && path === '/sources') {
@@ -482,8 +606,7 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
       if (!url || !/^https?:\/\//i.test(url)) {
         throw new Error('请输入有效的 Git 仓库地址或 owner/repo')
       }
-      const parsed = parseGitUrl(url)
-      const id = slugify(parsed ? `${parsed.owner}-${parsed.repo}` : url)
+      const id = sourceIdFromGitUrl(url)
       if (!id) throw new Error('无法从该地址识别仓库')
 
       const validateUnique = (state) => {
@@ -517,14 +640,14 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
       const sourceIds = Array.isArray(body.sourceIds) ? body.sourceIds : []
       if (sourceIds.length === 0) throw new Error('无效的插件源列表')
       const state = readState()
-      const order = sourceIds.filter((id, index) => typeof id === 'string' && sourceIds.indexOf(id) === index)
+      const sourceMap = new Map(state.sources.map((s) => [s.id, s]))
+      const order = [...new Set(sourceIds.filter((id) => id === 'skills-local' || sourceMap.has(id)))]
       if (!order.includes('skills-local') && state.tabOrder?.includes('skills-local')) {
         order.splice(Math.min(state.tabOrder.indexOf('skills-local'), order.length), 0, 'skills-local')
       }
       state.tabOrder = order
-      const sourceMap = new Map(state.sources.map((s) => [s.id, s]))
       const reordered = []
-      for (const id of sourceIds) {
+      for (const id of order) {
         if (sourceMap.has(id)) {
           reordered.push(sourceMap.get(id))
           sourceMap.delete(id)
@@ -546,7 +669,6 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
         const state = readState()
         const source = state.sources.find((s) => s.id === sourceId)
         if (!source) throw new Error('插件源不存在')
-        if (source.builtin) throw new Error('内置源不可删除')
         const used = state.plugins.some((p) => p.sourceId === sourceId)
         if (used) throw new Error('该源下仍有已安装插件，请先卸载')
         // The remote checkout pool is shared by marketplaces. Only remove this
@@ -929,6 +1051,7 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
       invalidateMarketplaceCache(sourceId)
       invalidateLocalIconCache(sourceId)
       invalidateAtPluginsCache()
+      await ensurePluginHostPackages(ensureHostPackages, pluginName, result)
       return sendJson(res, 200, scheduledIfOk(result, applyProfile))
     }
 
@@ -937,7 +1060,7 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
       const pluginName = safeSegment(path.slice('/plugins/'.length, -'/toggle'.length), 'plugin name')
       const body = await readJsonBody(req)
       const result = await togglePlugin(pluginName, body.enabled === true, { onConnectorReady: (id) => applyProfile?.([id]) })
-      const payload = scheduledIfOk(withPluginDetail(result, pluginName), applyProfile)
+      const payload = scheduledIfOk(withPluginDetail(await ensurePluginHostPackages(ensureHostPackages, pluginName, result, body.enabled === true), pluginName), applyProfile)
       invalidateAtPluginsCache()
       return sendJson(res, 200, payload)
     }
@@ -949,6 +1072,7 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
       invalidateMarketplaceCache()
       invalidateLocalIconCache()
       invalidateAtPluginsCache()
+      await ensurePluginHostPackages(ensureHostPackages, pluginName, result)
       return sendJson(res, 200, scheduledIfOk(result, applyProfile))
     }
 
@@ -985,6 +1109,21 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
       } catch (e) {
         return sendJson(res, 500, { error: e.message })
       }
+    }
+
+    if (method === 'DELETE' && path.startsWith('/plugins/local/')) {
+      requireSameOrigin(req)
+      let rawName = path.slice('/plugins/local/'.length)
+      try {
+        rawName = decodeURIComponent(rawName)
+      } catch {
+        const err = new Error('invalid plugin name encoding')
+        err.status = 400
+        throw err
+      }
+      const pluginName = safeSegment(rawName, 'plugin name')
+      const result = await deleteLocalPlugin(pluginName, { cleanupStagedUploads: cleanupAllStagedUploads })
+      return sendJson(res, 200, result)
     }
 
     if (method === 'DELETE' && path.startsWith('/plugins/')) {

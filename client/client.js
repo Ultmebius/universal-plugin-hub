@@ -599,6 +599,9 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	--cpm-toast-shadow: 0 8px 30px rgba(0, 0, 0, 0.12), 0 2px 8px rgba(0, 0, 0, 0.06);
 	--cpm-scroll-thumb: rgba(0, 0, 0, 0.18);
 	--cpm-scroll-thumb-hover: rgba(0, 0, 0, 0.3);
+	--cpm-dup-surface: rgba(15, 23, 42, 0.032);
+	--cpm-dup-border: rgba(15, 23, 42, 0.08);
+	--cpm-dup-new-text: #1d4ed8;
 
 	width: 100%;
 	height: 100%;
@@ -662,6 +665,9 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	--cpm-toast-shadow: 0 8px 30px rgba(0, 0, 0, 0.6);
 	--cpm-scroll-thumb: rgba(255, 255, 255, 0.22);
 	--cpm-scroll-thumb-hover: rgba(255, 255, 255, 0.36);
+	--cpm-dup-surface: rgba(255, 255, 255, 0.038);
+	--cpm-dup-border: rgba(255, 255, 255, 0.085);
+	--cpm-dup-new-text: #60a5fa;
 }
 
 .cpm-root,
@@ -2451,50 +2457,46 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	display: block;
 	width: 100%;
 	height: 6px;
-	border: none;
-	border-radius: 999px;
+	border: 0 solid;
+	--progress-bar-radius: 999px;
+	--progress-bar-indeterminate-size: 32%;
+	--progress-bar-indeterminate-animation-duration: 1.4s;
+	border-radius: var(--progress-bar-radius);
 	background: rgba(15, 23, 42, 0.1);
-	overflow: hidden;
+	overflow: clip;
 	container-type: inline-size;
 }
 .cpm-dark .cpm-upload-progress {
 	background: rgba(255, 255, 255, 0.12);
 }
-.cpm-upload-progress::-webkit-progress-bar {
-	background: rgba(15, 23, 42, 0.1);
-	border-radius: 999px;
+.cpm-upload-progress:dir(rtl) {
+	--progress-bar-indeterminate-animation: progress-bar-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear reverse;
 }
-.cpm-dark .cpm-upload-progress::-webkit-progress-bar {
-	background: rgba(255, 255, 255, 0.12);
+.cpm-upload-progress:indeterminate {
+	--progress-bar-animation: var(--progress-bar-indeterminate-animation, progress-bar-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear);
+}
+.cpm-upload-progress::-webkit-progress-bar {
+	background: transparent;
 }
 .cpm-upload-progress::-webkit-progress-value {
 	background: var(--cpm-accent);
-	border-radius: 999px;
-	transition: inline-size 120ms linear;
+	border-radius: var(--progress-bar-radius);
+	transition: inline-size 180ms cubic-bezier(0.22, 1, 0.36, 1);
+	animation: var(--progress-bar-animation, revert-rule);
 }
 .cpm-upload-progress::-moz-progress-bar {
 	background: var(--cpm-accent);
-	border-radius: 999px;
+	border-radius: var(--progress-bar-radius);
+	transition: inline-size 180ms cubic-bezier(0.22, 1, 0.36, 1);
+	animation: var(--progress-bar-animation, revert-rule);
 }
-@keyframes cpm-upload-sweep {
-	0% { background-position: -125% 0; }
-	100% { background-position: 225% 0; }
-}
-.cpm-upload-progress:indeterminate::-webkit-progress-bar {
-	background-color: rgba(15, 23, 42, 0.1);
-	background-image: linear-gradient(90deg, transparent 0%, var(--cpm-accent) 45%, #60a5fa 60%, transparent 100%);
-	background-size: 55% 100%;
-	background-repeat: no-repeat;
-	animation: cpm-upload-sweep 1.35s ease-in-out infinite;
-}
-.cpm-dark .cpm-upload-progress:indeterminate::-webkit-progress-bar {
-	background-color: rgba(255, 255, 255, 0.12);
-}
-.cpm-upload-progress:indeterminate::-moz-progress-bar {
-	background-image: linear-gradient(90deg, transparent 0%, var(--cpm-accent) 45%, #60a5fa 60%, transparent 100%);
-	background-size: 55% 100%;
-	background-repeat: no-repeat;
-	animation: cpm-upload-sweep 1.35s ease-in-out infinite;
+@keyframes progress-bar-indeterminate {
+	from, to {
+		inline-size: var(--progress-bar-indeterminate-size);
+		margin-right: auto;
+	}
+	from { translate: -100%; }
+	to { translate: 100cqi; }
 }
 .cpm-upload-status {
 	margin-top: 8px;
@@ -2620,44 +2622,114 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 .cpm-local-preview-card .cpm-card-pill {
 	margin-left: 0;
 }
-.cpm-local-dup-card {
-	padding: 14px 16px;
-	border-radius: var(--dsw-radius-md, 12px);
-	background: rgba(245, 158, 11, 0.06);
-	border: 1px solid rgba(245, 158, 11, 0.25);
-	margin: 12px 0 16px 0;
+.cpm-dup-title {
+	margin: 0;
+	font-size: 16px;
+	font-weight: 650;
+	letter-spacing: -0.015em;
+	color: var(--cpm-text);
 }
-.cpm-local-dup-grid {
+.cpm-dup-body {
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+	margin: 16px 0 20px;
+}
+.cpm-dup-identity {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	padding-top: 14px;
+	border-top: 1px solid var(--cpm-border);
+}
+.cpm-dup-name {
+	font-size: 15px;
+	font-weight: 650;
+	color: var(--cpm-text);
+	letter-spacing: -0.01em;
+	line-height: 1.3;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.cpm-dup-compare {
 	display: grid;
-	grid-template-columns: 1fr 1fr;
-	gap: 10px;
-	padding: 10px 12px;
-	background: var(--cpm-modal-bg);
-	border: 1px solid var(--cpm-border);
-	border-radius: 8px;
-	margin: 10px 0 8px 0;
+	grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+	align-items: center;
+	gap: 14px;
+	padding: 14px 16px;
+	border-radius: 12px;
+	background: var(--cpm-dup-surface);
+	border: 1px solid var(--cpm-dup-border);
+}
+.cpm-dup-ver-col {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+	min-width: 0;
+}
+.cpm-dup-ver-label {
+	font-size: 12px;
+	font-weight: 500;
+	color: var(--cpm-muted);
+	line-height: 1.3;
+}
+.cpm-dup-ver-value {
+	font-size: 16px;
+	font-weight: 650;
+	color: var(--cpm-text);
+	font-variant-numeric: tabular-nums;
+	letter-spacing: -0.01em;
+	line-height: 1.3;
+}
+.cpm-dup-ver-value.is-new {
+	color: var(--cpm-dup-new-text);
+}
+.cpm-dup-ver-sub {
+	font-size: 12px;
+	color: var(--cpm-muted);
+	font-variant-numeric: tabular-nums;
+	line-height: 1.3;
+}
+.cpm-dup-arrow {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	color: var(--cpm-muted);
+	opacity: 0.65;
+	flex-shrink: 0;
+}
+.cpm-dup-multi-lead {
+	font-size: 13px;
+	font-weight: 500;
+	color: var(--cpm-text-sub);
+	line-height: 1.45;
+	padding-top: 14px;
+	border-top: 1px solid var(--cpm-border);
 }
 .cpm-local-dup-list {
 	list-style: none;
-	margin: 10px 0 8px;
-	padding: 4px;
-	max-height: 156px;
+	margin: 0;
+	padding: 4px 12px;
+	max-height: 180px;
 	overflow-y: auto;
-	background: var(--cpm-modal-bg);
-	border: 1px solid var(--cpm-border);
-	border-radius: 8px;
+	background: var(--cpm-dup-surface);
+	border: 1px solid var(--cpm-dup-border);
+	border-radius: 12px;
 	display: flex;
 	flex-direction: column;
-	gap: 4px;
 }
 .cpm-local-dup-item {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
 	gap: 10px;
-	padding: 6px 8px;
-	border-radius: 6px;
-	font-size: 12px;
+	padding: 9px 2px;
+	font-size: 12.5px;
+}
+.cpm-local-dup-item:not(:last-child) {
+	border-bottom: 1px solid var(--cpm-border);
 }
 .cpm-local-dup-item-name {
 	font-weight: 600;
@@ -2672,25 +2744,13 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	align-items: center;
 	gap: 5px;
 	flex-shrink: 0;
-	font-size: 11px;
+	font-size: 12px;
 	font-variant-numeric: tabular-nums;
 	color: var(--cpm-muted);
 }
 .cpm-local-dup-item-new {
 	font-weight: 600;
-	color: #059669;
-}
-.cpm-dark .cpm-local-dup-item-new {
-	color: #34d399;
-}
-.cpm-btn-warning {
-	background: #d97706 !important;
-	border-color: #d97706 !important;
-	color: #ffffff !important;
-}
-.cpm-btn-warning:hover {
-	background: #b45309 !important;
-	border-color: #b45309 !important;
+	color: var(--cpm-dup-new-text);
 }
 
 .cpm-source-header {
@@ -4862,9 +4922,9 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	.cpm-dropzone:hover .cpm-dropzone-icon,
 	.cpm-dropzone.is-active .cpm-dropzone-icon,
 	.cpm-radio-card:hover { transform: none; }
+	.cpm-upload-progress { --progress-bar-indeterminate-animation-duration: 10s; }
 	.cpm-upload-progress::-webkit-progress-value { transition: none; }
-	.cpm-upload-progress:indeterminate::-webkit-progress-bar { animation-duration: 10s; }
-	.cpm-upload-progress:indeterminate::-moz-progress-bar { animation-duration: 10s; }
+	.cpm-upload-progress::-moz-progress-bar { transition: none; }
 	.cpm-upload-dialog .cpm-spin-ring { animation-duration: 3s; }
 }
 @media (prefers-reduced-transparency: reduce) {
@@ -4963,6 +5023,13 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		color: ButtonText;
 		box-shadow: none;
 	}
+	.cpm-dup-compare, .cpm-local-dup-list {
+		border: 1px solid CanvasText;
+		background: Canvas;
+	}
+	.cpm-dup-ver-value.is-new, .cpm-local-dup-item-new {
+		color: Highlight;
+	}
 }
 `;
 
@@ -5040,13 +5107,49 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	}
 
 	// ────────────────────────────── API ──────────────────────────────
-	async function api(path, options) {
+	async function api(path, options, onProgress) {
+		const wantsStream = typeof onProgress === "function";
 		const res = await fetch("/universal-plugin-hub/api" + path, {
-			headers: { "Content-Type": "application/json" },
 			...options,
+			headers: {
+				"Content-Type": "application/json",
+				...(wantsStream ? { Accept: "application/x-ndjson" } : {}),
+				...(options?.headers || {}),
+			},
 		});
 		let body = null;
-		try { body = await res.json(); } catch { /* no body */ }
+		const contentType = String(res.headers?.get?.("content-type") || "").toLowerCase();
+		if (res.ok && wantsStream && contentType.includes("application/x-ndjson") && res.body?.getReader) {
+			const reader = res.body.getReader();
+			const decoder = new TextDecoder();
+			let buf = "";
+			const processLine = (line) => {
+				const trimmed = line.trim();
+				if (!trimmed) return;
+				const msg = JSON.parse(trimmed);
+				if (msg?.type === "progress") {
+					onProgress(msg);
+				} else if (msg?.type === "result") {
+					body = msg.data;
+				} else if (msg?.type === "error") {
+					const err = new Error(msg.error || "操作失败");
+					err.status = msg.status || 500;
+					throw err;
+				}
+			};
+			while (true) {
+				const { value, done } = await reader.read();
+				if (done) break;
+				buf += decoder.decode(value, { stream: true });
+				const lines = buf.split("\n");
+				buf = lines.pop() ?? "";
+				for (const line of lines) processLine(line);
+			}
+			buf += decoder.decode();
+			if (buf.trim()) processLine(buf);
+		} else {
+			try { body = await res.json(); } catch { /* no body */ }
+		}
 		if (!res.ok) {
 			const err = new Error((body && body.error) || `HTTP ${res.status}`);
 			err.status = res.status;
@@ -6600,10 +6703,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 				}
 			}
 		} catch {}
-		return {
-			sources: [{ id: "anthropic", name: "Anthropic", url: "https://github.com/anthropics/claude-plugins-official.git", builtin: true }],
-			plugins: [],
-		};
+		return { sources: [], plugins: [] };
 	}
 
 	function loadCachedRows() {
@@ -6727,16 +6827,17 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		}, [rootRef]);
 	}
 
+	const cachedState = loadCachedState();
 	const SESSION_STORE = {
 		view: { type: "browse" },
 		sourceViews: {},
 		browseSortSnapshots: Object.create(null),
 		query: "",
-		filter: "all",
+		installedFilterSources: new Set(),
 		sortBy: "default",
-		activeSourceId: "anthropic",
+		activeSourceId: cachedState.sources[0]?.id || "",
 		rows: loadCachedRows(),
-		state: loadCachedState(),
+		state: cachedState,
 		scrollTops: {},
 		scrollTop: 0,
 		// Survives the BrowseView unmount caused by opening the manage page, so
@@ -6761,7 +6862,6 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 
 		// Persistent browse state across views and sidebar tab switching
 		const [query, setQueryRaw] = useState(() => SESSION_STORE.query);
-		const [filter, setFilterRaw] = useState(() => SESSION_STORE.filter);
 		const [sortBy, setSortByRaw] = useState(() => SESSION_STORE.sortBy);
 		const [activeSourceId, setActiveSourceIdRaw] = useState(() => SESSION_STORE.activeSourceId);
 		const [rows, setRowsRaw] = useState(() => SESSION_STORE.rows || loadCachedRows());
@@ -6778,20 +6878,9 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			setViewRaw(v);
 		}, []);
 
-		const switchSource = useCallback((newSourceId, nextFilter) => {
-			if (!newSourceId) return;
-			if (!SESSION_STORE.sourceViews) SESSION_STORE.sourceViews = {};
-			if (SESSION_STORE.activeSourceId && SESSION_STORE.view) {
-				SESSION_STORE.sourceViews[SESSION_STORE.activeSourceId] = SESSION_STORE.view;
-			}
+		const setActiveSourceId = useCallback((newSourceId) => {
 			SESSION_STORE.activeSourceId = newSourceId;
 			setActiveSourceIdRaw(newSourceId);
-			if (nextFilter) {
-				SESSION_STORE.filter = nextFilter;
-				if (!SESSION_STORE.sourceFilters) SESSION_STORE.sourceFilters = {};
-				SESSION_STORE.sourceFilters[newSourceId] = nextFilter;
-				setFilterRaw(nextFilter);
-			}
 			const targetView = SESSION_STORE.sourceViews[newSourceId] || { type: "browse", sourceId: newSourceId };
 			SESSION_STORE.view = targetView;
 			setViewRaw(targetView);
@@ -6802,24 +6891,10 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			setQueryRaw(q);
 		}, []);
 
-		const setFilter = useCallback((f) => {
-			SESSION_STORE.filter = f;
-			SESSION_STORE.preferredFilter = f;
-			if (!SESSION_STORE.sourceFilters) SESSION_STORE.sourceFilters = {};
-			if (SESSION_STORE.activeSourceId) {
-				SESSION_STORE.sourceFilters[SESSION_STORE.activeSourceId] = f;
-			}
-			setFilterRaw(f);
-		}, []);
-
 		const setSortBy = useCallback((s) => {
 			SESSION_STORE.sortBy = s;
 			setSortByRaw(s);
 		}, []);
-
-		const setActiveSourceId = useCallback((id, nextFilter) => {
-			switchSource(id, nextFilter);
-		}, [switchSource]);
 
 		const setRows = useCallback((r) => {
 			setRowsRaw((prev) => {
@@ -7190,8 +7265,6 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 				isDark,
 				query,
 				setQuery,
-				filter,
-				setFilter,
 				sortBy,
 				setSortBy,
 				activeSourceId,
@@ -7884,8 +7957,6 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		isDark,
 		query,
 		setQuery,
-		filter,
-		setFilter,
 		sortBy,
 		setSortBy,
 		activeSourceId,
@@ -7895,6 +7966,12 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		addedGitSourceIds,
 		scrollTopRef,
 	}) {
+		const [installedFilterSources, setInstalledFilterSourcesRaw] = useState(() => SESSION_STORE.installedFilterSources);
+		const filter = installedFilterSources.has(activeSourceId) ? "installed" : "all";
+		const setInstalledFilterSources = (sourceIds) => {
+			SESSION_STORE.installedFilterSources = sourceIds;
+			setInstalledFilterSourcesRaw(sourceIds);
+		};
 		const [showFilter, setShowFilter] = useState(false);
 		const [showSort, setShowSort] = useState(false);
 		const [busy, setBusy] = useState(null);
@@ -7911,12 +7988,14 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		const [showAddMenu, setShowAddMenu] = useState(false);
 		const localSource = state.sources.find((s) => s.id === "local");
 		const hasLocalPlugins = typeof localSource?.pluginCount === "number" ? localSource.pluginCount > 0 : (rows?.local?.length || 0) > 0;
-		useEffect(() => {
-			if (activeSourceId === "local" && !hasLocalPlugins) {
-				const next = state.sources.find((s) => s.id !== "local");
-				if (next) setActiveSourceId(next.id);
-			}
-		}, [hasLocalPlugins, activeSourceId, state.sources, setActiveSourceId]);
+		const ensureActiveSource = useCallback((sources) => {
+			const visibleSources = sources.filter((s) => s.id !== "local" || hasLocalPlugins);
+			const selectedId = SESSION_STORE.activeSourceId;
+			if (visibleSources.some((s) => s.id === selectedId)) return;
+			const nextSourceId = visibleSources[0]?.id || "";
+			if (nextSourceId !== selectedId) setActiveSourceId(nextSourceId);
+		}, [hasLocalPlugins, setActiveSourceId]);
+		useSafeLayoutEffect(() => { ensureActiveSource(state.sources); }, [state.sources, ensureActiveSource]);
 		const [mcpDialog, setMcpDialog] = useState(false);
 		const [mcps, setMcps] = useState(() => SESSION_STORE.mcps || []);
 		const [mcpsOpen, setMcpsOpenRaw] = useState(() => !!SESSION_STORE.mcpsOpen);
@@ -8583,7 +8662,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			// reachable even when a short tab sits between two much wider tabs.
 			// Frozen geometry also prevents animated neighbors feeding back on hit tests.
 			for (const slot of baseSlots) {
-				if (!slot || !slot.movable) continue;
+				if (!slot) continue;
 				const left = slot.offsetLeft + (slot.index > fromIndex ? slot.width - draggedWidth : 0);
 				const distance = Math.abs(contentCenter - (left + draggedWidth / 2));
 				if (distance < nearestDistance) {
@@ -8670,8 +8749,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			if (dragLiveRef.current.active || dragState) {
 				cancelOrResetDrag();
 			}
-			if (s.builtin || idx === 0 || (s.id && s.id.toLowerCase() === "anthropic")) return;
-			if (!state.sources || state.sources.length < 3) return;
+			if (!state.sources.some((item) => item.id !== s.id && tabRefs.current[item.id]?.isConnected)) return;
 
 			const pointerId = e.pointerId;
 			const clientX = e.clientX;
@@ -8719,7 +8797,6 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 					return {
 						id: item.id,
 						index: mIdx,
-						movable: mIdx !== 0 && !item.builtin && item.id?.toLowerCase() !== "anthropic",
 						offsetLeft: rect.left - cRect.left + curScroll,
 						width: rect.width,
 						height: rect.height || 30,
@@ -8809,7 +8886,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			}
 		}, [startAutoScroll, stopAutoScroll, updateDragPosition]);
 
-		const handleTabPointerUp = useCallback((e, s, idx) => {
+		const handleTabPointerUp = useCallback((e, s) => {
 			if (dragLiveRef.current.isSnapping) return;
 			if (dragLiveRef.current.pointerId !== null && e?.pointerId !== dragLiveRef.current.pointerId) return;
 			if (longPressTimerRef.current) {
@@ -8857,7 +8934,10 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 					if (!dragLiveRef.current.isSnapping) return;
 					clearTimeout(snapTimerRef.current);
 					snapFinishRef.current = null;
-					if (toIndex !== fromIndex && fromIndex >= 1 && toIndex >= 1) {
+					const currentSources = SESSION_STORE.state?.sources || state.sources;
+					const currentFrom = currentSources.findIndex((item) => item.id === baseSlots[fromIndex]?.id);
+					const currentTo = currentSources.findIndex((item) => item.id === baseSlots[toIndex]?.id);
+					if (currentFrom !== currentTo && currentFrom >= 0 && currentTo >= 0) {
 						// Keep the tab bar where the user left it: the state.sources
 						// change re-runs the tab-scroll restore layout effect, which
 						// would otherwise snap back to the active (leftmost) tab and
@@ -8865,9 +8945,9 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 						// current scroll so that restore keeps the dropped tab visible.
 						const scrollEl = tabsRef.current;
 						if (scrollEl) savedTabScrolls.set(activeSourceId, scrollEl.scrollLeft);
-						const newSources = [...state.sources];
-						const [moved] = newSources.splice(fromIndex, 1);
-						newSources.splice(toIndex, 0, moved);
+						const newSources = [...currentSources];
+						const [moved] = newSources.splice(currentFrom, 1);
+						newSources.splice(currentTo, 0, moved);
 						setState((prev) => ({ ...prev, sources: newSources }));
 						SESSION_STORE.state = { ...(SESSION_STORE.state || {}), sources: newSources };
 						try {
@@ -8877,7 +8957,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 							method: "POST",
 							body: JSON.stringify({ sourceIds: newSources.map((item) => item.id) }),
 						}).catch(() => {});
-						showToast("标签排序已更新", `已将「${moved.name}」移至第 ${toIndex + 1} 位`, { restart: false });
+						showToast("标签排序已更新", `已将「${moved.name}」移至第 ${currentTo + 1} 位`, { restart: false });
 					}
 					dragLiveRef.current.active = false;
 					dragLiveRef.current.isSnapping = false;
@@ -8900,25 +8980,12 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			if (!isLongPressTriggeredRef.current && s) {
 				const isBrowseView = !view || view.type === "browse";
 				if (mcpsOpen) setMcpsOpen(false);
-				const listedNames = new Set((SESSION_STORE.rows?.[s.id] || []).map(p => p.name));
-				const hasInstalled = (state.plugins || []).some(p => (p.sourceId || "").toLowerCase() === s.id.toLowerCase() || p.id?.startsWith(s.id + "/") || listedNames.has(p.name));
 				if (s.id !== activeSourceId) {
 					if (gridRef.current && isBrowseView && !mcpsOpen) {
 						if (!SESSION_STORE.scrollTops) SESSION_STORE.scrollTops = {};
 						SESSION_STORE.scrollTops[activeSourceId] = gridRef.current.scrollTop;
 					}
-					if (!SESSION_STORE.sourceFilters) SESSION_STORE.sourceFilters = {};
-
-					let targetFilter = filter;
-					if (!hasInstalled) {
-						if (filter === "installed") {
-							SESSION_STORE.preferredFilter = "installed";
-						}
-						targetFilter = "all";
-					} else {
-						targetFilter = SESSION_STORE.sourceFilters[s.id] || SESSION_STORE.preferredFilter || (filter === "installed" ? "installed" : "all");
-					}
-					setActiveSourceId(s.id, targetFilter);
+					setActiveSourceId(s.id);
 				} else if (!mcpsOpen) {
 					// Clicking the current source's tab scrolls its list back to the top.
 					scrollActiveTabIntoView(s.id, true);
@@ -8927,7 +8994,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 					scrollContentToTop();
 				}
 			}
-		}, [state.sources, state.plugins, activeSourceId, view, filter, mcpsOpen, setMcpsOpen, setActiveSourceId, scrollActiveTabIntoView, scrollContentToTop, setState, showToast, stopAutoScroll, updateTabsMask, updateDragPosition]);
+		}, [state.sources, activeSourceId, view, mcpsOpen, setMcpsOpen, setActiveSourceId, scrollActiveTabIntoView, scrollContentToTop, setState, showToast, stopAutoScroll, updateTabsMask, updateDragPosition]);
 
 		useEffect(() => {
 			const handleWindowBlurOrCancel = () => {
@@ -8936,7 +9003,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 
 			const handleGlobalPointerUp = (e) => {
 				if ((dragLiveRef.current.active || longPressTimerRef.current) && !dragLiveRef.current.isSnapping) {
-					handleTabPointerUp(e, null, dragLiveRef.current.fromIndex);
+					handleTabPointerUp(e, null);
 				}
 			};
 
@@ -9013,10 +9080,8 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		// grid should be scrolled to after the next commit:
 		//   - { type: "restore" } — active source changed: back to the saved
 		//     scrollTop for the source the user switched to.
-		//   - { type: "reset" }  — filter/sort explicitly changed
-		//     (全部插件/已安装/排序): back to 0. Deliberately does NOT zero
-		//     the saved `scrollTops[...]` for the source, so a filter/sort
-		//     change doesn't wipe the tab-switch memory.
+		//   - { type: "reset", filter } — the current source switched
+		//     between 全部插件 and 已安装: back to 0.
 		//   - null               — nothing pending: installs, detail view
 		//     open/close, plain re-renders leave scroll alone.
 		//
@@ -9033,7 +9098,6 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		const pendingScrollTopRef = useRef(null);
 		const lastActiveSourceRef = useRef(activeSourceId);
 		const lastFilterRef = useRef(filter);
-		const lastSortByRef = useRef(sortBy);
 		const prevIsBrowseRef = useRef(isSourceBrowse);
 		const firstBrowseRenderRef = useRef(true);
 
@@ -9049,13 +9113,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			// you left that source, not at the top. So only set reset when
 			// there is no restore already pending for this commit.
 			if (pendingScrollTopRef.current?.type !== "restore") {
-				pendingScrollTopRef.current = { type: "reset", filter, sortBy };
-			}
-		}
-		if (sortBy !== lastSortByRef.current) {
-			lastSortByRef.current = sortBy;
-			if (pendingScrollTopRef.current?.type !== "restore") {
-				pendingScrollTopRef.current = { type: "reset", filter, sortBy };
+				pendingScrollTopRef.current = { type: "reset", filter };
 			}
 		}
 		// Details and MCP both unmount the source grid. Returning to either the
@@ -9093,7 +9151,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			if (!isSourceBrowse || !gridRef.current) return;
 			const pending = pendingScrollTopRef.current;
 			if (!pending) return;
-			if (pending.type === "reset" && (pending.filter !== filter || pending.sortBy !== sortBy)) return;
+			if (pending.type === "reset" && pending.filter !== filter) return;
 			const target = pending.type === "restore"
 				? ((SESSION_STORE.scrollTops && SESSION_STORE.scrollTops[activeSourceId]) || 0)
 				: 0;
@@ -9328,6 +9386,70 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			}
 		});
 
+		const cleanupRemovedSource = (removedId) => {
+			invalidateSourceDetailCache(removedId);
+			const currentSources = SESSION_STORE.state?.sources || state.sources;
+			const remainingSources = currentSources.filter((s) => s && s.id !== removedId);
+			ensureActiveSource(remainingSources);
+			const remainingFilters = new Set(SESSION_STORE.installedFilterSources);
+			if (remainingFilters.delete(removedId)) setInstalledFilterSources(remainingFilters);
+			for (const mapKey of ["sourceViews", "scrollTops", "browseSortSnapshots"]) {
+				if (SESSION_STORE[mapKey]) delete SESSION_STORE[mapKey][removedId];
+			}
+			if (SESSION_STORE.checkedCatalogs) SESSION_STORE.checkedCatalogs.delete(removedId);
+			addedGitSourceIds.current.delete(removedId);
+			savedTabScrolls.delete(removedId);
+			if (tabRefs?.current) delete tabRefs.current[removedId];
+			setRows((prev) => omitSourceKey(prev, removedId));
+			syncCachedStore("rows", STORAGE_KEY_ROWS, rows, (prev) => omitSourceKey(prev, removedId));
+			setState((prev) => stripDeletedSource(prev, removedId));
+			syncCachedStore("state", STORAGE_KEY_STATE, state, (prev) => stripDeletedSource(prev, removedId));
+			const nextVisible = remainingSources.filter((s) => s.id !== "local" || hasLocalPlugins);
+			return nextVisible[0]?.id || "";
+		};
+
+		const deleteLocalPlugin = async (plugin) => {
+			if (!plugin?.name) return;
+			try {
+				const result = await api("/plugins/local/" + encodeURIComponent(plugin.name), { method: "DELETE" });
+				if (result?.ok === false) {
+					await refreshState();
+					showToast("删除失败", result.error || "删除未能完成，请稍后重试", { restart: false });
+					return;
+				}
+				const localName = state.sources.find((s) => s.id === "local")?.name || "Local Plugins";
+				if (result?.sourceRemoved) {
+					const nextSourceId = cleanupRemovedSource("local");
+					showToast("已删除本地插件", `已删除「${plugin.displayName || plugin.name}」，空的「${localName}」标签页已自动移除`, { restart: false });
+					setView({ type: "browse", sourceId: nextSourceId });
+					try { await refreshState(); } catch {}
+					return;
+				}
+				invalidateSourceDetailCache("local");
+				const nextLocalPlugins = Array.isArray(result?.plugins)
+					? result.plugins
+					: ((SESSION_STORE.rows?.local || rows?.local || []).filter((p) => p?.name !== plugin.name));
+				const nextCount = typeof result?.remainingCount === "number" ? result.remainingCount : nextLocalPlugins.length;
+				const updateLocalRows = (prev) => ({ ...(prev || {}), local: nextLocalPlugins });
+				const updateLocalCount = (prev) => {
+					if (!prev || !Array.isArray(prev.sources)) return prev;
+					return {
+						...prev,
+						sources: prev.sources.map((s) => (s && s.id === "local" ? { ...s, pluginCount: nextCount } : s)),
+					};
+				};
+				setRows(updateLocalRows);
+				syncCachedStore("rows", STORAGE_KEY_ROWS, rows, updateLocalRows);
+				setState(updateLocalCount);
+				syncCachedStore("state", STORAGE_KEY_STATE, state, updateLocalCount);
+				showToast("已删除本地插件", `已从「${localName}」列表中移除「${plugin.displayName || plugin.name}」`, { restart: false });
+				setView({ type: "browse", sourceId: "local" });
+				try { await refreshState(); } catch {}
+			} catch (e) {
+				showToast("删除失败", cleanError(e), { restart: false });
+			}
+		};
+
 		const removePlugin = async (pluginName) => {
 			try {
 				const result = await api("/plugins/" + encodeURIComponent(pluginName), { method: "DELETE" });
@@ -9389,6 +9511,10 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			const refreshEpoch = (refreshSourceId && detailEpochRef.current?.[refreshSourceId]) || 0;
 			if (detailCacheRef.current) detailCacheRef.current = {};
 			try {
+				if (!refreshSourceId) {
+					await refreshState();
+					return;
+				}
 				if (refreshSourceId === "skills-local") {
 					const body = await api("/skills/refresh", { method: "POST" });
 					setRows(prev => ({ ...(prev || {}), "skills-local": body.skills || [] }));
@@ -9531,15 +9657,11 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 						}, h("span", null, "MCP")),
 						state.sources.map((s, idx) => {
 							if (s.id === "local" && !hasLocalPlugins) return null;
-							const isAnthropic = idx === 0 || s.builtin || (s.id && s.id.toLowerCase() === "anthropic");
 							const isBeingDragged = dragState?.active && dragState.sourceId === s.id;
 							let tabTransform = undefined;
 							let tabClassExtra = "";
 
-							if (isAnthropic) {
-								tabTransform = undefined;
-								tabClassExtra = "";
-							} else if (dragState?.active) {
+							if (dragState?.active) {
 								if (isBeingDragged) {
 									tabClassExtra = " is-placeholder";
 								} else {
@@ -9570,7 +9692,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 								style: tabTransform ? { transform: tabTransform } : undefined,
 								onPointerDown: (e) => handleTabPointerDown(e, s, idx),
 								onPointerMove: handleTabPointerMove,
-								onPointerUp: (e) => handleTabPointerUp(e, s, idx),
+								onPointerUp: (e) => handleTabPointerUp(e, s),
 								onPointerCancel: cancelOrResetDrag,
 								onLostPointerCapture: (e) => {
 									if (e.pointerId === dragLiveRef.current.pointerId && !dragLiveRef.current.isSnapping) cancelOrResetDrag();
@@ -9580,7 +9702,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 								onClick: () => setMcpsOpen(false),
 							},
 								h("span", null, s.name),
-								!s.builtin && !s.virtual && h("span", {
+								!s.virtual && h("span", {
 									className: "cpm-tab-del-zone",
 									onPointerDown: (e) => e.stopPropagation(),
 									onClick: (e) => {
@@ -9609,21 +9731,23 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 					),
 					h("div", { className: "cpm-topbar-right" },
 						h("button", { className: "cpm-icon-btn" + (isRefreshing ? " is-refreshing" : ""), onClick: refresh, disabled: isRefreshing }, h(IconRefresh)),
-						activeSourceId !== "skills-local" && h("div", { style: { position: "relative" } },
+						activeSourceId && activeSourceId !== "skills-local" && h("div", { style: { position: "relative" } },
 							h("button", { className: "cpm-filter" + (showFilter ? " open" : ""), onClick: () => { setShowFilter(!showFilter); setShowSort(false); } },
-								h("span", null, filter === "installed" ? "已安装" : (filter === "all" ? "全部插件" : "Filter by")),
+								h("span", null, filter === "installed" ? "已安装" : "全部插件"),
 								h("span", { className: "cpm-filter-chevron" }, h(IconArrow)),
 							),
 							showFilter && h("div", { className: "cpm-menu-pop", style: { top: 34, right: 0, minWidth: 120 } },
 								h("div", { className: "cpm-menu-item", onClick: () => {
-									setFilter("all");
-									setShowFilter(false);
+										setShowFilter(false);
+										if (filter !== "installed") return;
+									for (const sourceId of installedFilterSources) delete SESSION_STORE.scrollTops[sourceId];
+									setInstalledFilterSources(new Set());
 									if (!SESSION_STORE.scrollTops) SESSION_STORE.scrollTops = {};
 									SESSION_STORE.scrollTops[activeSourceId] = 0;
 									scrollContentToTop();
 								} }, `全部插件 (${totalSourcePluginsCount})`),
 								h("div", { className: "cpm-menu-item", onClick: () => {
-									setFilter("installed");
+									setInstalledFilterSources(new Set(installedFilterSources).add(activeSourceId));
 									setShowFilter(false);
 									if (!SESSION_STORE.scrollTops) SESSION_STORE.scrollTops = {};
 									SESSION_STORE.scrollTops[activeSourceId] = 0;
@@ -9640,23 +9764,14 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 								h("div", { className: "cpm-menu-item", onClick: () => {
 									setSortBy("default");
 									setShowSort(false);
-									if (!SESSION_STORE.scrollTops) SESSION_STORE.scrollTops = {};
-									SESSION_STORE.scrollTops[activeSourceId] = 0;
-									scrollContentToTop();
 								} }, "默认排序"),
 								h("div", { className: "cpm-menu-item", onClick: () => {
 									setSortBy("name-asc");
 									setShowSort(false);
-									if (!SESSION_STORE.scrollTops) SESSION_STORE.scrollTops = {};
-									SESSION_STORE.scrollTops[activeSourceId] = 0;
-									scrollContentToTop();
 								} }, "名称 (A-Z)"),
 								h("div", { className: "cpm-menu-item", onClick: () => {
 									setSortBy("name-desc");
 									setShowSort(false);
-									if (!SESSION_STORE.scrollTops) SESSION_STORE.scrollTops = {};
-									SESSION_STORE.scrollTops[activeSourceId] = 0;
-									scrollContentToTop();
 								} }, "名称 (Z-A)"),
 							),
 						),
@@ -9707,9 +9822,12 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 				isDark,
 				installing: Boolean(currentDetailPlugin && isPluginInstalling(currentDetailPlugin.name)),
 				containerRef: detailContainerRef,
+				canDeleteLocal: (currentDetailPlugin.sourceId || view.sourceId || activeSourceId) === "local" && state.sources.some((s) => s.id === "local"),
+				localSourceName: state.sources.find((s) => s.id === "local")?.name || "Local Plugins",
 				onBack: () => setView({ type: "browse", sourceId: activeSourceId }),
 				onInstall: () => { if (!installDialogBusyRef.current && !installingNamesRef.current.has(String(currentDetailPlugin.name || "").toLowerCase())) setInstallFor(currentDetailPlugin); },
 				onRemove: () => removePlugin(currentDetailPlugin.name),
+				onDeleteLocal: () => deleteLocalPlugin(currentDetailPlugin),
 				onManage: () => openManage(state.plugins.find((r) => r.name === currentDetailPlugin.name), { type: "detail", sourceId: activeSourceId, plugin: currentDetailPlugin }),
 				onTogglePlugin: async (enabled) => {
 					const res = await api("/plugins/" + encodeURIComponent(currentDetailPlugin.name) + "/toggle", {
@@ -9976,38 +10094,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 						try {
 							await api("/sources/" + encodeURIComponent(toRemove.id), { method: "DELETE" });
 							showToast("插件源已删除", `已移除分类「${toRemove.name}」`, { restart: false });
-							invalidateSourceDetailCache(toRemove.id);
-							const currentSources = Array.isArray(SESSION_STORE.state?.sources)
-								? SESSION_STORE.state.sources
-								: (Array.isArray(state?.sources) ? state.sources : []);
-							const remainingSources = currentSources.filter((s) => s && s.id !== toRemove.id);
-							const fallbackSourceId = remainingSources.some((s) => s.id === "anthropic")
-								? "anthropic"
-								: (remainingSources.find((s) => s.id !== "local" || hasLocalPlugins) || remainingSources[0])?.id;
-							if (SESSION_STORE.activeSourceId === toRemove.id || activeSourceId === toRemove.id) {
-								if (fallbackSourceId) {
-									setActiveSourceId(fallbackSourceId, SESSION_STORE.sourceFilters?.[fallbackSourceId] || "all");
-								} else {
-									SESSION_STORE.activeSourceId = "";
-									setActiveSourceIdRaw("");
-									SESSION_STORE.filter = "all";
-									setFilterRaw("all");
-									const emptyView = { type: "browse" };
-									SESSION_STORE.view = emptyView;
-									setViewRaw(emptyView);
-								}
-							}
-							for (const mapKey of ["sourceViews", "scrollTops", "sourceFilters", "browseSortSnapshots"]) {
-								if (SESSION_STORE[mapKey]) delete SESSION_STORE[mapKey][toRemove.id];
-							}
-							if (SESSION_STORE.checkedCatalogs) SESSION_STORE.checkedCatalogs.delete(toRemove.id);
-							addedGitSourceIds.current.delete(toRemove.id);
-							savedTabScrolls.delete(toRemove.id);
-							if (tabRefs?.current) delete tabRefs.current[toRemove.id];
-							setRows((prev) => omitSourceKey(prev, toRemove.id));
-							syncCachedStore("rows", STORAGE_KEY_ROWS, rows, (prev) => omitSourceKey(prev, toRemove.id));
-							setState((prev) => stripDeletedSource(prev, toRemove.id));
-							syncCachedStore("state", STORAGE_KEY_STATE, state, (prev) => stripDeletedSource(prev, toRemove.id));
+							cleanupRemovedSource(toRemove.id);
 							try { await refreshState(); } catch {}
 						} catch (e) {
 							showToast("删除失败", cleanError(e), { restart: false });
@@ -10189,6 +10276,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		const [pluginCount, setPluginCount] = useState(0);
 		const [busy, setBusyState] = useState(false);
 		const [uploadProgress, setUploadProgress] = useState(null);
+		const [importProgress, setImportProgress] = useState(null);
 		const [isDragging, setIsDragging] = useState(false);
 		const [localPreview, setLocalPreview] = useState(null);
 		const [localDuplicate, setLocalDuplicate] = useState(null);
@@ -10433,11 +10521,22 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			const clean = String(rawPath || "").trim();
 			if (!clean) return;
 			const payload = { path: clean };
+			const baseName = clean.split(/[\\/]/).pop() || clean;
 			setBusy(true);
+			setUploadProgress(null);
 			try {
 				const res = await api("/plugins/local/inspect", {
 					method: "POST",
 					body: JSON.stringify(payload)
+				}, (evt) => {
+					if (unmountedRef.current) return;
+					setUploadProgress((prev) => ({
+						...(prev || {}),
+						stage: evt.stage || "extracting",
+						percent: Math.max(prev?.percent || 0, Math.min(99, Number(evt.percent) || 0)),
+						detail: evt.detail || prev?.detail || "",
+						filename: baseName,
+					}));
 				});
 				if (unmountedRef.current) return;
 				if (!res.ok) {
@@ -10449,7 +10548,10 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 				if (unmountedRef.current) return;
 				showToast("不符合规范，不可以上传", cleanError(e), { restart: false });
 			} finally {
-				if (!unmountedRef.current) setBusy(false);
+				if (!unmountedRef.current) {
+					setBusy(false);
+					setUploadProgress(null);
+				}
 			}
 		};
 
@@ -10522,37 +10624,114 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			activeXhrRef.current = xhr;
 			xhr.open("POST", "/universal-plugin-hub/api/plugins/local/inspect?filename=" + encodeURIComponent(file.name || "plugin.zip"), true);
 			xhr.setRequestHeader("Content-Type", "application/octet-stream");
+			xhr.setRequestHeader("Accept", "application/x-ndjson");
 			xhr.timeout = 0;
+
+			let parsedOffset = 0;
+			let streamResult = null;
+			let hasStreamResult = false;
+			let streamError = null;
+
+			const consumeStreamChunks = (flushAll = false) => {
+				const text = String(xhr.responseText || "");
+				if (text.length <= parsedOffset) return;
+				let end = text.length;
+				if (!flushAll) {
+					const lastNl = text.lastIndexOf("\n");
+					if (lastNl < parsedOffset) return;
+					end = lastNl + 1;
+				}
+				const chunk = text.slice(parsedOffset, end);
+				parsedOffset = end;
+				for (const rawLine of chunk.split("\n")) {
+					const line = rawLine.trim();
+					if (!line) continue;
+					let msg;
+					try { msg = JSON.parse(line); } catch { continue; }
+					if (!msg || typeof msg !== "object") continue;
+					if (msg.type === "progress") {
+						const pct = Math.min(99, Math.max(0, Number(msg.percent) || 0));
+						setUploadProgress((prev) => ({
+							...(prev || {}),
+							stage: msg.stage || "extracting",
+							percent: Math.max(prev?.percent || 0, pct),
+							detail: msg.detail || prev?.detail || "",
+							extracted: msg.extracted,
+							totalEntries: msg.totalEntries,
+							filename: file.name,
+						}));
+					} else if (msg.type === "result") {
+						streamResult = msg.data;
+						hasStreamResult = true;
+						setUploadProgress((prev) => ({
+							...(prev || {}),
+							stage: "finalizing",
+							percent: 100,
+							detail: "解析完成",
+							filename: file.name,
+						}));
+					} else if (msg.type === "error") {
+						const err = new Error(msg.error || "解析失败");
+						err.status = msg.status || 500;
+						streamError = err;
+					}
+				}
+			};
+
 			if (xhr.upload) {
 				xhr.upload.onprogress = (ev) => {
 					if (unmountedRef.current) return;
 					const total = ev.lengthComputable && ev.total > 0 ? ev.total : (file.size || 0);
 					const loaded = total > 0 ? Math.min(ev.loaded, total) : ev.loaded;
-					const percent = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
-					setUploadProgress({
-						stage: percent >= 100 ? "parsing" : "uploading",
+					const doneUpload = total > 0 && loaded >= total;
+					const percent = total > 0 ? Math.min(30, Math.round((loaded / total) * 30)) : 0;
+					setUploadProgress((prev) => ({
+						...(prev || {}),
+						stage: doneUpload ? (prev?.stage && prev.stage !== "uploading" ? prev.stage : "extracting") : "uploading",
 						loaded,
 						total,
-						percent,
+						percent: doneUpload ? Math.max(prev?.percent || 0, 30) : Math.max(prev?.percent || 0, percent),
+						detail: doneUpload ? (prev?.detail || "上传完成，正在解压档案…") : undefined,
 						filename: file.name,
-					});
+					}));
 				};
 				xhr.upload.onload = () => {
 					if (unmountedRef.current) return;
 					setUploadProgress((prev) => ({
-						stage: "parsing",
+						...(prev || {}),
+						stage: prev?.stage && prev.stage !== "uploading" ? prev.stage : "extracting",
 						loaded: file.size || prev?.total || 0,
 						total: file.size || prev?.total || 0,
-						percent: 100,
+						percent: Math.max(prev?.percent || 0, 30),
+						detail: prev?.detail || "上传完成，正在解压档案…",
 						filename: file.name,
 					}));
 				};
 			}
+			xhr.onprogress = () => {
+				if (unmountedRef.current) return;
+				consumeStreamChunks(false);
+			};
 			const clearXhr = () => {
 				if (activeXhrRef.current === xhr) activeXhrRef.current = null;
 			};
 			xhr.onload = () => {
 				clearXhr();
+				consumeStreamChunks(true);
+				if (streamError) {
+					reject(streamError);
+					return;
+				}
+				if (hasStreamResult) {
+					if (xhr.status >= 200 && xhr.status < 300) {
+						resolve(streamResult || {});
+						return;
+					}
+					const err = new Error((streamResult && streamResult.error) || `HTTP ${xhr.status}`);
+					err.status = xhr.status;
+					reject(err);
+					return;
+				}
 				let body = null;
 				try { body = JSON.parse(xhr.responseText || "null"); } catch {}
 				if (xhr.status >= 200 && xhr.status < 300) {
@@ -10599,16 +10778,27 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 					const data = await fileToBase64(file);
 					if (unmountedRef.current) return;
 					setUploadProgress((prev) => ({
-						stage: "parsing",
+						stage: "extracting",
 						loaded: file.size || prev?.total || 0,
 						total: file.size || prev?.total || 0,
-						percent: 100,
+						percent: 30,
+						detail: "上传完成，正在解压档案…",
 						filename: file.name,
 					}));
 					payload = { data, filename: file.name };
 					res = await api("/plugins/local/inspect", {
 						method: "POST",
 						body: JSON.stringify(payload)
+					}, (evt) => {
+						if (unmountedRef.current) return;
+						const pct = Math.min(99, Math.max(30, Number(evt?.percent) || 30));
+						setUploadProgress((prev) => ({
+							...(prev || {}),
+							stage: evt.stage || "extracting",
+							percent: Math.max(prev?.percent || 0, pct),
+							detail: evt.detail || prev?.detail || "",
+							filename: file.name,
+						}));
 					});
 					if (res?.uploadId) payload = { uploadId: res.uploadId, filename: file.name };
 				}
@@ -10646,6 +10836,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		async function handleImportLocal(payload, overwrite, sourceName, kindOverride, overwriteNames, targetOverride) {
 			if (busyRef.current) return;
 			setBusy(true);
+			setImportProgress(null);
 			try {
 				// A pure skill package must not go through the plugin pipeline:
 				// it belongs in the Skills tab as a directly managed skill.
@@ -10662,6 +10853,13 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 					body: JSON.stringify(isSkillPackage
 						? { ...payload, overwrite, ...(overwriteNames?.length ? { overwriteNames } : {}) }
 						: { ...payload, overwrite, sourceName, ...(targetOverride ? { target: targetOverride } : {}) })
+				}, (evt) => {
+					if (unmountedRef.current) return;
+					setImportProgress((prev) => ({
+						stage: evt.stage || "copying",
+						percent: Math.max(prev?.percent || 0, Math.min(99, Number(evt.percent) || 0)),
+						detail: evt.detail || prev?.detail || "",
+					}));
 				});
 				if (payload?.uploadId && payload.uploadId === stagedUploadIdRef.current) {
 					stagedUploadIdRef.current = null;
@@ -10715,7 +10913,10 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 				}
 				showToast("添加本地插件失败", msg, { restart: false });
 			} finally {
-				if (!unmountedRef.current) setBusy(false);
+				if (!unmountedRef.current) {
+					setBusy(false);
+					setImportProgress(null);
+				}
 			}
 		}
 
@@ -10765,7 +10966,10 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 				if (unmountedRef.current) return;
 				showToast("校验失败", cleanError(e), { restart: false });
 			} finally {
-				if (!unmountedRef.current) setBusy(false);
+				if (!unmountedRef.current) {
+					setBusy(false);
+					setImportProgress(null);
+				}
 			}
 		};
 
@@ -10790,15 +10994,28 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 				if (unmountedRef.current) return;
 				showToast("添加源失败", cleanError(e), { restart: false });
 			} finally {
-				if (!unmountedRef.current) setBusy(false);
+				if (!unmountedRef.current) {
+					setBusy(false);
+					setImportProgress(null);
+				}
 			}
 		};
 
 		const urlBusyLabel = isLocalPath(url) ? "正在解析…" : "正在安装…";
-		const inlineBusyProgress = () => busy && h("div", { className: "cpm-upload-inline-progress", key: "imp-prog" },
-			h("progress", { className: "cpm-upload-progress", "aria-label": "正在导入插件" }),
-			h("div", { className: "cpm-upload-status", role: "status", "aria-live": "polite", style: { marginTop: 0 } }, "正在导入文件，请勿关闭弹窗…"),
-		);
+		const inlineBusyProgress = () => {
+			if (!busy) return null;
+			const hasDet = importProgress && typeof importProgress.percent === "number";
+			return h("div", { className: "cpm-upload-inline-progress", key: "imp-prog" },
+				hasDet && h("div", { className: "cpm-upload-progress-meta" },
+					h("span", null, importProgress.detail || "正在导入文件…"),
+					h("span", null, `${importProgress.percent}%`),
+				),
+				hasDet
+					? h("progress", { className: "cpm-upload-progress", max: 100, value: importProgress.percent, "aria-label": "正在导入插件" })
+					: h("progress", { className: "cpm-upload-progress", "aria-label": "正在导入插件" }),
+				!hasDet && h("div", { className: "cpm-upload-status", role: "status", "aria-live": "polite", style: { marginTop: 0 } }, "正在导入文件，请勿关闭弹窗…"),
+			);
+		};
 
 		return h("div", { className: "cpm-dialog" },
 			h("div", {
@@ -10881,26 +11098,30 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 							busy ? h("span", { className: "cpm-spin-ring", style: { width: 18, height: 18, borderWidth: 2 } }) : h(UploadDropIcon)
 						),
 						h("span", { className: "cpm-dropzone-title" }, busy
-							? (uploadProgress?.stage === "uploading" ? "正在流式上传文件…" : "正在解压并解析文件…")
+							? (uploadProgress?.stage === "uploading"
+								? "正在流式上传文件…"
+								: uploadProgress?.stage === "extracting"
+									? "正在解压档案…"
+									: (uploadProgress?.stage === "analyzing" || uploadProgress?.stage === "finalizing" || uploadProgress?.stage === "parsing")
+										? "正在解析插件内容…"
+										: "正在解压并解析文件…")
 							: "拖入插件 / Skills，或点击上传"),
 						busy
 							? h("span", { className: "cpm-upload-progress-wrap" },
 								h("span", { className: "cpm-upload-progress-meta" },
 									h("span", null, uploadProgress?.stage === "uploading" && uploadProgress.total > 0
 										? `${formatUploadBytes(uploadProgress.loaded)} / ${formatUploadBytes(uploadProgress.total)}`
-										: (uploadProgress?.stage === "parsing"
-											? (uploadProgress.filename || "等待服务端完成解析")
-											: "正在校验本地路径与清单")),
-									h("span", null, uploadProgress?.stage === "uploading" && uploadProgress.total > 0
+										: (uploadProgress?.detail || uploadProgress?.filename || "正在校验本地路径与清单")),
+									h("span", null, (typeof uploadProgress?.percent === "number" && (uploadProgress.total > 0 || uploadProgress.stage !== "uploading"))
 										? `${uploadProgress.percent}%`
 										: "请勿关闭弹窗"),
 								),
-								uploadProgress?.stage === "uploading" && uploadProgress.total > 0
+								(typeof uploadProgress?.percent === "number" && (uploadProgress.total > 0 || uploadProgress.stage !== "uploading"))
 									? h("progress", {
 										className: "cpm-upload-progress",
 										max: 100,
 										value: uploadProgress.percent,
-										"aria-label": "文件上传进度",
+										"aria-label": uploadProgress?.stage === "uploading" ? "文件上传进度" : "文件解压与解析进度",
 									})
 									: h("progress", {
 										className: "cpm-upload-progress",
@@ -10927,8 +11148,8 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 					busy && h("div", { className: "cpm-upload-status", role: "status", "aria-live": "polite", key: "status" },
 						uploadProgress?.stage === "uploading"
 							? `正在上传${uploadProgress?.filename ? `「${uploadProgress.filename}」` : "文件"}，上传与解析完成前无法关闭…`
-							: uploadProgress?.stage === "parsing"
-								? "文件已上传，正在等待服务端解压与识别，请勿关闭弹窗…"
+							: (uploadProgress?.stage === "extracting" || uploadProgress?.stage === "analyzing" || uploadProgress?.stage === "finalizing" || uploadProgress?.stage === "parsing")
+								? (uploadProgress.detail ? `${uploadProgress.detail}，请勿关闭弹窗…` : "正在解压并识别插件内容，请勿关闭弹窗…")
 								: "正在读取并解析本地内容，完成前无法关闭…"
 					),
 					h("div", { className: "cpm-dialog-actions", key: "a" },
@@ -11157,20 +11378,18 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 				],
 				phase === "local-duplicate" && localDuplicate && [
 					h("div", { className: "cpm-source-header", key: "header" },
-						h("div", { className: "cpm-source-header-title", id: "cpm-dialog-title", style: { color: "#d97706" } }, "存在同名插件 / Skills"),
+						h("h2", { className: "cpm-source-header-title cpm-dup-title", id: "cpm-dialog-title" }, "存在同名插件 / Skills"),
 						h("div", { className: "cpm-source-meta-row" },
 							h("span", { className: "cpm-source-repo-text" }, localDuplicate.plugin.name),
 							localDuplicate.localTabName && h("span", { className: "cpm-source-meta-sep" }, "·"),
 							localDuplicate.localTabName && h("span", { className: "cpm-source-count-text" }, `目标标签：${localDuplicate.localTabName}`),
-							formatVersionBadge(localDuplicate.existingVersion) && h("span", { className: "cpm-source-meta-sep" }, "·"),
-							formatVersionBadge(localDuplicate.existingVersion) && h("span", { className: "cpm-source-count-text" }, `已安装版本: ${formatVersionBadge(localDuplicate.existingVersion)}`),
 						),
 					),
-					h("div", { className: "cpm-local-dup-card", key: "info" },
+					h("div", { className: "cpm-dup-body", key: "info" },
 						localDuplicate.conflicts?.length > 1
 							? [
-								h("div", { key: "desc", style: { fontSize: 12.5, fontWeight: 600, color: "var(--cpm-text)", marginBottom: 4 } },
-									`「${localDuplicate.localTabName || "本地插件"}」中已存在 ${localDuplicate.conflicts.length} 个同名插件，覆盖更新将完整替换旧文件与已安装版本：`),
+								h("div", { key: "desc", className: "cpm-dup-multi-lead" },
+									`已有 ${localDuplicate.conflicts.length} 个同名插件将被新版本覆盖`),
 								h("ul", { className: "cpm-local-dup-list", key: "clist" }, localDuplicate.conflicts.map((c) => {
 									const oldVer = formatVersionBadge(c.existingVersion) || "未声明";
 									const newVer = formatVersionBadge(c.newVersion) || "未声明";
@@ -11178,45 +11397,43 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 										h("span", { className: "cpm-local-dup-item-name" }, c.displayName || c.name),
 										h("span", { className: "cpm-local-dup-item-vers" },
 											h("span", null, oldVer),
-											h("span", null, "→"),
+											h("span", { "aria-hidden": "true" }, "→"),
 											h("span", { className: "cpm-local-dup-item-new" }, newVer),
 										),
 									);
 								})),
 							]
 							: [
-								h("div", { key: "top", style: { display: "flex", alignItems: "center", gap: 12, marginBottom: 8 } },
+								h("div", { key: "top", className: "cpm-dup-identity" },
 									h(PluginIcon, { plugin: localDuplicate.plugin, isDark }),
-									h("div", null,
-										h("div", { style: { fontSize: 14, fontWeight: 700, color: "var(--cpm-text)" } }, localDuplicate.plugin.displayName || localDuplicate.plugin.name),
-										h("div", { style: { fontSize: 11.5, color: "var(--cpm-muted)" } }, `标识：${localDuplicate.plugin.name}`),
-									),
+									h("div", { className: "cpm-dup-name" }, localDuplicate.plugin.displayName || localDuplicate.plugin.name),
 								),
-								h("div", { className: "cpm-local-dup-grid", key: "grid" },
-									h("div", null,
-										h("div", { style: { color: "var(--cpm-muted)", fontSize: 11, marginBottom: 2 } }, "当前已安装版本"),
-										h("div", { style: { fontWeight: 600, color: "var(--cpm-text)", fontVariantNumeric: "tabular-nums" } }, formatVersionBadge(localDuplicate.existingVersion) || "未声明"),
-										localDuplicate.existingUpdatedAt && h("div", { style: { fontSize: 10.5, color: "var(--cpm-muted)", marginTop: 2 } }, new Date(localDuplicate.existingUpdatedAt).toLocaleDateString()),
+								h("div", { className: "cpm-dup-compare", key: "grid" },
+									h("div", { className: "cpm-dup-ver-col" },
+										h("div", { className: "cpm-dup-ver-label" }, "当前版本"),
+										h("div", { className: "cpm-dup-ver-value" }, formatVersionBadge(localDuplicate.existingVersion) || "未声明"),
+										h("div", { className: "cpm-dup-ver-sub" }, localDuplicate.existingUpdatedAt ? new Date(localDuplicate.existingUpdatedAt).toLocaleDateString() : "已存在"),
 									),
-									h("div", null,
-										h("div", { style: { color: "var(--cpm-muted)", fontSize: 11, marginBottom: 2 } }, "新导入版本"),
-										h("div", { style: { fontWeight: 600, color: "#10b981", fontVariantNumeric: "tabular-nums" } }, formatVersionBadge(localDuplicate.plugin.version) || "未声明"),
-										h("div", { style: { fontSize: 10.5, color: "var(--cpm-muted)", marginTop: 2 } }, "准备覆盖"),
+									h("span", { className: "cpm-dup-arrow", "aria-hidden": "true" },
+										h("svg", { width: 16, height: 16, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round" },
+											h("path", { d: "M5 12h14" }),
+											h("path", { d: "M13 6l6 6-6 6" }),
+										),
+									),
+									h("div", { className: "cpm-dup-ver-col" },
+										h("div", { className: "cpm-dup-ver-label" }, "新导入版本"),
+										h("div", { className: "cpm-dup-ver-value is-new" }, formatVersionBadge(localDuplicate.plugin.version) || "未声明"),
+										h("div", { className: "cpm-dup-ver-sub" }, "准备覆盖"),
 									),
 								),
 							],
-						h("div", { style: { fontSize: 11.5, color: "var(--cpm-muted)", lineHeight: 1.4 } },
-							localDuplicate.target === "local"
-								? `「${localDuplicate.localTabName || "本地插件"}」中同名插件及其已安装副本将被新版完全覆盖更新，其余插件保持不变。`
-								: "覆盖更新将替换本次导入中所有同名插件 / Skills 的文件与已安装副本。",
-						),
 						!localDuplicate.conflicts?.length && localDuplicate.plugins?.length > 1 && h("ul", { className: "cpm-local-dup-list" }, localDuplicate.plugins.map((p) => h("li", { className: "cpm-local-dup-item", key: p.name }, h("span", { className: "cpm-local-dup-item-name" }, p.displayName || p.name), formatVersionBadge(p.version) && h("span", { className: "cpm-local-dup-item-vers" }, formatVersionBadge(p.version))))),
 					),
 					inlineBusyProgress(),
 					h("div", { className: "cpm-dialog-actions", key: "a" },
-						h("button", { className: "cpm-btn cpm-btn-secondary", type: "button", disabled: busy, onClick: () => { discardStagedUpload(localDuplicate?.payload?.uploadId); setLocalDuplicate(null); setPhase(initialPhase || "url"); } }, "取消"),
+						h("button", { className: "cpm-btn cpm-btn-secondary", type: "button", autoFocus: true, disabled: busy, onClick: () => { discardStagedUpload(localDuplicate?.payload?.uploadId); setLocalDuplicate(null); setPhase(initialPhase || "url"); } }, "取消"),
 						h("button", {
-							className: "cpm-btn cpm-btn-warning",
+							className: "cpm-btn cpm-btn-primary",
 							disabled: busy,
 							onClick: () => handleImportLocal(localDuplicate.payload, true, undefined, localDuplicate.kind, undefined, localDuplicate.target),
 						}, busy ? "正在覆盖…" : "覆盖更新"),
@@ -11845,14 +12062,20 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	}
 
 	// ────────────────────────────── Detail View ──────────────────────────────
-	function DetailView({ plugin, pluginRecord, isDark, installing = false, onBack, onInstall, onRemove, onManage, onTogglePlugin, showToast, containerRef, scrollState }) {
+	function DetailView({ plugin, pluginRecord, isDark, installing = false, canDeleteLocal = false, localSourceName = "Local Plugins", onBack, onInstall, onRemove, onDeleteLocal, onManage, onTogglePlugin, showToast, containerRef, scrollState }) {
 		const [busy, setBusy] = useState(false);
 		const [confirmRemove, setConfirmRemove] = useState(false);
+		const [confirmDeleteLocal, setConfirmDeleteLocal] = useState(false);
 		const [toggling, setToggling] = useState(false);
 		const [optimisticEnabled, setOptimisticEnabled] = useState(null);
 			const { detailRef, maskClass: detailMaskClass, updateMask: updateDetailMask } = useDetailScrollMask(plugin?.name, containerRef, plugin, scrollState);
-		useEffect(() => { setOptimisticEnabled(null); }, [plugin?.name]);
-		useDialogEscape(confirmRemove, () => { if (!busy) setConfirmRemove(false); });
+		useEffect(() => { setOptimisticEnabled(null); setConfirmRemove(false); setConfirmDeleteLocal(false); }, [plugin?.name]);
+		useDialogEscape(confirmRemove || confirmDeleteLocal, () => {
+			if (!busy) {
+				setConfirmRemove(false);
+				setConfirmDeleteLocal(false);
+			}
+		});
 
 		if (!plugin) return null;
 		const dark = typeof isDark === "boolean" ? isDark : (typeof isDarkMode === "function" ? isDarkMode() : false);
@@ -11956,12 +12179,21 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 							if (navigator.clipboard) navigator.clipboard.writeText(plugin.homepage);
 						},
 					}, h(IconLink)),
-					!installed &&
+					!installed && [
+						canDeleteLocal && onDeleteLocal && h("button", {
+							key: "d",
+							type: "button",
+							className: "cpm-btn cpm-btn-danger",
+							disabled: busy || installing,
+							onClick: () => setConfirmDeleteLocal(true),
+						}, "Delete"),
 						h("button", {
+							key: "i",
 							className: "cpm-btn cpm-btn-primary",
 							disabled: busy || installing,
 							onClick: async () => { if (busy || installing) return; setBusy(true); try { await onInstall(); } finally { setBusy(false); } },
 						}, (busy || installing) ? "安装中…" : "Install"),
+					],
 					installed && [
 						h("button", {
 							key: "r",
@@ -12094,6 +12326,31 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 						} finally {
 							setBusy(false);
 							setConfirmRemove(false);
+						}
+					},
+				}),
+			),
+
+			confirmDeleteLocal && h("div", { className: "cpm-dialog", ...backdropDismissProps(() => { if (!busy) setConfirmDeleteLocal(false); }) },
+				h(ConfirmDialogBox, {
+					titleId: "cpm-confirm-delete-local-title",
+					title: `永久删除 ${plugin.displayName || plugin.name}？`,
+					description: `将从「${localSourceName}」列表中永久删除该本地插件的源文件，之后如需使用需要重新上传。`,
+					descriptionStyle: { color: "var(--cpm-muted)", fontSize: "13px", lineHeight: 1.5, marginBottom: "20px" },
+					confirmLabel: "删除",
+					confirmBusyLabel: "删除中…",
+					confirmStyle: { background: "#ef4444", borderColor: "#ef4444", color: "#ffffff" },
+					busy,
+					cancelDisabled: busy,
+					onCancel: () => { if (!busy) setConfirmDeleteLocal(false); },
+					onConfirm: async () => {
+						if (busy) return;
+						setBusy(true);
+						try {
+							await onDeleteLocal();
+						} finally {
+							setBusy(false);
+							setConfirmDeleteLocal(false);
 						}
 					},
 				}),

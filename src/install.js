@@ -8,6 +8,7 @@
  * agents.
  */
 import { existsSync, lstatSync, mkdirSync, rmSync, readFileSync, writeFileSync, renameSync, readdirSync, copyFileSync, statSync, accessSync, constants as fsConstants } from 'node:fs'
+import { copyFile, lstat, readdir, readlink, symlink, unlink } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { dirname, join, basename, isAbsolute, resolve, extname, delimiter, sep } from 'node:path'
 import { execFile, execFileSync } from 'node:child_process'
@@ -20,7 +21,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { ErrorCode } from '@modelcontextprotocol/sdk/types.js'
-import { installedDir, pluginDataDir, compiledHooksPath, readState, writeState, slugify, dshHome, dshSkillsDir, safeRmDir, removeManagedDir, sourceCacheDir, trashRoot, isSameOrInsidePath } from './store.js'
+import { installedDir, pluginDataDir, compiledHooksPath, readState, writeState, slugify, dshHome, dshSkillsDir, safeRmDir, removeManagedDir, quarantineFileToTrash, sourceCacheDir, trashRoot, isSameOrInsidePath } from './store.js'
 import { materializePlugin, pullSource, sourceRepositoryDir, normalizeRemotePluginSource, remoteCheckoutDir, pluginPath } from './market.js'
 import { copyDir, copyDirAsync, normalizeVersion, listSkills, listAgents, listPrompts, listConnectors, listHooks, listLspServers, readPluginManifest, readPluginShortDescription, formatDisplayName, invalidateParserCaches, invalidateMarketplaceCache, readMarketplace, connectorTransport, isRemoteTransportName, PLUGIN_RUNTIME_ENV_KEYS, hasUnresolvedVarPlaceholder, isDotRelativePath, expandPluginVars, resolvePluginCommand, resolvePluginCwd, resolvePluginSpecPath, resolveConnectorDisplay, resolvePluginCommandEntries, compileResolvedHooks, mergeManifestWithRow, MARKETPLACE_COMPONENT_KEYS } from './parser.js'
 import { parseAgentDefinition, compileSubagentsHubSkill, cleanupLegacyPresets } from './agents-map.js'
@@ -985,6 +986,83 @@ function versionLine(v) {
   return String(v).split('-')[0].split('.').slice(0, 2).join('.')
 }
 
+/** Major.minor.patch line of a semver string (e.g. "1.2.3-rc.1" -> "1.2.3"). */
+function patchLine(v) {
+  return String(v).split('-')[0].split('.').slice(0, 3).join('.')
+}
+
+function isAsarPath(targetPath) {
+  return /(?:^|[\\/])[^\\/]+\.asar(?:[\\/]|$)/i.test(String(targetPath || ''))
+}
+
+function isInsideDesktopBundle(targetPath) {
+  if (!targetPath) return false
+  for (const base of resolveDesktopCandidateDirs()) {
+    const resourcesDir = basename(base).toLowerCase() === 'resources' ? base : join(base, 'resources')
+    if (isSameOrInsidePath(targetPath, resourcesDir)) return true
+  }
+  return false
+}
+
+function isWritableDir(dir) {
+  try {
+    accessSync(dir, fsConstants.W_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Writable `node_modules` root where provisioned host packages should be extracted.
+ * Desktop Electron builds locate `app.asar/dsh/node_modules` as a read-only virtual
+ * directory; DSH's runtime interception layer resolves profile fallback packages from
+ * `$DSH_HOME/profiles/node_modules` above `profiles/<name>/node_modules`, keeping them
+ * isolated from pnpm pruning.
+ */
+export function resolveHostPackageRoot(runtimeModules = findDshMainNodeModules()) {
+  if (
+    runtimeModules &&
+    !isAsarPath(runtimeModules) &&
+    !isInsideDesktopBundle(runtimeModules) &&
+    isWritableDir(runtimeModules)
+  ) {
+    return runtimeModules
+  }
+  return join(dshHome(), 'profiles', 'node_modules')
+}
+
+/** True when every listed host package is present in the writable host root or native runtime. */
+export function hasHostPackagesInstalled(packageNames, runtimeModules = findDshMainNodeModules()) {
+  const names = Array.from(new Set((packageNames || []).filter((n) => typeof n === 'string' && n.trim())))
+  if (names.length === 0) return true
+  const main = resolveHostPackageRoot(runtimeModules)
+  return names.every((name) =>
+    existsSync(join(main, name, 'package.json')) ||
+    Boolean(runtimeModules && existsSync(join(runtimeModules, name, 'package.json'))),
+  )
+}
+
+/** Pick the published package version most compatible with the running DSH release. */
+export function selectMatchingVersion(versions, dshVersion) {
+  const list = Array.isArray(versions) ? versions.filter((v) => typeof v === 'string' && v.trim()) : []
+  if (list.length === 0) return ''
+  const target = String(dshVersion || '').trim()
+  if (target && list.includes(target)) return target
+
+  const pLine = target ? patchLine(target) : ''
+  const patchPool = pLine ? list.filter((v) => patchLine(v) === pLine) : []
+  const mLine = target ? versionLine(target) : ''
+  const minorPool = mLine ? list.filter((v) => versionLine(v) === mLine) : []
+  const candidates = patchPool.length > 0 ? patchPool : (minorPool.length > 0 ? minorPool : list)
+
+  let best = ''
+  for (const v of candidates) {
+    if (semverGt(v, best)) best = v
+  }
+  return best
+}
+
 /** Read the running DSH release version from its installation, or '' when unknown. */
 export function findDshVersion(main = findDshMainNodeModules()) {
   if (main) {
@@ -1031,14 +1109,7 @@ export async function matchingPublishedVersion(packageName, dshVersion) {
       if (Array.isArray(parsed)) versions = parsed.filter((v) => typeof v === 'string')
     }
     if (versions.length === 0) return ''
-    const line = versionLine(dshVersion ?? findDshVersion())
-    const pool = line ? versions.filter((v) => versionLine(v) === line) : []
-    const candidates = pool.length > 0 ? pool : versions
-    let best = ''
-    for (const v of candidates) {
-      if (semverGt(v, best)) best = v
-    }
-    return best
+    return selectMatchingVersion(versions, dshVersion ?? findDshVersion())
   } catch {
     return ''
   }
@@ -1069,42 +1140,43 @@ function semverGt(a, b) {
  * untouched. This mirrors what installing a forum plugin does — the plugin
  * brings its host dependencies with it, and DSH picks them up on restart.
  */
-export async function installProfilePackages(packageNames) {
+export async function installProfilePackages(packageNames, options = {}) {
   const names = Array.from(new Set((packageNames || []).filter((n) => typeof n === 'string' && n.trim())))
   if (names.length === 0) return { ok: true, installed: [] }
 
-  const runtimeModules = findDshMainNodeModules()
-  let main = runtimeModules
-  if (!main) {
-    const sharedNm = join(dshHome(), 'profiles', 'node_modules')
-    const activeNm = join(dshHome(), 'profiles', resolveActiveProfileName(), 'node_modules')
-    // The shared tree is the loader's primary runtime directory; prefer it
-    // whenever it exists. `findDshMainNodeModules` can miss it when its
-    // dsh-app-boot probe is a dangling symlink (e.g. left by an npx cache wipe).
-    main = existsSync(sharedNm) ? sharedNm : activeNm
-    try { mkdirSync(main, { recursive: true }) } catch {}
-  }
+  const runtimeModules = options.runtimeModules !== undefined ? options.runtimeModules : findDshMainNodeModules()
+  const main = resolveHostPackageRoot(runtimeModules)
+  try { mkdirSync(main, { recursive: true }) } catch {}
 
-  // A host package from a different major.minor line than the running DSH
+  // A host package from a different patch/minor line than the running DSH
   // release is stale: skipping it because the directory exists left the hooks
   // and LSP bridges pinned to whatever line was current at first provision.
-  const dshVersion = findDshVersion(runtimeModules)
+  const dshVersion = options.dshVersion !== undefined ? options.dshVersion : findDshVersion(runtimeModules)
   const dshLine = versionLine(dshVersion)
+  const dshPatchLine = patchLine(dshVersion)
   const need = new Map()
   for (const name of names) {
+    if (runtimeModules && runtimeModules !== main && existsSync(join(runtimeModules, name, 'package.json'))) continue
     const installedManifest = join(main, name, 'package.json')
     if (!existsSync(installedManifest)) {
       need.set(name, '')
       continue
     }
-    if (!dshLine) continue
+    if (!dshVersion) continue
     try {
       const present = JSON.parse(readFileSync(installedManifest, 'utf8')).version
-      if (typeof present !== 'string' || versionLine(present) === dshLine) continue
+      if (typeof present !== 'string') continue
+      if (present === dshVersion || (dshPatchLine && patchLine(present) === dshPatchLine)) continue
       // Re-provision only when a build for the running line actually exists;
       // otherwise the same mismatched version would be reinstalled every start.
       const version = await matchingPublishedVersion(name, dshVersion)
-      if (versionLine(version) === dshLine) need.set(name, version)
+      if (
+        version &&
+        version !== present &&
+        (version === dshVersion || (dshPatchLine && patchLine(version) === dshPatchLine) || (dshLine && versionLine(version) === dshLine))
+      ) {
+        need.set(name, version)
+      }
     } catch {}
   }
   if (need.size === 0) return { ok: true, installed: [] }
@@ -1341,6 +1413,27 @@ export function registerPluginLsp(pluginName) {
 /** Patch id of a plugin's Claude hooks bridge entry. */
 export function getHookBridgeId(pluginName) {
   return `hooks-${slugify(pluginName)}`
+}
+
+/** Host packages referenced by a plugin's active patch entries (hooks and/or LSP). */
+export function requiredHostPackagesForPlugin(pluginName) {
+  const slug = slugify(pluginName)
+  const hookId = getHookBridgeId(pluginName)
+  const lspPrefix = `lsp-${slug}-`
+  let needsHooks = false
+  let needsLsp = false
+  for (const block of readCordisPatch()) {
+    if (!block || !Array.isArray(block.insert)) continue
+    for (const entry of block.insert) {
+      if (!entry || typeof entry.id !== 'string') continue
+      if (entry.id === hookId) needsHooks = true
+      else if (entry.id.startsWith(lspPrefix)) needsLsp = true
+    }
+  }
+  const required = []
+  if (needsLsp) required.push(...LSP_HOST_PACKAGES)
+  if (needsHooks) required.push(...HOOK_HOST_PACKAGES)
+  return required
 }
 
 /** Synchronously compile and register a plugin's hooks inside an active cordis patch batch. */
@@ -2387,11 +2480,105 @@ function replaceManagedDir(from, to, keepExisting, repairOnly = false, { allowTr
   }, to)
 }
 
-function replaceManagedDirAsync(from, to, keepExisting, repairOnly = false, { allowTrash = false, deferCleanup = false, excludeNames = null } = {}) {
+async function clearDirContentsBestEffort(dir) {
+  let entries
+  try { entries = await readdir(dir, { withFileTypes: true }) } catch { return }
+  for (const entry of entries) {
+    const child = join(dir, entry.name)
+    try {
+      removeManagedDir(child, { allowTrash: true, deferCleanup: true })
+    } catch (err) {
+      if (entry.isDirectory() && ['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY'].includes(err?.code)) {
+        await clearDirContentsBestEffort(child)
+      }
+    }
+  }
+}
+
+async function copyFileOverwritingLocked(srcPath, dstPath) {
+  try {
+    await copyFile(srcPath, dstPath)
+  } catch (err) {
+    if (process.platform === 'win32' && ['EPERM', 'EACCES', 'EBUSY'].includes(err?.code) && quarantineFileToTrash(dstPath)) {
+      await copyFile(srcPath, dstPath)
+      return
+    }
+    throw err
+  }
+}
+
+/**
+ * Mirror `from` onto an existing `to` directory without removing `to` itself.
+ * Required on Windows when an active child process (e.g. a stdio MCP server)
+ * holds `to` as its working directory and blocks directory rename/rmdir.
+ */
+async function syncDirInPlaceAsync(from, to, { excludeNames = null } = {}) {
+  mkdirSync(to, { recursive: true })
+  const srcEntries = await readdir(from, { withFileTypes: true })
+  const copiedNames = new Set()
+
+  for (const entry of srcEntries) {
+    if (excludeNames?.has(entry.name)) continue
+    copiedNames.add(entry.name)
+    const srcPath = join(from, entry.name)
+    const dstPath = join(to, entry.name)
+
+    let existingStat = null
+    try { existingStat = await lstat(dstPath) } catch {}
+
+    if (entry.isDirectory()) {
+      if (existingStat && !existingStat.isDirectory()) {
+        try { await unlink(dstPath) } catch { removeManagedDir(dstPath, { allowTrash: true, deferCleanup: true }) }
+      }
+      await syncDirInPlaceAsync(srcPath, dstPath, { excludeNames })
+    } else if (entry.isSymbolicLink()) {
+      if (existingStat) {
+        try { removeManagedDir(dstPath, { allowTrash: true, deferCleanup: true }) } catch {}
+      }
+      try {
+        await symlink(await readlink(srcPath), dstPath)
+      } catch {
+        await copyFileOverwritingLocked(srcPath, dstPath)
+      }
+    } else {
+      if (existingStat?.isDirectory()) {
+        removeManagedDir(dstPath, { allowTrash: true, deferCleanup: true })
+      }
+      await copyFileOverwritingLocked(srcPath, dstPath)
+    }
+  }
+
+  let dstEntries = []
+  try { dstEntries = await readdir(to, { withFileTypes: true }) } catch {}
+  for (const entry of dstEntries) {
+    if (copiedNames.has(entry.name) || excludeNames?.has(entry.name)) continue
+    const dstPath = join(to, entry.name)
+    try {
+      removeManagedDir(dstPath, { allowTrash: true, deferCleanup: true })
+    } catch (err) {
+      if (process.platform === 'win32' && ['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY'].includes(err?.code)) {
+        if (entry.isDirectory()) await clearDirContentsBestEffort(dstPath)
+        else quarantineFileToTrash(dstPath)
+      } else {
+        throw err
+      }
+    }
+  }
+}
+
+export async function replaceManagedDirAsync(from, to, keepExisting, repairOnly = false, { allowTrash = false, deferCleanup = false, excludeNames = null, inPlaceFallback = false } = {}) {
   return retryManagedDirOperation(async () => {
     if (keepExisting?.(to)) return false
     if (repairOnly && hasMatchingSkillCopy(from, to)) return true
-    removeManagedDir(to, { allowTrash, deferCleanup })
+    try {
+      removeManagedDir(to, { allowTrash, deferCleanup })
+    } catch (err) {
+      if (inPlaceFallback && ['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY'].includes(err?.code) && existsSync(to)) {
+        await syncDirInPlaceAsync(from, to, { excludeNames })
+        return true
+      }
+      throw err
+    }
     await copyDirAsync(from, to, { excludeNames })
     return true
   }, to)
@@ -2665,8 +2852,8 @@ async function materializeAndRegisterPlugin({ sourceId, pluginName, row, dir, ta
     await removePluginSkillsFromDsh(pluginName, { allowQuarantine: true, preserveOtherEnabled: true, deferCleanup: true })
   }
 
-  // Idempotent reinstall: clear the previous copy first.
-  await replaceManagedDirAsync(dir, target, undefined, false, { deferCleanup: true, excludeNames: new Set(['.git']) })
+  // Idempotent reinstall: clear the previous copy first (with in-place Windows fallback when locked by a live child process cwd).
+  await replaceManagedDirAsync(dir, target, undefined, false, { deferCleanup: true, inPlaceFallback: true, excludeNames: new Set(['.git']) })
 
   // Persist marketplace-declared components into the installed copy's manifest
   // when `strict: false` or when absent on disk, preserving any existing

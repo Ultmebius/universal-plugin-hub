@@ -49,6 +49,18 @@ function moveToTrash(dir, quarantineRoot) {
   return trashed
 }
 
+/** Move a locked file out of place so a replacement can be written immediately. */
+export function quarantineFileToTrash(filePath, quarantineRoot = trashRoot()) {
+  if (!filePath) return false
+  try {
+    const trashed = moveToTrash(filePath, quarantineRoot)
+    scheduleTrashSweep(trashed)
+    return true
+  } catch {
+    return false
+  }
+}
+
 function unlinkReparsePointsSync(dir) {
   let entries
   try {
@@ -288,7 +300,9 @@ export function sweepTrash() {
   }
 }
 
-/** Default state: the built-in Anthropic source. */
+const ANTHROPIC_MARKETPLACE_URL = 'https://github.com/anthropics/claude-plugins-official.git'
+
+/** Seed Anthropic in a fresh state. */
 export function defaultState() {
   return {
     version: 1,
@@ -296,8 +310,7 @@ export function defaultState() {
       {
         id: 'anthropic',
         name: 'Anthropic',
-        url: 'https://github.com/anthropics/claude-plugins-official.git',
-        builtin: true,
+        url: ANTHROPIC_MARKETPLACE_URL,
         addedAt: Date.now(),
       },
     ],
@@ -336,6 +349,10 @@ export function readState() {
       ...parsed,
       sources: Array.isArray(parsed.sources) ? parsed.sources : base.sources,
       plugins: Array.isArray(parsed.plugins) ? parsed.plugins : [],
+    }
+    // Older state files marked the seeded source as undeletable.
+    for (const source of merged.sources) {
+      if (source && typeof source === 'object') delete source.builtin
     }
     STATE_CACHE = merged
     STATE_CACHE_PATH = path
@@ -433,6 +450,13 @@ export function parseGitUrl(url) {
     return { owner: genericMatch[1], repo: genericMatch[2] }
   }
   return null
+}
+
+/** Keep the official marketplace's source ID stable when added again. */
+export function sourceIdFromGitUrl(url) {
+  if (url.toLowerCase().replace(/^http:/, 'https:') === ANTHROPIC_MARKETPLACE_URL) return 'anthropic'
+  const repo = parseGitUrl(url)
+  return slugify(repo ? `${repo.owner}-${repo.repo}` : url)
 }
 
 function formatMarketLabel(name) {

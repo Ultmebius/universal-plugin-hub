@@ -7,11 +7,11 @@ const source = readFileSync(new URL('../client/client.js', import.meta.url), 'ut
 const start = source.indexOf('const [dragState, setDragState] = useState(null);')
 const end = source.indexOf('const cleanError =', start)
 
-function harness({ widths = [112, null, 260, 230, 60], scroll = 0, gap = 2, reduced = false } = {}) {
+function harness({ widths = [112, null, 260, 230, 60], ids = widths.map((_, i) => String(i)), scroll = 0, gap = 2, reduced = false } = {}) {
   let nextTimer = 0, renders = 0, drag = null
   const timers = new Map(), rafs = new Map(), requests = [], effects = [], layouts = []
   const names = ['Anthropic', 'Local', 'Knowledge Work Plugins', 'Modern Web Guidance', 'Skills']
-  let state = { sources: names.map((name, i) => ({ id: String(i), name, builtin: i === 0 })), plugins: [] }
+  let state = { sources: ids.map((id, i) => ({ id, name: names[i], ...(id === 'anthropic' ? { builtin: true } : {}) })), plugins: [] }
   const container = { scrollLeft: scroll, getBoundingClientRect: () => ({ left: 80, right: 780, width: 700, top: 100 }) }
   let offset = 42 // The separately pinned MCP entry also occupies space.
   const slots = widths.map((width, i) => {
@@ -20,7 +20,7 @@ function harness({ widths = [112, null, 260, 230, 60], scroll = 0, gap = 2, redu
     offset += width + gap
     return slot
   })
-  const tabRefs = Object.fromEntries(slots.map((slot, i) => [String(i), slot ? {
+  const tabRefs = Object.fromEntries(slots.map((slot, i) => [ids[i], slot ? {
     isConnected: true, offsetLeft: 9999, // A different offsetParent must not affect geometry.
     getClientRects: () => [{}],
     getBoundingClientRect: () => ({ left: 80 + slot.offsetLeft - container.scrollLeft, top: 100, width: slot.width, height: 30 }),
@@ -56,14 +56,14 @@ function harness({ widths = [112, null, 260, 230, 60], scroll = 0, gap = 2, redu
   const controls = context.controls
   controls.dragOverlayRef.current = overlay
   const event = (index, x, extra = {}) => ({ button: 0, pointerId: 7, clientX: x,
-    clientY: 115, currentTarget: tabRefs[String(index)], target: { closest: () => null }, preventDefault() {}, ...extra })
+    clientY: 115, currentTarget: tabRefs[ids[index]], target: { closest: () => null }, preventDefault() {}, ...extra })
   const flushTimer = () => {
     const [id, timer] = timers.entries().next().value || []
     assert.ok(timer, 'expected a pending timer')
     timers.delete(id); timer.fn()
   }
   return {
-    controls, slots, container, overlay, requests, timers,
+    controls, slots, container, overlay, requests, timers, session: context.SESSION_STORE,
     get drag() { return drag }, get renders() { return renders }, get state() { return state },
     down(index, x = 80 + slots[index].offsetLeft - container.scrollLeft + slots[index].width / 2) {
       controls.handleTabPointerDown(event(index, x), state.sources[index], index)
@@ -113,14 +113,38 @@ test('scrolling and non-default gaps share exactly the same preview and drop coo
   assert.equal(h.state.sources[3].id, '4')
 })
 
-test('holding and tiny movement keep the source in its original slot; MCP/Anthropic/hidden Local are excluded', () => {
+test('holding and tiny movement keep the source in its slot, and hidden Local is skipped', () => {
   const h = harness()
   h.begin(4)
   h.move(4, h.destination(4, 4) - 1)
   assert.equal(h.controls.dragLiveRef.current.toIndex, 4)
   h.move(4, -500)
-  assert.equal(h.controls.dragLiveRef.current.toIndex, 2)
+  assert.equal(h.controls.dragLiveRef.current.toIndex, 0)
   assert.equal(h.controls.dragLiveRef.current.baseSlots[1], null)
+})
+
+test('with two visible sources, the legacy Anthropic tab can move out of and into first place', () => {
+  for (const [from, to] of [[0, 1], [1, 0]]) {
+    const ids = from === 0 ? ['anthropic', 'local'] : ['local', 'anthropic']
+    const h = harness({ widths: [112, 180], ids })
+    h.begin(from)
+    h.up(from, h.destination(from, to))
+    assert.equal(h.controls.dragLiveRef.current.toIndex, to)
+    h.controls.snapFinishRef.current()
+    const expected = [ids[1], ids[0]]
+    assert.deepEqual(Array.from(h.state.sources, (source) => source.id), expected)
+    assert.deepEqual(h.requests, [{ url: '/sources/reorder', sourceIds: expected }])
+  }
+})
+
+test('a tab removed while a drop is settling stays removed', () => {
+  const h = harness({ widths: [112, 180], ids: ['anthropic', 'local'] })
+  h.begin(0)
+  h.up(0, h.destination(0, 1))
+  h.session.state = { ...h.state, sources: h.state.sources.slice(1) }
+  h.controls.snapFinishRef.current()
+  assert.equal(h.requests.length, 0)
+  assert.deepEqual(h.session.state.sources.map((source) => source.id), ['local'])
 })
 
 test('reversing over the same boundary remains stable and tracks the pointer without rerendering', () => {

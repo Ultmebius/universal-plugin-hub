@@ -1,15 +1,20 @@
 import { existsSync, readdirSync, statSync, cpSync, copyFileSync, mkdirSync, writeFileSync, mkdtempSync, readFileSync, createWriteStream, rmSync } from 'node:fs'
 import { join, basename, resolve, dirname, relative, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { load as parseYaml } from 'js-yaml'
 import { sourceCacheDir, readState, writeState, safeRmDir, slugify } from './store.js'
 import { safeSegment, pluginPath } from './market.js'
-import { parsePluginRowFromDir, parseMarketplaceFromDisk, listSkills, listAgents, readPluginManifest, invalidateMarketplaceCache, invalidateParserCaches, formatDisplayName, normalizeVersion, MARKETPLACE_COMPONENT_KEYS } from './parser.js'
+import {
+  parsePluginRowFromDir, parseMarketplaceFromDisk, listSkills, listAgents, readPluginManifest,
+  invalidateMarketplaceCache, invalidateParserCaches, readMarketplace, resolveMarketplacePluginDir,
+  formatDisplayName, normalizeVersion, MARKETPLACE_COMPONENT_KEYS,
+} from './parser.js'
 import { installUploadedSkills, takenSkillNames } from './skill-uploads.js'
 import { invalidateLocalIconCache } from './icons.js'
-import { refreshInstalledPluginsFromSource } from './install.js'
+import { invalidateAtPluginsCache } from './at-plugins.js'
+import { refreshInstalledPluginsFromSource, withPluginLock, withSourceLock, removeManagedDirAsync, replaceManagedDirAsync } from './install.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -41,12 +46,92 @@ function sweepTemp() {
   } catch {}
 }
 
+function mapProgressRange(onProgress, startPct, endPct) {
+  if (typeof onProgress !== 'function') return null
+  return (evt) => {
+    const raw = Math.max(0, Math.min(100, Number(evt?.percent) || 0))
+    const scaled = Math.round(startPct + (raw / 100) * (endPct - startPct))
+    onProgress({ ...evt, percent: scaled })
+  }
+}
+
 /** Native archive extraction (Windows bsdtar also handles ZIP). */
-export async function extractZip(zipPath, destDir) {
+export async function extractZip(zipPath, destDir, onProgress = null) {
   sweepTemp()
   mkdirSync(destDir, { recursive: true })
   const tar = process.platform === 'win32' ? join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : 'tar'
-  await execFileAsync(tar, ['-xf', zipPath, '-C', destDir], { windowsHide: true })
+  if (typeof onProgress !== 'function') {
+    await execFileAsync(tar, ['-xf', zipPath, '-C', destDir], { windowsHide: true })
+    return
+  }
+
+  let totalEntries = 0
+  try {
+    const { stdout } = await execFileAsync(tar, ['-tf', zipPath], { windowsHide: true, maxBuffer: 64 * 1024 * 1024 })
+    totalEntries = String(stdout || '').split(/\r?\n/).filter((l) => l.trim()).length
+  } catch {}
+  onProgress({ extracted: 0, totalEntries, ratio: 0 })
+
+  await new Promise((resolve, reject) => {
+    const child = spawn(tar, ['-xvf', zipPath, '-C', destDir], { windowsHide: true })
+    let extracted = 0
+    let lastEmit = 0
+    let stdoutBuf = ''
+    let stderrBuf = ''
+    const stderrLines = []
+
+    const emit = (force = false) => {
+      const now = Date.now()
+      if (!force && now - lastEmit < 40) return
+      lastEmit = now
+      const capped = totalEntries > 0 ? Math.min(extracted, totalEntries) : extracted
+      const ratio = totalEntries > 0 ? Math.min(1, capped / totalEntries) : 0
+      onProgress({ extracted: capped, totalEntries, ratio })
+    }
+
+    const consume = (chunk, bufName, isErr) => {
+      const next = (bufName === 'out' ? stdoutBuf : stderrBuf) + String(chunk)
+      const parts = next.split(/\r?\n/)
+      const tail = parts.pop() ?? ''
+      if (bufName === 'out') stdoutBuf = tail
+      else stderrBuf = tail
+
+      let added = false
+      for (const line of parts) {
+        const trimmed = line.trim()
+        if (!trimmed) continue
+        extracted += 1
+        added = true
+        if (isErr) {
+          stderrLines.push(trimmed)
+          if (stderrLines.length > 20) stderrLines.shift()
+        }
+      }
+      if (added) emit(false)
+    }
+
+    child.stdout?.on('data', (d) => consume(d, 'out', false))
+    child.stderr?.on('data', (d) => consume(d, 'err', true))
+    child.on('error', reject)
+    child.on('close', (code) => {
+      for (const [tail, isErr] of [[stdoutBuf, false], [stderrBuf, true]]) {
+        const trimmed = tail.trim()
+        if (trimmed) {
+          extracted += 1
+          if (isErr) {
+            stderrLines.push(trimmed)
+            if (stderrLines.length > 20) stderrLines.shift()
+          }
+        }
+      }
+      if (code === 0) {
+        onProgress({ extracted: totalEntries || extracted, totalEntries, ratio: 1 })
+        resolve()
+      } else {
+        reject(new Error(stderrLines.slice(-4).join(' | ') || `tar exited with code ${code}`))
+      }
+    })
+  })
 }
 
 export const MAX_UPLOAD_BYTES = 500 * 1024 * 1024
@@ -313,7 +398,7 @@ function marketSourceName(dir, fallbackName) {
   return formatDisplayName(fallbackName) || '本地市场'
 }
 
-export async function inspectLocalPlugin(rawPath) {
+export async function inspectLocalPlugin(rawPath, { onProgress } = {}) {
   let targetPath = String(rawPath || '').trim().replace(/^["']|["']$/g, '')
   if (/^file:/i.test(targetPath)) targetPath = fileURLToPath(targetPath)
   if (!existsSync(targetPath)) {
@@ -328,7 +413,15 @@ export async function inspectLocalPlugin(rawPath) {
     mkdirSync(TEMP_ROOT(), { recursive: true })
     tempExtractDir = mkdtempSync(join(TEMP_ROOT(), 'inspect-'))
     try {
-      await extractZip(targetPath, tempExtractDir)
+      await extractZip(targetPath, tempExtractDir, typeof onProgress === 'function' ? (p) => {
+        onProgress({
+          stage: 'extracting',
+          extracted: p.extracted,
+          totalEntries: p.totalEntries,
+          percent: Math.round((p.ratio || 0) * 80),
+          detail: p.totalEntries > 0 ? `正在解压 ${p.extracted} / ${p.totalEntries} 个文件` : `已解压 ${p.extracted} 个文件`,
+        })
+      } : null)
       inspectDir = tempExtractDir
     } catch (e) {
       if (tempExtractDir) safeRmDir(tempExtractDir)
@@ -396,6 +489,7 @@ export async function inspectLocalPlugin(rawPath) {
   const skills = entries.flatMap((e) => listSkills(e.dir))
   const agents = entries.flatMap((e) => listAgents(e.dir))
 
+  onProgress?.({ stage: 'analyzing', percent: 88, detail: '正在识别插件清单与冲突…' })
   const localConflicts = kind === 'skills' ? [] : collectLocalConflicts(entries)
   const suggestedLabel = kind === 'marketplace' ? marketSourceName(effectiveDir, fallbackName) : ''
   let exists = false
@@ -434,6 +528,7 @@ export async function inspectLocalPlugin(rawPath) {
     existingUpdatedAt = localConflicts[0].existingUpdatedAt
   }
 
+  onProgress?.({ stage: 'analyzing', percent: 95, detail: '正在整理预览信息…' })
   return {
     ok: true,
     kind,
@@ -487,16 +582,18 @@ function collectLocalConflicts(entries) {
  * Pure skill packages go straight into the Skills tab instead of the plugin
  * install pipeline: no mirrored copy, no agents/commands conversion.
  */
-export async function importLocalSkills(rawPath, { overwrite = false, overwriteNames = null } = {}) {
-  const inspectRes = await inspectLocalPlugin(rawPath)
+export async function importLocalSkills(rawPath, { overwrite = false, overwriteNames = null, onProgress = null } = {}) {
+  const inspectRes = await inspectLocalPlugin(rawPath, { onProgress: mapProgressRange(onProgress, 0, 70) })
   if (!inspectRes.ok) throw new Error(inspectRes.error)
   if (inspectRes.kind !== 'skills') throw new Error('该内容不是纯 Skills 包')
   const { tempExtractDir, entries, singleFile } = inspectRes
   try {
+    onProgress?.({ stage: 'copying', percent: 82, detail: '正在安装 Skill 到工作区…' })
     // A bare SKILL.md upload is one flat skill. When the folder it came from is
     // a collection, the walk up yields several entries, and flattening those
     // would drop each skill's assets along with its directory.
     const installed = installUploadedSkills(entries, { overwrite, overwriteNames, singleFile: singleFile && entries.length === 1 })
+    onProgress?.({ stage: 'copying', percent: 96, detail: 'Skill 安装完成' })
     return { ok: true, sourceId: 'skills-local', skills: installed, kind: 'skills' }
   } finally {
     if (tempExtractDir) safeRmDir(tempExtractDir)
@@ -561,7 +658,7 @@ function syncPluginManifestMetadata(destDir, row, { stripRootMarketplace = false
   writeFileSync(out, JSON.stringify(fields, null, 2), 'utf8')
 }
 
-async function copyEntriesToLocalCache(entries, { overwrite = false, tempExtractDir = null, stripRootMarketplace = false } = {}) {
+async function copyEntriesToLocalCache(entries, { overwrite = false, tempExtractDir = null, stripRootMarketplace = false, onProgress = null } = {}) {
   const localDir = sourceCacheDir('local')
   mkdirSync(localDir, { recursive: true })
   const clashing = []
@@ -582,17 +679,22 @@ async function copyEntriesToLocalCache(entries, { overwrite = false, tempExtract
   }
   const importedNames = []
   try {
-    for (const { row, dir } of entries) {
+    for (let i = 0; i < entries.length; i++) {
+      const { row, dir } = entries[i]
       const cleanName = safeSegment(row.name, 'plugin name')
       const destDir = join(localDir, cleanName)
       if (resolve(destDir) !== resolve(dir)) {
-        safeRmDir(destDir)
-        cpSync(dir, destDir, { recursive: true, force: true })
+        await replaceManagedDirAsync(dir, destDir, undefined, false, { deferCleanup: true, inPlaceFallback: true })
       }
       if (stripRootMarketplace) {
         syncPluginManifestMetadata(destDir, row, { stripRootMarketplace: true })
       }
       importedNames.push(cleanName)
+      onProgress?.({
+        stage: 'copying',
+        percent: 55 + Math.round(((i + 1) / entries.length) * 25),
+        detail: `正在写入本地插件 (${i + 1} / ${entries.length})`,
+      })
     }
   } finally {
     if (tempExtractDir) safeRmDir(tempExtractDir)
@@ -600,10 +702,13 @@ async function copyEntriesToLocalCache(entries, { overwrite = false, tempExtract
   invalidateMarketplaceCache('local')
   invalidateParserCaches()
   invalidateLocalIconCache('local')
+  let refreshed = []
   if (overwrite && importedNames.length > 0) {
-    await refreshInstalledPluginsFromSource('local', importedNames)
+    onProgress?.({ stage: 'refreshing', percent: 85, detail: '正在更新已安装副本…' })
+    refreshed = await refreshInstalledPluginsFromSource('local', importedNames)
+    onProgress?.({ stage: 'refreshing', percent: 96, detail: '已安装副本更新完成' })
   }
-  return importedNames
+  return { importedNames, refreshed }
 }
 
 /**
@@ -612,8 +717,8 @@ async function copyEntriesToLocalCache(entries, { overwrite = false, tempExtract
  * without writing a root marketplace.json; otherwise plugins keep their manifest
  * layout inside `market/local-<slug>/` as an independent tab.
  */
-export async function importLocalMarketplace(rawPath, { sourceName = '', overwrite = false, target = '' } = {}) {
-  const inspectRes = await inspectLocalPlugin(rawPath)
+export async function importLocalMarketplace(rawPath, { sourceName = '', overwrite = false, target = '', onProgress = null } = {}) {
+  const inspectRes = await inspectLocalPlugin(rawPath, { onProgress: mapProgressRange(onProgress, 0, 55) })
   if (!inspectRes.ok) throw new Error(inspectRes.error)
   if (inspectRes.kind !== 'marketplace') throw new Error('该内容不是插件市场')
   const { effectiveDir, tempExtractDir, entries } = inspectRes
@@ -625,7 +730,7 @@ export async function importLocalMarketplace(rawPath, { sourceName = '', overwri
       if (tempExtractDir) safeRmDir(tempExtractDir)
       throw new Error('尚未创建本地插件标签，请先上传单个本地插件或将其作为独立标签页添加')
     }
-    await copyEntriesToLocalCache(entries, { overwrite, tempExtractDir, stripRootMarketplace: true })
+    const { refreshed } = await copyEntriesToLocalCache(entries, { overwrite, tempExtractDir, stripRootMarketplace: true, onProgress })
     return {
       ok: true,
       kind: 'marketplace',
@@ -633,6 +738,7 @@ export async function importLocalMarketplace(rawPath, { sourceName = '', overwri
       sourceId: 'local',
       source: localSource,
       plugins: entries.map((entry) => entry.row),
+      refreshed,
     }
   }
 
@@ -661,7 +767,8 @@ export async function importLocalMarketplace(rawPath, { sourceName = '', overwri
   try {
     safeRmDir(dest)
     mkdirSync(dest, { recursive: true })
-    for (const { row, dir } of entries) {
+    for (let i = 0; i < entries.length; i++) {
+      const { row, dir } = entries[i]
       // Keep each plugin on the path its manifest declares: a rewritten layout
       // (`plugins/<name>`) would break `./external_plugins/x` and `./`, and the
       // reader resolves sources against the copied manifest after a restart.
@@ -669,6 +776,11 @@ export async function importLocalMarketplace(rawPath, { sourceName = '', overwri
       mkdirSync(dirname(targetDir), { recursive: true })
       if (resolve(targetDir) !== resolve(dest)) cpSync(dir, targetDir, { recursive: true, force: true })
       else copyTreeContents(dir, targetDir)
+      onProgress?.({
+        stage: 'copying',
+        percent: 55 + Math.round(((i + 1) / entries.length) * 25),
+        detail: `正在写入插件市场 (${i + 1} / ${entries.length})`,
+      })
     }
     // Carry the marketplace manifest itself so the standard reader finds the
     // same rows on the next start, not only during this upload.
@@ -697,15 +809,18 @@ export async function importLocalMarketplace(rawPath, { sourceName = '', overwri
   invalidateMarketplaceCache(sourceId)
   invalidateParserCaches()
   invalidateLocalIconCache(sourceId)
+  let refreshed = []
   if (overwrite) {
-    await refreshInstalledPluginsFromSource(sourceId, entries.map((entry) => entry.row.name))
+    onProgress?.({ stage: 'refreshing', percent: 85, detail: '正在更新已安装副本…' })
+    refreshed = await refreshInstalledPluginsFromSource(sourceId, entries.map((entry) => entry.row.name))
+    onProgress?.({ stage: 'refreshing', percent: 96, detail: '已安装副本更新完成' })
   }
-  return { ok: true, kind: 'marketplace', sourceId, source: state.sources.find(source => source.id === sourceId), plugins: entries.map(entry => entry.row) }
+  return { ok: true, kind: 'marketplace', sourceId, source: state.sources.find(source => source.id === sourceId), plugins: entries.map(entry => entry.row), refreshed }
 }
 
 /** Legacy plugin-pipeline import; the UI routes pure skill packages elsewhere. */
-export async function importLocalPlugin({ path: rawPath, overwrite = false, sourceName = '' }) {
-  const inspectRes = await inspectLocalPlugin(rawPath)
+export async function importLocalPlugin({ path: rawPath, overwrite = false, sourceName = '', onProgress = null }) {
+  const inspectRes = await inspectLocalPlugin(rawPath, { onProgress: mapProgressRange(onProgress, 0, 55) })
   if (!inspectRes.ok) {
     throw new Error(inspectRes.error)
   }
@@ -718,7 +833,7 @@ export async function importLocalPlugin({ path: rawPath, overwrite = false, sour
     throw new Error(`已存在同名插件「${cleanPluginName}」`)
   }
 
-  await copyEntriesToLocalCache(entries, { overwrite, tempExtractDir, stripRootMarketplace: false })
+  const { refreshed } = await copyEntriesToLocalCache(entries, { overwrite, tempExtractDir, stripRootMarketplace: false, onProgress })
 
   // The tab is named once, on the first import. Later imports land in that
   // same tab: re-applying a name here would silently rename a tab the user
@@ -742,6 +857,7 @@ export async function importLocalPlugin({ path: rawPath, overwrite = false, sour
     sourceId: 'local',
     plugin,
     plugins: entries.map((e) => e.row),
+    refreshed,
   }
 }
 
@@ -794,4 +910,65 @@ export function removeDuplicateLocalMarketTabs() {
   writeState(state)
   for (const id of ids) invalidateMarketplaceCache(id)
   return { removed: ids }
+}
+
+/**
+ * Permanently delete an uninstalled plugin from the `local` (`Local Plugins`)
+ * source cache. Refuses when the plugin is still installed (409) or missing
+ * (404). When the deleted item was the last plugin in `local` and no installed
+ * `local` plugin remains, automatically removes the empty `local` tab and cache.
+ */
+export async function deleteLocalPlugin(pluginName, { cleanupStagedUploads } = {}) {
+  const cleanName = safeSegment(pluginName, 'plugin name')
+  return withPluginLock(cleanName, () => withSourceLock('local', async () => {
+    const state = readState()
+    const cleanLower = cleanName.toLowerCase()
+    if ((state.plugins || []).some((p) => p && typeof p.name === 'string' && p.name.toLowerCase() === cleanLower)) {
+      const error = new Error('该插件当前已安装，请先卸载后再从本地列表删除')
+      error.status = 409
+      throw error
+    }
+
+    const localDir = sourceCacheDir('local')
+    let targetDir = resolveMarketplacePluginDir('local', cleanName)
+    if (!targetDir) {
+      const direct = join(localDir, cleanName)
+      if (existsSync(direct)) {
+        try {
+          if (statSync(direct).isDirectory()) targetDir = direct
+        } catch {}
+      }
+    }
+    if (!targetDir || !existsSync(targetDir) || !containsPath(localDir, targetDir) || resolve(targetDir) === resolve(localDir)) {
+      const error = new Error('本地插件不存在')
+      error.status = 404
+      throw error
+    }
+
+    await removeManagedDirAsync(targetDir, { allowTrash: false })
+    invalidateMarketplaceCache('local')
+    invalidateParserCaches()
+    invalidateLocalIconCache('local')
+    invalidateAtPluginsCache()
+
+    const remaining = readMarketplace('local')
+    const latestState = readState()
+    const hasInstalledLocal = (latestState.plugins || []).some((p) => p && p.sourceId === 'local')
+    if (remaining.length === 0 && !hasInstalledLocal) {
+      cleanupStagedUploads?.()
+      await removeManagedDirAsync(localDir, { allowTrash: false })
+      latestState.sources = (latestState.sources || []).filter((s) => s && s.id !== 'local')
+      if (Array.isArray(latestState.tabOrder)) {
+        latestState.tabOrder = latestState.tabOrder.filter((id) => id !== 'local')
+      }
+      writeState(latestState)
+      invalidateMarketplaceCache('local')
+      invalidateParserCaches()
+      invalidateLocalIconCache('local')
+      invalidateAtPluginsCache()
+      return { ok: true, pluginName: cleanName, sourceId: 'local', remainingCount: 0, sourceRemoved: true, plugins: [] }
+    }
+
+    return { ok: true, pluginName: cleanName, sourceId: 'local', remainingCount: remaining.length, sourceRemoved: false, plugins: remaining }
+  }))
 }

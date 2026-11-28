@@ -219,8 +219,11 @@ test('accessibility media queries guard motion, transparency, contrast, and forc
   const css = extractCss()
   assert.match(css, /@keyframes cpm-dialog-fade\s*\{/)
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)[\s\S]*cpm-dialog-fade/)
-  assert.match(css, /@media \(prefers-reduced-motion: reduce\)[\s\S]*\.cpm-upload-progress:indeterminate::-webkit-progress-bar\s*\{\s*animation-duration:\s*10s;?\s*\}/)
-  assert.match(css, /@media \(prefers-reduced-motion: reduce\)[\s\S]*\.cpm-upload-progress:indeterminate::-moz-progress-bar\s*\{\s*animation-duration:\s*10s;?\s*\}/)
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)[\s\S]*\.cpm-upload-progress\s*\{\s*--progress-bar-indeterminate-animation-duration:\s*10s;?\s*\}/)
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)[\s\S]*\.cpm-upload-progress::-webkit-progress-value\s*\{\s*transition:\s*none;?\s*\}/)
+  assert.match(css, /\.cpm-upload-progress\s*\{[^}]*overflow:\s*clip/)
+  assert.match(css, /\.cpm-upload-progress::-webkit-progress-bar\s*\{\s*background:\s*transparent;?\s*\}/)
+  assert.match(css, /@keyframes progress-bar-indeterminate\s*\{[\s\S]*translate:\s*100cqi/)
   assert.match(css, /@media \(prefers-reduced-transparency: reduce\), \(prefers-contrast: more\)[\s\S]*\.cpm-dialog\s*\{[^}]*backdrop-filter:\s*none/)
   assert.match(css, /@media \(forced-colors: active\)[\s\S]*\.cpm-upload-dialog\s+\.cpm-dropzone\s*\{/)
   // Modern Web Guidance: never group -webkit- and -moz- pseudo-elements in one rule
@@ -287,25 +290,34 @@ test('AddSourceDialog hides limit text by default, locks dismissal during upload
     assert.equal(escDuringBusy.stopped, true, 'Escape must be swallowed while busy')
     assert.equal(cancelled, 1, 'Escape during busy must not call onCancel')
 
-    // Determinate progress event -> updates <progress value="50">
+    // Determinate upload progress (0-30%) -> updates <progress value="15">
     await act(async () => {
       req.upload.onprogress({ lengthComputable: true, loaded: 512, total: 1024 })
     })
     let progressEl = ctx.view.root.findByType('progress')
     assert.equal(progressEl.props.max, 100)
-    assert.equal(progressEl.props.value, 50)
+    assert.equal(progressEl.props.value, 15)
     assert.equal(progressEl.children.length, 0, 'MWG: no text children inside <progress>')
-    assert.match(textContent(ctx.view.toJSON()), /50%/)
+    assert.match(textContent(ctx.view.toJSON()), /15%/)
     const statusRegion = ctx.view.root.findByProps({ role: 'status' })
     assert.equal(statusRegion.props['aria-live'], 'polite')
 
-    // Upload completes -> switches to indeterminate <progress> while server extracts
+    // Upload completes -> advances to 30% extracting instead of jumping to 100%, then streams real tar NDJSON progress
     await act(async () => {
       req.upload.onload()
     })
     progressEl = ctx.view.root.findByType('progress')
-    assert.equal(progressEl.props.value, undefined, 'indeterminate <progress> omits value attribute')
-    assert.match(textContent(ctx.view.toJSON()), /正在解压并解析文件/)
+    assert.equal(progressEl.props.value, 30)
+    assert.match(textContent(ctx.view.toJSON()), /正在解压档案/)
+
+    await act(async () => {
+      req.responseText = JSON.stringify({ type: 'progress', stage: 'extracting', extracted: 12, totalEntries: 24, percent: 58, detail: '正在解压 12 / 24 个文件' }) + '\n'
+      req.onprogress?.()
+    })
+    progressEl = ctx.view.root.findByType('progress')
+    assert.equal(progressEl.props.value, 58)
+    assert.match(textContent(ctx.view.toJSON()), /58%/)
+    assert.match(textContent(ctx.view.toJSON()), /正在解压 12 \/ 24 个文件/)
 
     // Server resolves with staged uploadId -> preview confirms with uploadId only, no second upload
     await act(async () => {

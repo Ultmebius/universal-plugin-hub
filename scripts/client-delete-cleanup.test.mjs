@@ -182,7 +182,8 @@ function mountHub({
   })
   assert.ok(MainComponent, 'Main component must register via apply')
 
-  let renderer
+  let renderer, gridNode
+  const isGrid = (node) => /^cpm-grid(?:-container)?(?: |$)/.test(node.props.className || '')
   const flush = async () => {
     await act(async () => {
       await new Promise((r) => setTimeout(r, 10))
@@ -205,7 +206,11 @@ function mountHub({
     async render() {
       await act(async () => {
         renderer = create(React.createElement(MainComponent), {
-          createNodeMock: () => makeMockNode(),
+          createNodeMock: (element) => {
+            const node = makeMockNode()
+            if (isGrid(element)) gridNode = node
+            return node
+          },
         })
       })
       await flush()
@@ -217,6 +222,27 @@ function mountHub({
     },
     findTab(name) {
       return this.getTabs().find((t) => textOf(t).includes(name))
+    },
+    filterButton() {
+      return renderer.root.find((n) => n.type === 'button' && n.props.className?.startsWith('cpm-filter'))
+    },
+    async chooseFilter(label) {
+      await this.chooseMenuOption(this.filterButton(), label)
+    },
+    async chooseMenuOption(button, label) {
+      await act(async () => { button.props.onClick() })
+      const option = renderer.root.findAllByProps({ className: 'cpm-menu-item' }).find((n) => textOf(n).startsWith(label))
+      assert.ok(option, `menu option '${label}' should exist`)
+      await act(async () => { option.props.onClick() })
+      await flush()
+    },
+    async scrollGrid(top) {
+      gridNode.scrollTop = top
+      const grid = renderer.root.find(isGrid)
+      await act(async () => { grid.props.onScroll({ target: gridNode }) })
+    },
+    gridScrollTop() {
+      return gridNode.scrollTop
     },
     async clickTab(name) {
       const tab = this.findTab(name)
@@ -461,7 +487,7 @@ test('source delete evicts detailCacheRef entries and blocks in-flight prefetchD
   }
 })
 
-test('source delete cleans sourceFilters, browseSortSnapshots, checkedCatalogs, and immediately removes source from cached state and tabOrder even if refreshState fails', async () => {
+test('source delete cleans the saved filter, scroll and catalog state even if refreshState fails', async () => {
   let failNextState = false
   const hub = mountHub({
     initialSources: [
@@ -491,17 +517,11 @@ test('source delete cleans sourceFilters, browseSortSnapshots, checkedCatalogs, 
   })
 
   try {
-    const renderer = await hub.render()
+    await hub.render()
     await hub.clickTab('Custom A')
+    await hub.chooseFilter('已安装')
 
-    // Change filter on Custom A so SESSION_STORE.sourceFilters['custom-a'] is populated
-    const filterBtn = renderer.root.find((n) => n.type === 'button' && String(n.props?.className || '').includes('cpm-filter'))
-    await act(async () => { filterBtn.props.onClick() })
-    const installedMenuItem = renderer.root.findAll((n) => n.props?.className === 'cpm-menu-item').find((n) => textOf(n).includes('已安装'))
-    await act(async () => { installedMenuItem.props.onClick() })
-    await hub.flush()
-
-    assert.equal(hub.sessionStore.sourceFilters['custom-a'], 'installed')
+    assert.equal(hub.sessionStore.installedFilterSources.has('custom-a'), true)
     assert.ok(hub.sessionStore.browseSortSnapshots['custom-a'], 'browseSortSnapshots should exist before delete')
     assert.equal(hub.sessionStore.checkedCatalogs.has('custom-a'), true)
 
@@ -511,13 +531,13 @@ test('source delete cleans sourceFilters, browseSortSnapshots, checkedCatalogs, 
 
     // Per-source session artifacts must all be cleaned
     assert.equal(Object.prototype.hasOwnProperty.call(hub.sessionStore.sourceViews || {}, 'custom-a'), false)
-    assert.equal(Object.prototype.hasOwnProperty.call(hub.sessionStore.sourceFilters || {}, 'custom-a'), false)
+    assert.equal(hub.sessionStore.installedFilterSources.has('custom-a'), false)
     assert.equal(Object.prototype.hasOwnProperty.call(hub.sessionStore.browseSortSnapshots || {}, 'custom-a'), false)
     assert.equal(hub.sessionStore.checkedCatalogs.has('custom-a'), false)
     assert.equal(Object.prototype.hasOwnProperty.call(hub.sessionStore.scrollTops || {}, 'custom-a'), false)
 
     // Tab, filter, and cached state/tabOrder must be updated immediately even though refreshState failed
-    assert.equal(hub.sessionStore.filter, 'all', 'deleting filtered active source resets filter to "all" when fallback has no saved filter')
+    assert.equal(textOf(hub.filterButton()), '全部插件')
     assert.equal(hub.findTab('Custom A'), undefined, 'deleted source tab must vanish immediately even if refreshState fails')
     assert.equal(hub.sessionStore.state.sources.some((s) => s.id === 'custom-a'), false)
     assert.deepEqual(hub.sessionStore.state.tabOrder, ['anthropic', 'skills-local'])
@@ -560,26 +580,21 @@ test('in-flight loadMarket for deleted source cannot repopulate rows or STORAGE_
   })
 
   try {
-    const renderer = await hub.render()
-    // Save 'installed' filter on anthropic before switching to custom-a
-    const filterBtn = renderer.root.find((n) => n.type === 'button' && String(n.props?.className || '').includes('cpm-filter'))
-    await act(async () => { filterBtn.props.onClick() })
-    const installedMenuItem = renderer.root.findAll((n) => n.props?.className === 'cpm-menu-item').find((n) => textOf(n).includes('已安装'))
-    await act(async () => { installedMenuItem.props.onClick() })
-    await hub.flush()
-    assert.equal(hub.sessionStore.sourceFilters.anthropic, 'installed')
+    await hub.render()
+    await hub.chooseFilter('已安装')
+    assert.equal(textOf(hub.filterButton()), '已安装')
     assert.equal(Object.prototype.hasOwnProperty.call(hub.sessionStore.rows || {}, 'custom-a'), false)
 
     // Switch to Custom A -> switches filter to 'all' and starts in-flight loadMarket('custom-a')
     holdCustomAMarket = true
     await hub.clickTab('Custom A')
     assert.ok(resolveMarketFetch, 'loadMarket("custom-a") fetch must be in flight')
-    assert.equal(hub.sessionStore.filter, 'all')
+    assert.equal(textOf(hub.filterButton()), '全部插件')
 
     // Delete Custom A BEFORE loadMarket('custom-a') resolves
     await hub.deleteSourceViaUi('Custom A')
     assert.equal(hub.sessionStore.activeSourceId, 'anthropic')
-    assert.equal(hub.sessionStore.filter, 'installed', 'deleting active source restores saved filter of fallback tab')
+    assert.equal(textOf(hub.filterButton()), '已安装', 'deleting active source restores saved filter of fallback tab')
 
     // Now resolve the stale pre-delete loadMarket('custom-a') request
     resolveMarketFetch({
@@ -592,6 +607,102 @@ test('in-flight loadMarket for deleted source cannot repopulate rows or STORAGE_
     assert.equal(Object.prototype.hasOwnProperty.call(hub.sessionStore.rows || {}, 'custom-a'), false, 'stale loadMarket must NOT repopulate SESSION_STORE.rows')
     const cachedRows = JSON.parse(hub.localStorage.getItem('cpm_cached_rows_v1') || '{}')
     assert.equal(Object.prototype.hasOwnProperty.call(cachedRows, 'custom-a'), false, 'stale loadMarket must NOT repopulate cpm_cached_rows_v1')
+  } finally {
+    await hub.unmount()
+  }
+})
+
+test('Installed is remembered per tab and All Plugins clears it across tabs', async () => {
+  const github = { id: 'anthropic/github', name: 'github', sourceId: 'anthropic' }
+  const remotion = { id: 'local/remotion', name: 'remotion', sourceId: 'local' }
+  const hub = mountHub({
+    initialSources: [
+      { id: 'anthropic', name: 'Anthropic' },
+      { id: 'local', name: 'Local Plugins', pluginCount: 2 },
+    ],
+    initialPlugins: [github, remotion],
+    initialRows: {
+      anthropic: [github, { id: 'anthropic/exa', name: 'exa', displayName: 'Exa' }],
+      local: [remotion, { id: 'local/palette', name: 'palette', displayName: 'Palette' }],
+    },
+  })
+
+  try {
+    const renderer = await hub.render()
+    const groups = () => renderer.root.findAllByProps({ className: 'cpm-installed-group-title' }).map(textOf)
+
+    await hub.chooseFilter('已安装')
+    assert.deepEqual(groups(), ['Anthropic', 'Local Plugins'])
+    await hub.clickTab('Local Plugins')
+    assert.equal(textOf(hub.filterButton()), '全部插件')
+    await hub.clickTab('Anthropic')
+    assert.equal(textOf(hub.filterButton()), '已安装')
+
+    await hub.clickTab('Local Plugins')
+    await hub.chooseFilter('已安装')
+    assert.deepEqual(groups(), ['Local Plugins', 'Anthropic'])
+    await hub.clickTab('Anthropic')
+    assert.deepEqual(groups(), ['Anthropic', 'Local Plugins'])
+
+    await hub.chooseFilter('全部插件')
+    await hub.clickTab('Local Plugins')
+    assert.equal(textOf(hub.filterButton()), '全部插件')
+    assert.deepEqual(groups(), [])
+    const cards = renderer.root.findAllByProps({ className: 'cpm-card' }).map(textOf)
+    assert.ok(cards.some((card) => card.includes('Palette')))
+    assert.ok(cards.every((card) => !card.includes('Exa')))
+
+    await hub.chooseFilter('已安装')
+    await hub.clickTab('Anthropic')
+    await hub.scrollGrid(160)
+    await hub.chooseFilter('全部插件')
+    assert.equal(hub.gridScrollTop(), 160)
+    assert.equal(hub.sessionStore.scrollTops.anthropic, 160)
+    await hub.clickTab('Local Plugins')
+    assert.equal(textOf(hub.filterButton()), '已安装')
+  } finally {
+    await hub.unmount()
+  }
+})
+
+test('sort options preserve the current and saved list scroll position', async () => {
+  const hub = mountHub({
+    initialSources: [{ id: 'knowledge-work', name: 'Knowledge Work' }],
+    initialRows: {
+      'knowledge-work': [
+        { id: 'knowledge-work/alpha', name: 'alpha', displayName: 'Alpha' },
+        { id: 'knowledge-work/zebra', name: 'zebra', displayName: 'Zebra' },
+      ],
+    },
+  })
+  try {
+    const renderer = await hub.render()
+    const sortButton = () => renderer.root.find((n) => n.type === 'button' && n.props.className?.startsWith('cpm-sort'))
+    await hub.scrollGrid(160)
+    for (const [option, order] of [['名称 (Z-A)', 'name-desc'], ['名称 (A-Z)', 'name-asc'], ['默认排序', 'default']]) {
+      await hub.chooseMenuOption(sortButton(), option)
+      assert.equal(hub.sessionStore.sortBy, order)
+      assert.equal(hub.gridScrollTop(), 160)
+      assert.equal(hub.sessionStore.scrollTops['knowledge-work'], 160)
+    }
+  } finally {
+    await hub.unmount()
+  }
+})
+
+test('a legacy Anthropic tab can be deleted even when it is the last source', async () => {
+  const hub = mountHub({ initialSources: [{ id: 'anthropic', name: 'Anthropic', builtin: true }] })
+  try {
+    await hub.render()
+    await hub.chooseFilter('已安装')
+    await hub.deleteSourceViaUi('Anthropic')
+    assert.equal(hub.sessionStore.activeSourceId, '')
+    assert.deepEqual(hub.getTabs(), [])
+    assert.deepEqual(JSON.parse(hub.localStorage.getItem('cpm_cached_state_v1')).sources, [])
+
+    await hub.unmount()
+    await hub.render()
+    assert.deepEqual(hub.getTabs(), [])
   } finally {
     await hub.unmount()
   }
