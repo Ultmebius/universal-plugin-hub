@@ -656,7 +656,9 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
       // append any remaining sources not in the list
       for (const s of sourceMap.values()) {
         reordered.push(s)
+        order.push(s.id)
       }
+      state.tabOrder = order
       state.sources = reordered
       writeState(state)
       return sendJson(res, 200, { ok: true, sources: state.sources })
@@ -1122,7 +1124,13 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
         throw err
       }
       const pluginName = safeSegment(rawName, 'plugin name')
-      const result = await deleteLocalPlugin(pluginName, { cleanupStagedUploads: cleanupAllStagedUploads })
+      const result = await deleteLocalPlugin(pluginName, {
+        hasActiveStagedUploads: () => {
+          sweepStagedUploads()
+          return STAGED_UPLOADS.size > 0
+        },
+        cleanupStagedUploads: cleanupAllStagedUploads,
+      })
       return sendJson(res, 200, result)
     }
 

@@ -5,7 +5,7 @@ import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { Readable } from 'node:stream'
 import { mountRoutes } from '../src/routes.js'
-import { readState, writeState, sourceCacheDir, statePath } from '../src/store.js'
+import { readState, writeState, sourceCacheDir, statePath, normalizeGitRepoUrl, sourceIdFromGitUrl } from '../src/store.js'
 import { createSkillsManager } from '../src/skills.js'
 
 function write(file, data) {
@@ -173,6 +173,22 @@ test('DELETE /sources/:sourceId cleans up state.tabOrder and preserves remaining
       assert.equal(xOriginRes.status, 403)
       assert.deepEqual(readState().tabOrder, ['anthropic', 'custom-busy', 'skills-local'])
     })
+
+    await t.test('POST /sources/reorder keeps existing sources in tabOrder when request contains only stale IDs', async () => {
+      writeState({
+        sources: [
+          { id: 'custom-alpha', name: 'Alpha', url: 'https://github.com/example/alpha.git' },
+          { id: 'custom-beta', name: 'Beta', url: 'https://github.com/example/beta.git' },
+        ],
+        plugins: [],
+        tabOrder: ['custom-alpha', 'custom-beta'],
+      })
+      const res = await request('POST', '/sources/reorder', {}, { sourceIds: ['deleted-only'] })
+      assert.equal(res.status, 200)
+      const saved = readState()
+      assert.deepEqual(saved.tabOrder, ['custom-alpha', 'custom-beta'])
+      assert.deepEqual(saved.sources.map((s) => s.id), ['custom-alpha', 'custom-beta'])
+    })
   } finally {
     if (oldHome === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = oldHome
@@ -180,4 +196,22 @@ test('DELETE /sources/:sourceId cleans up state.tabOrder and preserves remaining
     else process.env.DSH_AGENTS_HOME = oldAgents
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+test('normalizeGitRepoUrl strips trailing slashes and sourceIdFromGitUrl normalizes official marketplace variants', () => {
+  assert.equal(
+    normalizeGitRepoUrl('https://github.com/anthropics/claude-plugins-official/'),
+    'https://github.com/anthropics/claude-plugins-official.git',
+  )
+  assert.equal(
+    normalizeGitRepoUrl('anthropics/claude-plugins-official/'),
+    'https://github.com/anthropics/claude-plugins-official.git',
+  )
+  assert.equal(
+    normalizeGitRepoUrl('github.com/anthropics/claude-plugins-official/'),
+    'https://github.com/anthropics/claude-plugins-official.git',
+  )
+  assert.equal(sourceIdFromGitUrl('anthropics/claude-plugins-official'), 'anthropic')
+  assert.equal(sourceIdFromGitUrl('https://github.com/anthropics/claude-plugins-official/'), 'anthropic')
+  assert.equal(sourceIdFromGitUrl('http://github.com/anthropics/claude-plugins-official'), 'anthropic')
 })

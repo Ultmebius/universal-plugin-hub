@@ -543,3 +543,248 @@ test('opening panel silently background-refreshes enabled MCPs with 60s cooldown
 function ReactCreate(h, Comp, props) {
   return h.React.createElement(Comp, props)
 }
+
+test('cold start with empty localStorage displays disk cache and still schedules background ?fresh=1; DetailView toggle refreshes stdio MCP; connected in-flight probe is not pending', { timeout: 20000 }, async (t) => {
+  let fakeNow = 2_000_000
+  const RealDateNow = Date.now
+  Date.now = () => fakeNow
+  t.after(() => { Date.now = RealDateNow })
+
+  let plugEnabled = true
+  let plugBInstalled = false
+  let plugBEnabled = true
+  const freshRequests = []
+  const liveToolsA = [{ name: 'fresh_live_tool' }]
+  const liveToolsB = [{ name: 'plug_b_tool' }]
+
+  const buildPlugA = () => ({
+    name: 'plug-a',
+    sourceId: 'official',
+    displayName: 'Plug A',
+    description: 'Plugin A',
+    installed: true,
+    enabled: plugEnabled,
+    installedAt: 1,
+    skills: [],
+    commands: [],
+    agents: [],
+    hooks: [],
+    lspServers: [],
+    connectors: [
+      { name: 'conn-a', type: 'stdio', command: 'node', configured: true, enabled: plugEnabled, connected: plugEnabled, pending: false },
+    ],
+  })
+
+  const buildPlugB = () => ({
+    name: 'plug-b',
+    sourceId: 'official',
+    displayName: 'Plug B',
+    description: 'Plugin B',
+    installed: true,
+    enabled: plugBEnabled,
+    installedAt: 2,
+    skills: [],
+    commands: [],
+    agents: [],
+    hooks: [],
+    lspServers: [],
+    connectors: [
+      { name: 'conn-b', type: 'stdio', command: 'node', configured: true, enabled: plugBEnabled, connected: plugBEnabled, pending: false },
+    ],
+  })
+
+  const marketRowA = { id: 'official/plug-a', name: 'plug-a', sourceId: 'official', displayName: 'Plug A', description: 'Plugin A', skills: [] }
+  const marketRowB = { id: 'official/plug-b', name: 'plug-b', sourceId: 'official', displayName: 'Plug B', description: 'Plugin B', skills: [] }
+  const fetchHandler = async (url, opts = {}) => {
+    const u = String(url)
+    if (u.endsWith('/state')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          sources: [{ id: 'official', name: 'Official', url: 'https://example.com/official.git', pluginCount: 2 }],
+          plugins: plugBInstalled ? [buildPlugA(), buildPlugB()] : [buildPlugA()],
+        }),
+      }
+    }
+    if (u.includes('/market?')) {
+      return { ok: true, status: 200, json: async () => ({ plugins: [marketRowA, marketRowB] }) }
+    }
+    if (u.endsWith('/plugins/install')) {
+      plugBInstalled = true
+      plugBEnabled = true
+      return { ok: true, status: 200, json: async () => ({ ok: true, plugin: buildPlugB() }) }
+    }
+    if (u.endsWith('/plugins/plug-a') || u.includes('/plugins/plug-a?')) {
+      return { ok: true, status: 200, json: async () => ({ plugin: { ...marketRowA, ...buildPlugA() } }) }
+    }
+    if (u.endsWith('/plugins/plug-b') || u.includes('/plugins/plug-b?')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ plugin: plugBInstalled ? { ...marketRowB, ...buildPlugB() } : marketRowB }),
+      }
+    }
+    if (u.endsWith('/plugins/plug-a/toggle')) {
+      const body = JSON.parse(opts.body || '{}')
+      plugEnabled = body.enabled !== false
+      return { ok: true, status: 200, json: async () => ({ ok: true, plugin: buildPlugA() }) }
+    }
+    if (u.endsWith('/plugins/plug-b/toggle')) {
+      const body = JSON.parse(opts.body || '{}')
+      plugBEnabled = body.enabled !== false
+      return { ok: true, status: 200, json: async () => ({ ok: true, plugin: buildPlugB() }) }
+    }
+    if (u.endsWith('/mcps')) return { ok: true, status: 200, json: async () => ({ mcps: [] }) }
+    if (u.endsWith('/tool-call-icons')) return { ok: true, status: 200, json: async () => ({ groups: [] }) }
+    if (u.includes('/plugins/plug-a/connectors/conn-a/tools')) {
+      if (u.includes('?fresh=1')) {
+        freshRequests.push('plug-a::conn-a')
+        return { ok: true, status: 200, json: async () => ({ ok: true, tools: liveToolsA, disabledTools: [] }) }
+      }
+      // Initial non-fresh load returns cached:true from .mcp-tools-state.json
+      return { ok: true, status: 200, json: async () => ({ ok: true, cached: true, tools: [{ name: 'cached_disk_tool' }], disabledTools: [] }) }
+    }
+    if (u.includes('/plugins/plug-b/connectors/conn-b/tools')) {
+      if (u.includes('?fresh=1')) freshRequests.push('plug-b::conn-b')
+      return { ok: true, status: 200, json: async () => ({ ok: true, tools: liveToolsB, disabledTools: [] }) }
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true }) }
+  }
+
+  // Empty localStorage -> simulate cold start with disk-cached tools on backend
+  const h = setupClientHarness(t, { initialCache: {}, fetchHandler })
+  let renderer
+  await h.act(async () => {
+    renderer = h.TestRenderer.create(ReactCreate(h, h.MainSection, { ctx: h.mockCtx }), { createNodeMock: h.mockEl })
+    await new Promise((r) => setTimeout(r, 80))
+  })
+
+  try {
+    assert.deepEqual(
+      freshRequests,
+      ['plug-a::conn-a'],
+      'cold start with empty localStorage receiving cached:true must still schedule background ?fresh=1',
+    )
+    const mcpTabBtn = renderer.root.findAll((n) => n.type === 'button' && n.findAll((c) => c.children?.includes?.('MCP')).length > 0)[0]
+    await h.act(async () => {
+      mcpTabBtn.props.onClick()
+      await new Promise((r) => setTimeout(r, 30))
+    })
+    assert.match(JSON.stringify(renderer.toJSON()), /1 tools enabled/)
+    const expandBtn = renderer.root.find((n) => n.type === 'button' && n.props.className === 'cpm-mcp-expand')
+    await h.act(async () => { expandBtn.props.onClick({ stopPropagation() {} }) })
+    assert.match(JSON.stringify(renderer.toJSON()), /fresh_live_tool/)
+
+    // Now test DetailView toggle OFF -> ON syncs cooldown and refreshes stdio connector even within 60s
+    const officialTabBtn = renderer.root.findAll((n) => n.type === 'button' && String(n.props.className || '').includes('cpm-tab') && n.findAll((c) => c.children?.includes?.('Official')).length > 0)[0]
+    await h.act(async () => {
+      officialTabBtn.props.onClick()
+      await new Promise((r) => setTimeout(r, 30))
+    })
+    const cardB = renderer.root.findAll((n) => n.props?.className === 'cpm-card').find((c) => c.findAll((x) => x.children?.includes?.('Plug B')).length > 0)
+    assert.ok(cardB)
+    await h.act(async () => {
+      cardB.props.onClick()
+      await new Promise((r) => setTimeout(r, 30))
+    })
+    const installBtn = renderer.root.findAll((n) => n.type === 'button' && n.children?.includes?.('Install'))[0]
+    assert.ok(installBtn)
+    await h.act(async () => {
+      installBtn.props.onClick()
+      await new Promise((r) => setTimeout(r, 20))
+    })
+    const confirmInstallBtn = renderer.root.findAll((n) => n.type === 'button' && n.children?.includes?.('确认安装'))[0]
+    assert.ok(confirmInstallBtn)
+    await h.act(async () => {
+      await confirmInstallBtn.props.onClick()
+      await new Promise((r) => setTimeout(r, 50))
+    })
+
+    const detailToggleOff = renderer.root.find((n) => n.type === 'button' && String(n.props.className || '').includes('cpm-toggle'))
+    const freshBeforeDetailToggle = freshRequests.length
+    await h.act(async () => {
+      await detailToggleOff.props.onClick()
+      await new Promise((r) => setTimeout(r, 30))
+    })
+    assert.equal(plugBEnabled, false)
+    const detailToggleOn = renderer.root.find((n) => n.type === 'button' && String(n.props.className || '').includes('cpm-toggle'))
+    await h.act(async () => {
+      await detailToggleOn.props.onClick()
+      await new Promise((r) => setTimeout(r, 60))
+    })
+    assert.equal(plugBEnabled, true)
+    assert.deepEqual(
+      freshRequests.slice(freshBeforeDetailToggle),
+      ['plug-b::conn-b'],
+      're-enabling a stdio plugin via DetailView must sync cooldown and trigger ?fresh=1',
+    )
+  } finally {
+    await h.act(async () => { renderer?.unmount() })
+  }
+
+  // Backend check: connected connector remains pending:false while fetchConnectorTools(..., true) is in flight
+  const previousFetch = globalThis.fetch
+  let gateToolsList = false
+  let releaseHttpProbe
+  const httpProbeGate = new Promise((r) => { releaseHttpProbe = r })
+  globalThis.fetch = async (_url, init = {}) => {
+    const raw = typeof init.body === 'string' ? init.body : ''
+    if (!raw) return new Response(null, { status: 202 })
+    const { id, method } = JSON.parse(raw)
+    if (method === 'tools/list') {
+      if (gateToolsList) await httpProbeGate
+      return Response.json({ jsonrpc: '2.0', id, result: { tools: [{ name: 't1', description: 't1', inputSchema: { type: 'object' } }] } })
+    }
+    if (method === 'notifications/initialized') return new Response(null, { status: 202 })
+    return Response.json({
+      jsonrpc: '2.0',
+      id,
+      result: { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1.0.0' } },
+    })
+  }
+  try {
+    writeJson(store.statePath(), { sources: [{ id: 'local', name: 'Local Plugins', url: 'local://', addedAt: 1 }], plugins: [] })
+    const localSrc = join(store.sourceCacheDir('local'), 'connected-pending-check')
+    writeJson(join(localSrc, '.claude-plugin', 'plugin.json'), {
+      name: 'connected-pending-check',
+      version: '1.0.0',
+      mcpServers: { remote: { type: 'http', url: 'https://mcp.pending-check.local/mcp' } },
+    })
+    await install.installPlugin({ sourceId: 'local', pluginName: 'connected-pending-check' })
+    const patchFile = join(store.dshHome(), 'profiles', 'desktop', 'cordis.patch.yml')
+    const connectorId = install.getConnectorId('connected-pending-check', 'remote')
+    writeFileSync(
+      patchFile,
+      JSON.stringify([{
+        insert: [{
+          id: connectorId,
+          name: '@deepseek-ai/dsh-mcp-client',
+          config: { serverName: 'remote', transport: 'http', url: 'https://mcp.pending-check.local/mcp' },
+        }],
+      }], null, 2),
+      'utf8',
+    )
+    await install.probeConnectorAuth('connected-pending-check', 'remote', {
+      transport: 'http',
+      url: 'https://mcp.pending-check.local/mcp',
+    })
+    install.saveConnectorAuth('connected-pending-check', 'remote', {
+      transport: 'http',
+      url: 'https://mcp.pending-check.local/mcp',
+    }, { probe: { ok: true, verified: true, tools: [{ name: 't1', description: 't1', inputSchema: { type: 'object' } }] } })
+
+    gateToolsList = true
+    const inflightFresh = install.fetchConnectorTools('connected-pending-check', 'remote', true)
+    await new Promise((r) => setTimeout(r, 25))
+    const detailWhileProbing = install.installedPluginDetail('connected-pending-check')
+    const connState = detailWhileProbing?.connectors?.find((c) => c.name === 'remote')
+    assert.equal(connState?.connected, true)
+    assert.equal(connState?.pending, false, 'already-connected connector must stay pending:false during background ?fresh=1 probe')
+    releaseHttpProbe()
+    await inflightFresh
+  } finally {
+    releaseHttpProbe?.()
+    globalThis.fetch = previousFetch
+  }
+})

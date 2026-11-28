@@ -8,7 +8,7 @@
  * agents.
  */
 import { existsSync, lstatSync, mkdirSync, rmSync, readFileSync, writeFileSync, renameSync, readdirSync, copyFileSync, statSync, accessSync, constants as fsConstants } from 'node:fs'
-import { copyFile, lstat, readdir, readlink, symlink, unlink } from 'node:fs/promises'
+import { copyFile, lstat, readdir, readlink, stat, symlink, unlink } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { dirname, join, basename, isAbsolute, resolve, extname, delimiter, sep } from 'node:path'
 import { execFile, execFileSync } from 'node:child_process'
@@ -2238,14 +2238,14 @@ async function discoverConnectorTools(pluginName, connectorName, forceFresh, isC
 
   if (!forceFresh && MEMORY_TOOLS_CACHE.has(key)) {
     const mem = MEMORY_TOOLS_CACHE.get(key)
-    return { ok: mem.ok !== false, tools: mem.tools || [], disabledTools, ...(mem.message ? { message: mem.message } : {}) }
+    return { ok: mem.ok !== false, cached: true, tools: mem.tools || [], disabledTools, ...(mem.message ? { message: mem.message } : {}) }
   }
 
   const entry = getConnectorEntry(pluginName, connectorName)
   const cached = state[key]?.cachedTools || []
   const hasCachedTools = cached.length > 0 || state[key]?.cachedToolsResolved === true
   const inactiveStandalone = pluginName === 'user-mcp' && !entry
-  if (hasCachedTools && (!forceFresh || inactiveStandalone)) return { ok: true, tools: cached, disabledTools }
+  if (hasCachedTools && (!forceFresh || inactiveStandalone)) return { ok: true, cached: true, tools: cached, disabledTools }
   if (inactiveStandalone) return { ok: false, tools: [], disabledTools, message: 'MCP 服务未启用' }
 
   const definition = connectorDefinition(pluginName, connectorName,
@@ -2545,7 +2545,13 @@ async function syncDirInPlaceAsync(from, to, { excludeNames = null } = {}) {
       try {
         await symlink(await readlink(srcPath), dstPath)
       } catch {
-        await copyFileOverwritingLocked(srcPath, dstPath)
+        let targetStat = null
+        try { targetStat = await stat(srcPath) } catch {}
+        if (targetStat?.isDirectory()) {
+          await syncDirInPlaceAsync(srcPath, dstPath, { excludeNames })
+        } else if (targetStat) {
+          await copyFileOverwritingLocked(srcPath, dstPath)
+        }
       }
     } else {
       if (existingStat?.isDirectory()) {
@@ -3742,7 +3748,7 @@ function buildInstalledPluginDetail(rec, shared = {}) {
       oauthAuthenticated,
       enabled: !!savedEntry,
       connected,
-      pending: MCP_ACTIVATIONS.has(toolsKey) || MCP_TOOLS_INFLIGHT.get(toolsKey)?.forceFresh === true,
+      pending: MCP_ACTIVATIONS.has(toolsKey) || (!connected && MCP_TOOLS_INFLIGHT.get(toolsKey)?.forceFresh === true),
     }
   }) : []
   let lspServers = installed ? listLspServers(target, targetManifest) : []

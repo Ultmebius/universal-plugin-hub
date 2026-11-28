@@ -697,7 +697,7 @@ test('Package plugin icon uses a continuous-curvature DeepSeek gradient squircle
   assert.ok(iconBytes.length > 0 && iconBytes.length <= 256 * 1024, 'icon must stay within DSH 256 KiB limit');
 
   const svg = iconBytes.toString('utf8');
-  assert.match(svg, /<svg\b[^>]*viewBox="0 0 36 36"/);
+  assert.match(svg, /<svg\b[^>]*viewBox="2 2 32 32"/);
   assert.doesNotMatch(svg, /<(?:text|tspan|script|foreignObject)\b/i, 'icon must outline wordmark as vector paths without system-font <text> elements');
   assert.doesNotMatch(svg, /var\(--|(?:href|xlink:href|src)\s*=|url\(\s*['"]?(?!#)/i, 'icon rendered in <img> must be self-contained');
   assert.match(svg, /<linearGradient\b[^>]*id="uph-bg"[\s\S]*#4D6BFE/i, 'icon must include DeepSeek official primary blue #4D6BFE');

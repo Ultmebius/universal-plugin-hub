@@ -15,7 +15,6 @@ process.env.DSH_PROFILE = 'desktop'
 
 const store = await import('../src/store.js')
 const install = await import('../src/install.js')
-const local = await import('../src/local.js')
 const { mountRoutes } = await import('../src/routes.js')
 
 const clientSource = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
@@ -455,4 +454,83 @@ test('Client DetailView shows Delete only for uninstalled local plugins and auto
   } finally {
     await lastHub.unmount()
   }
+})
+
+test('deleting the last local plugin preserves active staged uploads in .temp and cleans up when none exist', async () => {
+  resetBackend()
+  let handler = null
+  mountRoutes({
+    register(opts) {
+      handler = opts.handler
+      return () => {}
+    },
+  })
+  const callRaw = async ({ method = 'GET', path = '/', rawBody = null, contentType = 'application/json', headers = {} }) => {
+    const bodyBuf = rawBody == null ? null : (Buffer.isBuffer(rawBody) ? rawBody : Buffer.from(rawBody))
+    const req = Readable.from(bodyBuf ? [bodyBuf] : [])
+    req.method = method
+    req.url = `/universal-plugin-hub/api${path}`
+    req.headers = { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000', 'content-type': contentType, ...headers }
+    const res = new EventEmitter()
+    let status = 200
+    const chunks = []
+    res.writeHead = (code) => { status = code }
+    res.setHeader = () => {}
+    res.end = (chunk) => {
+      if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)))
+      res.emit('finish')
+    }
+    const done = new Promise((resolve) => res.once('finish', resolve))
+    await handler(req, res)
+    await done
+    return { status, body: JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') }
+  }
+
+  seedLocalPlugin('last-local', 'Last Local')
+  store.writeState({
+    sources: [
+      { id: 'anthropic', name: 'Anthropic', url: 'https://github.com/anthropics/claude-plugins-official.git', addedAt: 1 },
+      { id: 'local', name: 'Local Plugins', url: 'local://', addedAt: 2 },
+    ],
+    plugins: [],
+  })
+
+  // Stage a SKILL.md upload before deleting the last local plugin
+  const skillMd = '---\nname: staged-skill-preserve\ndescription: Staged skill survives local plugin delete\n---\nBody\n'
+  const inspectRes = await callRaw({
+    method: 'POST',
+    path: '/plugins/local/inspect?filename=SKILL.md',
+    contentType: 'application/octet-stream',
+    rawBody: skillMd,
+  })
+  assert.equal(inspectRes.status, 200)
+  assert.equal(inspectRes.body.ok, true)
+  const uploadId = inspectRes.body.uploadId
+  assert.ok(uploadId, 'stream upload must stage an uploadId in local/.temp')
+
+  const delRes = await callRaw({ method: 'DELETE', path: '/plugins/local/last-local' })
+  assert.equal(delRes.status, 200)
+  assert.equal(delRes.body.sourceRemoved, true)
+  assert.equal(existsSync(join(store.sourceCacheDir('local'), 'last-local')), false)
+  assert.equal(existsSync(join(store.sourceCacheDir('local'), '.temp')), true, 'active staged .temp uploads must survive deleting last local plugin')
+
+  // The staged uploadId must remain valid for confirmation import
+  const importRes = await callRaw({
+    method: 'POST',
+    path: '/skills/import',
+    rawBody: JSON.stringify({ uploadId }),
+  })
+  assert.equal(importRes.status, 200)
+  assert.equal(importRes.body.ok, true)
+
+  // When NO staged upload is active, deleting the last local plugin removes sourceCacheDir('local') completely
+  seedLocalPlugin('final-local', 'Final Local')
+  store.writeState({
+    sources: [{ id: 'local', name: 'Local Plugins', url: 'local://', addedAt: 3 }],
+    plugins: [],
+  })
+  const finalDel = await callRaw({ method: 'DELETE', path: '/plugins/local/final-local' })
+  assert.equal(finalDel.status, 200)
+  assert.equal(finalDel.body.sourceRemoved, true)
+  assert.equal(existsSync(store.sourceCacheDir('local')), false)
 })

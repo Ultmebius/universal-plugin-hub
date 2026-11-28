@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import vm from 'node:vm'
@@ -310,4 +310,73 @@ test('redesigned local-duplicate dialog removes clutter, nested card cages, and 
   } finally {
     await act(async () => { view.unmount() })
   }
+})
+
+test('replaceManagedDirAsync in-place fallback handles directory junctions when target is locked', async () => {
+  resetHome()
+  const srcDir = join(TEMP_ROOT, 'junction-src')
+  const linkTarget = join(TEMP_ROOT, 'junction-target')
+  const dstDir = join(TEMP_ROOT, 'junction-dst')
+  rmSync(srcDir, { recursive: true, force: true })
+  rmSync(linkTarget, { recursive: true, force: true })
+  rmSync(dstDir, { recursive: true, force: true })
+
+  write(join(linkTarget, 'nested.txt'), 'from-linked-dir\n')
+  write(join(srcDir, 'root.txt'), 'fresh-root\n')
+  symlinkSync(linkTarget, join(srcDir, 'linked-dir'), process.platform === 'win32' ? 'junction' : 'dir')
+  write(join(dstDir, 'stale.txt'), 'stale\n')
+
+  const child = spawn(process.execPath, ['-e', 'process.stdin.resume()'], {
+    cwd: dstDir,
+    stdio: ['pipe', 'ignore', 'ignore'],
+    windowsHide: true,
+  })
+  await new Promise((resolve, reject) => {
+    child.once('spawn', resolve)
+    child.once('error', reject)
+  })
+  await new Promise((r) => setTimeout(r, 80))
+
+  try {
+    await install.replaceManagedDirAsync(srcDir, dstDir, undefined, false, { deferCleanup: true, inPlaceFallback: true })
+    assert.equal(readFileSync(join(dstDir, 'root.txt'), 'utf8'), 'fresh-root\n')
+    assert.equal(readFileSync(join(dstDir, 'linked-dir', 'nested.txt'), 'utf8'), 'from-linked-dir\n')
+    assert.equal(existsSync(join(dstDir, 'stale.txt')), false)
+  } finally {
+    try { child.kill() } catch {}
+    await new Promise((r) => setTimeout(r, 80))
+  }
+})
+
+test('client api() rejects cleanly if an application/x-ndjson stream terminates without a result frame', async () => {
+  const apiStart = clientSource.indexOf('async function api(')
+  const apiEnd = clientSource.indexOf('\t// ────────────────────────────── Smart Fuzzy Search Engine', apiStart)
+  assert.ok(apiStart > 0 && apiEnd > apiStart)
+
+  const enc = new TextEncoder()
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(enc.encode(JSON.stringify({ type: 'progress', percent: 42, detail: 'halfway' }) + '\n'))
+      controller.close()
+    },
+  })
+  const ctx = {
+    fetch: async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: (k) => (k.toLowerCase() === 'content-type' ? 'application/x-ndjson; charset=utf-8' : null) },
+      body: stream,
+    }),
+    TextDecoder,
+    Error,
+    Event: class { constructor(t) { this.type = t } },
+  }
+  const apiFn = vm.runInNewContext(clientSource.slice(apiStart, apiEnd) + '\napi', ctx)
+  const progressEvents = []
+  await assert.rejects(
+    () => apiFn('/plugins/local/import', { method: 'POST', body: '{}' }, (e) => progressEvents.push(e)),
+    (err) => err && err.status === 502 && /连接意外中断/.test(err.message),
+  )
+  assert.equal(progressEvents.length, 1)
+  assert.equal(progressEvents[0].percent, 42)
 })

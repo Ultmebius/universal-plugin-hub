@@ -175,8 +175,13 @@ function setupClientAppHarness(t, { sources, plugins = [], rowsBySource = {}, re
     setItem: (k, v) => { storage.set(k, String(v)) },
     removeItem: (k) => { storage.delete(k) },
   })
+  const resizeCallbacks = []
   setTempGlobal('MutationObserver', class { observe() {} disconnect() {} })
-  setTempGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  setTempGlobal('ResizeObserver', class {
+    constructor(cb) { if (typeof cb === 'function') resizeCallbacks.push(cb) }
+    observe() {}
+    disconnect() {}
+  })
   setTempGlobal('IntersectionObserver', class { observe() {} disconnect() {} })
   setTempGlobal('requestAnimationFrame', (cb) => {
     const id = setTimeout(() => cb(performance.now()), 16)
@@ -244,6 +249,10 @@ function setupClientAppHarness(t, { sources, plugins = [], rowsBySource = {}, re
     slotsByName,
     rafCalls,
     tabStepRafCalls,
+    resizeCallbacks,
+    triggerResize() {
+      for (const cb of [...resizeCallbacks]) cb()
+    },
     get stateFetchCount() { return stateFetchCount },
     get tabScrollWriteCount() { return tabScrollWriteCount },
     createNodeMock,
@@ -489,6 +498,65 @@ test('prefers-reduced-motion switches tab scroll immediately without animation f
     })
     assert.equal(h.tabBarEl.scrollLeft, maxScroll)
     assert.equal(h.tabStepRafCalls.length, tabRafsBefore, 'reduced motion must reveal the tab synchronously without rAF tweening')
+  } finally {
+    await h.act(async () => { renderer?.unmount() })
+  }
+})
+
+test('mounting with clientWidth=0 defers initial active-tab reveal until ResizeObserver reports non-zero width', { timeout: 15000 }, async (t) => {
+  const sources = [
+    { id: 'anthropic', name: 'Anthropic', width: 84 },
+    { id: 'ocr', name: 'Open Code Review', width: 136 },
+    { id: 'kw', name: 'Knowledge Work', width: 124 },
+    { id: 'mwg', name: 'Modern Web Guidance', width: 154 },
+    { id: 'ponytail', name: 'Ponytail', width: 72 },
+    { id: 'ppt-master', name: 'PPT Master', width: 190 },
+  ]
+  const plugins = [
+    { name: 'ppt-master-plugin', displayName: 'Ppt master', sourceId: 'ppt-master', version: '6.10.0', enabled: true, skills: ['ppt-master'], connectors: [] },
+  ]
+  const rowsBySource = {
+    'ppt-master': [{ id: 'ppt1', name: 'ppt-master-plugin', displayName: 'Ppt master', sourceId: 'ppt-master', description: 'Generate PPTX' }],
+  }
+  const h = setupClientAppHarness(t, { sources, plugins, rowsBySource, containerWidth: 460 })
+  const maxScroll = h.tabBarEl.scrollWidth - 460
+
+  let renderer
+  await h.act(async () => {
+    renderer = h.TestRenderer.create(h.React.createElement(h.MainSection, { ctx: h.mockCtx }), { createNodeMock: h.createNodeMock })
+    await new Promise((r) => setTimeout(r, 60))
+  })
+  const findTab = (label) => renderer.root.findAll((n) => n.type === 'button' && String(n.props.className || '').includes('cpm-tab') && extractLabel(n.props.children) === label)[0]
+  try {
+    const pptTab = findTab('PPT Master')
+    assert.ok(pptTab)
+    await h.act(async () => {
+      pptTab.props.onPointerDown({ button: 0, isPrimary: true, pointerId: 1, clientX: 400, clientY: 79, currentTarget: {}, target: { closest: () => null } })
+      pptTab.props.onPointerUp({ button: 0, pointerId: 1, clientX: 400, clientY: 79 })
+      pptTab.props.onClick()
+    })
+    await h.act(async () => { await new Promise((r) => setTimeout(r, 340)) })
+    assert.equal(h.tabBarEl.scrollLeft, maxScroll)
+
+    // Unmount (panel close resets tabsScrollLeft=null while preserving activeSourceId='ppt-master')
+    await h.act(async () => { renderer.unmount() })
+
+    // Simulate reopening when the container initially measures clientWidth === 0 before layout finishes
+    h.tabBarEl.clientWidth = 0
+    h.tabBarEl.scrollLeft = 0
+    await h.act(async () => {
+      renderer = h.TestRenderer.create(h.React.createElement(h.MainSection, { ctx: h.mockCtx }), { createNodeMock: h.createNodeMock })
+      await new Promise((r) => setTimeout(r, 60))
+    })
+    assert.equal(h.tabBarEl.scrollLeft, 0)
+
+    // Once real layout width lands and ResizeObserver notifies, active tab PPT Master must be revealed
+    h.tabBarEl.clientWidth = 460
+    await h.act(async () => {
+      h.triggerResize()
+      await new Promise((r) => setTimeout(r, 40))
+    })
+    assert.equal(h.tabBarEl.scrollLeft, maxScroll, 'deferred ResizeObserver reveal must scroll to maxScroll instead of latching at 0')
   } finally {
     await h.act(async () => { renderer?.unmount() })
   }

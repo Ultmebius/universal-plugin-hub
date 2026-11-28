@@ -5123,6 +5123,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			const reader = res.body.getReader();
 			const decoder = new TextDecoder();
 			let buf = "";
+			let hasResult = false;
 			const processLine = (line) => {
 				const trimmed = line.trim();
 				if (!trimmed) return;
@@ -5130,6 +5131,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 				if (msg?.type === "progress") {
 					onProgress(msg);
 				} else if (msg?.type === "result") {
+					hasResult = true;
 					body = msg.data;
 				} else if (msg?.type === "error") {
 					const err = new Error(msg.error || "操作失败");
@@ -5147,6 +5149,11 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			}
 			buf += decoder.decode();
 			if (buf.trim()) processLine(buf);
+			if (!hasResult) {
+				const err = new Error("连接意外中断，未收到完整结果");
+				err.status = 502;
+				throw err;
+			}
 		} else {
 			try { body = await res.json(); } catch { /* no body */ }
 		}
@@ -6571,8 +6578,6 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 
 	let currentTabAnim = null;
 	let currentTabTarget = null;
-	// Retained for test/source compatibility; active tab scroll persistence uses SESSION_STORE.tabsScrollLeft.
-	const savedTabScrolls = new Map();
 	/** Compute the clamped scrollLeft needed to fully expose a tab outside edge fade masks. */
 	function computeTabRevealScrollLeft(container, tabEl, baseScroll) {
 		if (!container || !tabEl) return null;
@@ -8119,120 +8124,16 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		), [state.plugins]);
 		const hasMcps = mcps.some((m) => m?.name) || pluginMcpRows.length > 0;
 
-		const loadGlobalTools = useCallback(async (owner, connectorName, forceFresh = false, options = {}) => {
-			const key = `${owner}::${connectorName}`;
-			const cached = GLOBAL_MCP_TOOLS_CACHE[key];
-			const background = options?.background === true;
-			const preserveDisplay = options?.preserveDisplay === true;
-			const hasCachedList = Array.isArray(cached?.tools);
-			const activeExplicit = typeof isExplicitMcpLoadActive === "function" && isExplicitMcpLoadActive(key);
-			if (activeExplicit && (background || !forceFresh)) {
-				return { ok: false, stale: false, skipped: true, error: null, tools: cached?.tools || [], disabledTools: cached?.disabledTools || [] };
-			}
-			const reqSeq = typeof nextMcpToolsSeq === "function" ? nextMcpToolsSeq(key) : null;
-			const isStaleReq = () => reqSeq !== null && typeof isLatestMcpToolsSeq === "function" && !isLatestMcpToolsSeq(key, reqSeq);
-			const isExplicit = !background && forceFresh && reqSeq !== null && typeof markExplicitMcpLoad === "function";
-			if (isExplicit) markExplicitMcpLoad(key, reqSeq);
-			if (!background || !hasCachedList) {
-				setGlobalToolData((prev) => {
-					const existing = cached || prev[key];
-					const hasAnyTools = Array.isArray(existing?.tools);
-					if (background && hasAnyTools) return prev;
-					const nextLoading = preserveDisplay ? !hasAnyTools : (forceFresh || !hasCachedList);
-					return {
-						...prev,
-						[key]: { ...existing, loading: nextLoading, error: null, warning: null },
-					};
-				});
-			}
-			try {
-				const url = owner === "user-mcp"
-					? `/mcps/${encodeURIComponent(connectorName)}/tools`
-					: `/plugins/${encodeURIComponent(owner)}/connectors/${encodeURIComponent(connectorName)}/tools`;
-				const res = await api(url + (forceFresh ? "?fresh=1" : ""));
-				if (isStaleReq()) {
-					return { ok: false, stale: false, superseded: true, error: null, tools: [], disabledTools: [] };
-				}
-				const tools = Array.isArray(res.tools) ? res.tools : [];
-				const disabledTools = Array.isArray(res.disabledTools) ? res.disabledTools : [];
-				if (res.ok && !res.stale) {
-					const prevTools = cached?.tools;
-					saveMcpToolsCache(key, { tools, disabledTools });
-					if ((forceFresh || !hasCachedList) && typeof markMcpRefreshCooldown === "function") {
-						markMcpRefreshCooldown(key);
-					}
-					if (typeof notifyMcpToolsBrandingIfChanged === "function") {
-						notifyMcpToolsBrandingIfChanged(owner, prevTools, tools);
-					}
-					setGlobalToolData((prev) => {
-						const cur = prev[key];
-						if (background && cur && !cur.loading && !cur.error && !cur.warning
-							&& JSON.stringify(cur.tools) === JSON.stringify(tools)
-							&& JSON.stringify(cur.disabledTools) === JSON.stringify(disabledTools)) {
-							return prev;
-						}
-						return {
-							...prev,
-							[key]: { loading: false, error: null, warning: null, tools, disabledTools },
-						};
-					});
-					return { ok: true, stale: false, error: null, tools, disabledTools };
-				}
-				const msg = res.message || "获取能力列表失败";
-				if (background && typeof markMcpRefreshCooldown === "function") markMcpRefreshCooldown(key);
-				if (res.ok && res.stale) {
-					setGlobalToolData((prev) => {
-						const cur = prev[key];
-						if (background) {
-							if (cur && !cur.loading && !cur.error && !cur.warning && Array.isArray(cur.tools)) return prev;
-							return { ...prev, [key]: { loading: false, error: null, warning: null, tools: cur?.tools || tools, disabledTools } };
-						}
-						return { ...prev, [key]: { loading: false, error: null, warning: msg, tools, disabledTools } };
-					});
-					return { ok: false, stale: true, error: msg, tools, disabledTools };
-				}
-				setGlobalToolData((prev) => {
-					const cur = prev[key] || cached;
-					const hasAnyTools = Array.isArray(cur?.tools);
-					if (background) {
-						if (hasAnyTools) {
-							if (prev[key] && !prev[key].loading && !prev[key].error && !prev[key].warning) return prev;
-							return { ...prev, [key]: { loading: false, error: null, warning: null, tools: cur.tools, disabledTools: cur.disabledTools || disabledTools } };
-						}
-						return { ...prev, [key]: { loading: false, error: msg, warning: null, tools: [], disabledTools } };
-					}
-					if (preserveDisplay && hasAnyTools) {
-						return { ...prev, [key]: { ...cur, loading: false, error: null, warning: msg, disabledTools: Array.isArray(res.disabledTools) ? disabledTools : (cur.disabledTools || []) } };
-					}
-					return { ...prev, [key]: { loading: false, error: msg, warning: null, tools: prev[key]?.tools || tools, disabledTools } };
-				});
-				return { ok: false, stale: false, error: msg, tools: cached?.tools || [], disabledTools };
-			} catch (e) {
-				if (isStaleReq()) {
-					return { ok: false, stale: false, superseded: true, error: null, tools: [], disabledTools: [] };
-				}
-				const msg = e?.message || "获取能力列表失败";
-				if (background && typeof markMcpRefreshCooldown === "function") markMcpRefreshCooldown(key);
-				setGlobalToolData((prev) => {
-					const cur = prev[key] || cached;
-					const hasAnyTools = Array.isArray(cur?.tools);
-					if (background) {
-						if (hasAnyTools) {
-							if (prev[key] && !prev[key].loading && !prev[key].error && !prev[key].warning) return prev;
-							return { ...prev, [key]: { loading: false, error: null, warning: null, tools: cur.tools, disabledTools: cur.disabledTools || [] } };
-						}
-						return { ...prev, [key]: { loading: false, error: msg, warning: null } };
-					}
-					if (preserveDisplay && hasAnyTools) {
-						return { ...prev, [key]: { ...cur, loading: false, error: null, warning: msg } };
-					}
-					return { ...prev, [key]: { ...(prev[key] || cached), loading: false, error: msg } };
-				});
-				return { ok: false, stale: false, error: msg, tools: cached?.tools || [], disabledTools: cached?.disabledTools || [] };
-			} finally {
-				if (isExplicit && typeof clearExplicitMcpLoad === "function") clearExplicitMcpLoad(key, reqSeq);
-			}
-		}, []);
+		const loadGlobalTools = useCallback((owner, connectorName, forceFresh = false, options = {}) => (
+			runMcpToolsLoad({
+				owner,
+				connectorName,
+				forceFresh,
+				options,
+				setData: setGlobalToolData,
+				stateKey: `${owner}::${connectorName}`,
+			})
+		), []);
 
 		const enqueueBgGlobalRefresh = useCallback((owner, connectorName) => {
 			if (browseUnmountedRef.current) return;
@@ -8255,7 +8156,11 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 				return;
 			}
 			if (!hasCached) {
-				void loadGlobalTools(owner, connectorName, false);
+				void loadGlobalTools(owner, connectorName, false).then((res) => {
+					if (res?.ok && res.cached && typeof isMcpRefreshDue === "function" && isMcpRefreshDue(key)) {
+						enqueueBgGlobalRefresh(owner, connectorName);
+					}
+				});
 				return;
 			}
 			if (typeof isMcpRefreshDue === "function" && isMcpRefreshDue(key)) {
@@ -8273,7 +8178,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		const scheduleDueGlobalMcpRefreshes = useCallback((overrideMcps) => {
 			const userList = Array.isArray(overrideMcps) ? overrideMcps : mcpsRef.current;
 			for (const row of (pluginMcpRowsRef.current || [])) {
-				if (!row?.name || row.conn?.enabled !== true || row.conn?.pending) continue;
+				if (!row?.name || row.record?.enabled === false || row.conn?.enabled !== true || (row.conn?.pending && row.conn?.connected !== true)) continue;
 				const key = `${row.owner}::${row.name}`;
 				if (Array.isArray(GLOBAL_MCP_TOOLS_CACHE[key]?.tools) && isMcpRefreshDue(key)) {
 					enqueueBgGlobalRefresh(row.owner, row.name);
@@ -8306,7 +8211,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		}, [mcpsOpen, scheduleDueGlobalMcpRefreshes]);
 
 			useAutoMcpTools([
-				...pluginMcpRows.map(row => ({ owner: row.owner, name: row.name, connected: row.conn.enabled === true && !row.conn.pending, revision: JSON.stringify([row.record.installedAt, row.conn]) })),
+				...pluginMcpRows.map(row => ({ owner: row.owner, name: row.name, connected: row.conn.enabled === true && !(row.conn.pending && row.conn.connected !== true), revision: JSON.stringify([row.record.installedAt, row.conn]) })),
 				...mcps.map(row => ({ owner: "user-mcp", name: row.name, connected: row.enabled === true, revision: JSON.stringify(row) })),
 			], autoLoadGlobalTools);
 
@@ -8686,18 +8591,6 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			closePluginHover();
 		}, [activeSourceId, view?.type]);
 
-		useSafeLayoutEffect(() => {
-			updateTabsMask();
-			const el = tabsRef.current;
-			const observer = el && typeof ResizeObserver === "function" ? new ResizeObserver(updateTabsMask) : null;
-			if (observer) observer.observe(el);
-			window.addEventListener("resize", updateTabsMask);
-			return () => {
-				observer?.disconnect();
-				window.removeEventListener("resize", updateTabsMask);
-			};
-		}, [updateTabsMask, state.sources, hasMcps, activeSourceId, mcpsOpen, view?.type]);
-
 		const activeTabId = mcpsOpen ? "__mcps" : activeSourceId;
 		const prevSourceRef = useRef(activeSourceId);
 		const prevTabIdRef = useRef(activeTabId);
@@ -8733,6 +8626,59 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			}
 		}, [updateTabsMask]);
 
+		const restoreOrRevealTabScroll = useCallback(() => {
+			const container = tabsRef.current;
+			if (!container) return;
+			if (didRestoreTabScrollRef.current) {
+				if (pendingRevealTabRef.current && tabRefs.current[pendingRevealTabRef.current]) {
+					const pendingId = pendingRevealTabRef.current;
+					pendingRevealTabRef.current = null;
+					scrollActiveTabIntoView(pendingId, true);
+				}
+				updateTabsMask();
+				return;
+			}
+			// Wait until the tab strip has a measurable box before locking in initial scroll.
+			if (container.clientWidth <= 0) return;
+			currentTabTarget = null;
+			const saved = SESSION_STORE.tabsScrollLeft;
+			if (typeof saved === "number") {
+				if (container.scrollWidth > container.clientWidth || state.sources.length > 0 || hasMcps) {
+					const maxScroll = Math.max(0, container.scrollWidth - container.clientWidth);
+					const restored = Math.max(0, Math.min(maxScroll, saved));
+					container.scrollLeft = restored;
+					tabsScrollLeftRef.current = restored;
+					didRestoreTabScrollRef.current = true;
+					updateTabsMask();
+				}
+				return;
+			}
+			if (tabRefs.current[activeTabId]) {
+				didRestoreTabScrollRef.current = true;
+				scrollActiveTabIntoView(activeTabId, false);
+				tabsScrollLeftRef.current = container.scrollLeft;
+				SESSION_STORE.tabsScrollLeft = container.scrollLeft;
+				return;
+			}
+			updateTabsMask();
+		}, [activeTabId, state.sources.length, hasMcps, scrollActiveTabIntoView, updateTabsMask]);
+
+		useSafeLayoutEffect(() => {
+			updateTabsMask();
+			const el = tabsRef.current;
+			const onTabsResize = () => {
+				if (!didRestoreTabScrollRef.current) restoreOrRevealTabScroll();
+				else updateTabsMask();
+			};
+			const observer = el && typeof ResizeObserver === "function" ? new ResizeObserver(onTabsResize) : null;
+			if (observer) observer.observe(el);
+			window.addEventListener("resize", onTabsResize);
+			return () => {
+				observer?.disconnect();
+				window.removeEventListener("resize", onTabsResize);
+			};
+		}, [updateTabsMask, restoreOrRevealTabScroll, state.sources, hasMcps, activeSourceId, mcpsOpen, view?.type]);
+
 		useSafeLayoutEffect(() => {
 			if (view?.type === "browse" || !view?.type) {
 				updateTabsMask();
@@ -8759,39 +8705,8 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		// clobber the user's current tab scroll when `state.sources` refreshes
 		// (e.g. entering ManagePage or background polling).
 		useSafeLayoutEffect(() => {
-			const container = tabsRef.current;
-			if (!container) return;
-			if (didRestoreTabScrollRef.current) {
-				if (pendingRevealTabRef.current && tabRefs.current[pendingRevealTabRef.current]) {
-					const pendingId = pendingRevealTabRef.current;
-					pendingRevealTabRef.current = null;
-					scrollActiveTabIntoView(pendingId, true);
-				}
-				updateTabsMask();
-				return;
-			}
-			currentTabTarget = null;
-			const saved = SESSION_STORE.tabsScrollLeft;
-			if (typeof saved === "number") {
-				if (container.scrollWidth > container.clientWidth || state.sources.length > 0 || hasMcps) {
-					const maxScroll = Math.max(0, container.scrollWidth - container.clientWidth);
-					const restored = Math.max(0, Math.min(maxScroll, saved));
-					container.scrollLeft = restored;
-					tabsScrollLeftRef.current = restored;
-					didRestoreTabScrollRef.current = true;
-					updateTabsMask();
-				}
-				return;
-			}
-			if (tabRefs.current[activeTabId]) {
-				didRestoreTabScrollRef.current = true;
-				scrollActiveTabIntoView(activeTabId, false);
-				tabsScrollLeftRef.current = container.scrollLeft;
-				SESSION_STORE.tabsScrollLeft = container.scrollLeft;
-				return;
-			}
-			updateTabsMask();
-		}, [activeTabId, state.sources, hasMcps, scrollActiveTabIntoView, updateTabsMask]);
+			restoreOrRevealTabScroll();
+		}, [restoreOrRevealTabScroll, state.sources]);
 
 		useEffect(() => {
 			const el = tabsRef.current;
@@ -9168,13 +9083,11 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 					const currentFrom = currentSources.findIndex((item) => item.id === baseSlots[fromIndex]?.id);
 					const currentTo = currentSources.findIndex((item) => item.id === baseSlots[toIndex]?.id);
 					if (currentFrom !== currentTo && currentFrom >= 0 && currentTo >= 0) {
-						// Keep the tab bar where the user left it: the state.sources
-						// change re-runs the tab-scroll restore layout effect, which
-						// would otherwise snap back to the active (leftmost) tab and
-						// hide the tab the user just dropped at the end. Save the
-						// current scroll so that restore keeps the dropped tab visible.
 						const scrollEl = tabsRef.current;
-						if (scrollEl) savedTabScrolls.set(activeSourceId, scrollEl.scrollLeft);
+						if (scrollEl && typeof scrollEl.scrollLeft === "number") {
+							if (typeof tabsScrollLeftRef === "object" && tabsScrollLeftRef) tabsScrollLeftRef.current = scrollEl.scrollLeft;
+							SESSION_STORE.tabsScrollLeft = scrollEl.scrollLeft;
+						}
 						const newSources = [...currentSources];
 						const [moved] = newSources.splice(currentFrom, 1);
 						newSources.splice(currentTo, 0, moved);
@@ -9628,7 +9541,6 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			}
 			if (SESSION_STORE.checkedCatalogs) SESSION_STORE.checkedCatalogs.delete(removedId);
 			addedGitSourceIds.current.delete(removedId);
-			savedTabScrolls.delete(removedId);
 			if (tabRefs?.current) delete tabRefs.current[removedId];
 			setRows((prev) => omitSourceKey(prev, removedId));
 			syncCachedStore("rows", STORAGE_KEY_ROWS, rows, (prev) => omitSourceKey(prev, removedId));
@@ -10043,11 +9955,11 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 							),
 							showFilter && h("div", { className: "cpm-menu-pop", style: { top: 34, right: 0, minWidth: 120 } },
 								h("div", { className: "cpm-menu-item", onClick: () => {
-										setShowFilter(false);
-										if (filter !== "installed") return;
+									setShowFilter(false);
+									if (filter !== "installed") return;
+									if (!SESSION_STORE.scrollTops) SESSION_STORE.scrollTops = {};
 									for (const sourceId of installedFilterSources) delete SESSION_STORE.scrollTops[sourceId];
 									setInstalledFilterSources(new Set());
-									if (!SESSION_STORE.scrollTops) SESSION_STORE.scrollTops = {};
 									SESSION_STORE.scrollTops[activeSourceId] = 0;
 									scrollContentToTop();
 								} }, `全部插件 (${totalSourcePluginsCount})`),
@@ -10139,6 +10051,12 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 						method: "POST",
 						body: JSON.stringify({ enabled }),
 					});
+					if (res?.ok !== false) {
+						const targetRecord = res?.plugin || state.plugins.find((r) => r.name === currentDetailPlugin.name);
+						if (targetRecord && typeof syncPluginToggleCooldown === "function") {
+							syncPluginToggleCooldown(targetRecord, enabled);
+						}
+					}
 					if (res?.ok !== false && res?.plugin && patchPluginInState) {
 						patchPluginInState(res.plugin);
 						void refreshState();
@@ -12836,6 +12754,123 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		};
 	}
 
+	async function runMcpToolsLoad({ owner, connectorName, forceFresh = false, options = {}, setData, stateKey }) {
+		const key = `${owner}::${connectorName}`;
+		const slotKey = stateKey ?? key;
+		const cached = GLOBAL_MCP_TOOLS_CACHE[key];
+		const background = options?.background === true;
+		const preserveDisplay = options?.preserveDisplay === true;
+		const hasCachedList = Array.isArray(cached?.tools);
+		const activeExplicit = typeof isExplicitMcpLoadActive === "function" && isExplicitMcpLoadActive(key);
+		if (activeExplicit && (background || !forceFresh)) {
+			return { ok: false, stale: false, skipped: true, error: null, tools: cached?.tools || [], disabledTools: cached?.disabledTools || [] };
+		}
+		const reqSeq = typeof nextMcpToolsSeq === "function" ? nextMcpToolsSeq(key) : null;
+		const isStaleReq = () => reqSeq !== null && typeof isLatestMcpToolsSeq === "function" && !isLatestMcpToolsSeq(key, reqSeq);
+		const isExplicit = !background && forceFresh && reqSeq !== null && typeof markExplicitMcpLoad === "function";
+		if (isExplicit) markExplicitMcpLoad(key, reqSeq);
+		if (!background || !hasCachedList) {
+			setData((prev) => {
+				const existing = cached || prev[slotKey];
+				const hasAnyTools = Array.isArray(existing?.tools);
+				if (background && hasAnyTools) return prev;
+				const nextLoading = preserveDisplay ? !hasAnyTools : (forceFresh || !hasCachedList);
+				return {
+					...prev,
+					[slotKey]: { ...existing, loading: nextLoading, error: null, warning: null },
+				};
+			});
+		}
+		try {
+			const url = owner === "user-mcp"
+				? `/mcps/${encodeURIComponent(connectorName)}/tools`
+				: `/plugins/${encodeURIComponent(owner)}/connectors/${encodeURIComponent(connectorName)}/tools`;
+			const res = await api(url + (forceFresh ? "?fresh=1" : ""));
+			if (isStaleReq()) {
+				return { ok: false, stale: false, superseded: true, error: null, tools: [], disabledTools: [] };
+			}
+			const tools = Array.isArray(res.tools) ? res.tools : [];
+			const disabledTools = Array.isArray(res.disabledTools) ? res.disabledTools : [];
+			const fromCache = res.cached === true;
+			if (res.ok && !res.stale) {
+				const prevTools = cached?.tools;
+				saveMcpToolsCache(key, { tools, disabledTools });
+				if ((forceFresh || (!hasCachedList && !fromCache)) && typeof markMcpRefreshCooldown === "function") {
+					markMcpRefreshCooldown(key);
+				}
+				if (typeof notifyMcpToolsBrandingIfChanged === "function") {
+					notifyMcpToolsBrandingIfChanged(owner, prevTools, tools);
+				}
+				setData((prev) => {
+					const cur = prev[slotKey];
+					if (background && cur && !cur.loading && !cur.error && !cur.warning
+						&& JSON.stringify(cur.tools) === JSON.stringify(tools)
+						&& JSON.stringify(cur.disabledTools) === JSON.stringify(disabledTools)) {
+						return prev;
+					}
+					return {
+						...prev,
+						[slotKey]: { loading: false, error: null, warning: null, tools, disabledTools },
+					};
+				});
+				return { ok: true, stale: false, cached: fromCache, error: null, tools, disabledTools };
+			}
+			const msg = res.message || "获取能力列表失败";
+			if (background && typeof markMcpRefreshCooldown === "function") markMcpRefreshCooldown(key);
+			if (res.ok && res.stale) {
+				setData((prev) => {
+					const cur = prev[slotKey];
+					if (background) {
+						if (cur && !cur.loading && !cur.error && !cur.warning && Array.isArray(cur.tools)) return prev;
+						return { ...prev, [slotKey]: { loading: false, error: null, warning: null, tools: cur?.tools || tools, disabledTools } };
+					}
+					return { ...prev, [slotKey]: { loading: false, error: null, warning: msg, tools, disabledTools } };
+				});
+				return { ok: false, stale: true, error: msg, tools, disabledTools };
+			}
+			setData((prev) => {
+				const cur = prev[slotKey] || cached;
+				const hasAnyTools = Array.isArray(cur?.tools);
+				if (background) {
+					if (hasAnyTools) {
+						if (prev[slotKey] && !prev[slotKey].loading && !prev[slotKey].error && !prev[slotKey].warning) return prev;
+						return { ...prev, [slotKey]: { loading: false, error: null, warning: null, tools: cur.tools, disabledTools: cur.disabledTools || disabledTools } };
+					}
+					return { ...prev, [slotKey]: { loading: false, error: msg, warning: null, tools: [], disabledTools } };
+				}
+				if (preserveDisplay && hasAnyTools) {
+					return { ...prev, [slotKey]: { ...cur, loading: false, error: null, warning: msg, disabledTools: Array.isArray(res.disabledTools) ? disabledTools : (cur.disabledTools || []) } };
+				}
+				return { ...prev, [slotKey]: { loading: false, error: msg, warning: null, tools: prev[slotKey]?.tools || tools, disabledTools } };
+			});
+			return { ok: false, stale: false, error: msg, tools: cached?.tools || [], disabledTools };
+		} catch (e) {
+			if (isStaleReq()) {
+				return { ok: false, stale: false, superseded: true, error: null, tools: [], disabledTools: [] };
+			}
+			const msg = e?.message || "获取能力列表失败";
+			if (background && typeof markMcpRefreshCooldown === "function") markMcpRefreshCooldown(key);
+			setData((prev) => {
+				const cur = prev[slotKey] || cached;
+				const hasAnyTools = Array.isArray(cur?.tools);
+				if (background) {
+					if (hasAnyTools) {
+						if (prev[slotKey] && !prev[slotKey].loading && !prev[slotKey].error && !prev[slotKey].warning) return prev;
+						return { ...prev, [slotKey]: { loading: false, error: null, warning: null, tools: cur.tools, disabledTools: cur.disabledTools || [] } };
+					}
+					return { ...prev, [slotKey]: { loading: false, error: msg, warning: null } };
+				}
+				if (preserveDisplay && hasAnyTools) {
+					return { ...prev, [slotKey]: { ...cur, loading: false, error: null, warning: msg } };
+				}
+				return { ...prev, [slotKey]: { ...(prev[slotKey] || cached), loading: false, error: msg } };
+			});
+			return { ok: false, stale: false, error: msg, tools: cached?.tools || [], disabledTools: cached?.disabledTools || [] };
+		} finally {
+			if (isExplicit && typeof clearExplicitMcpLoad === "function") clearExplicitMcpLoad(key, reqSeq);
+		}
+	}
+
 	const GLOBAL_MCP_TOOLS_CACHE = (() => {
 		try {
 			const raw = localStorage.getItem("cpm_mcp_tools_cache_v1");
@@ -13115,123 +13150,16 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			};
 		}, []);
 
-		const loadConnectorTools = useCallback(async (connectorName, forceFresh = false, options = {}) => {
-			const key = `${record.name}::${connectorName}`;
-			const cached = GLOBAL_MCP_TOOLS_CACHE[key];
-			const background = options?.background === true;
-			const preserveDisplay = options?.preserveDisplay === true;
-			const hasCachedList = Array.isArray(cached?.tools);
-			const activeExplicit = typeof isExplicitMcpLoadActive === "function" && isExplicitMcpLoadActive(key);
-			if (activeExplicit && (background || !forceFresh)) {
-				return { ok: false, stale: false, skipped: true, error: null, tools: cached?.tools || [], disabledTools: cached?.disabledTools || [] };
-			}
-			const reqSeq = typeof nextMcpToolsSeq === "function" ? nextMcpToolsSeq(key) : null;
-			const isStaleReq = () => reqSeq !== null && typeof isLatestMcpToolsSeq === "function" && !isLatestMcpToolsSeq(key, reqSeq);
-			const isExplicit = !background && forceFresh && reqSeq !== null && typeof markExplicitMcpLoad === "function";
-			if (isExplicit) markExplicitMcpLoad(key, reqSeq);
-			if (!background || !hasCachedList) {
-				setConnectorToolsData((prev) => {
-					const existing = cached || prev[connectorName];
-					const hasAnyTools = Array.isArray(existing?.tools);
-					if (background && hasAnyTools) return prev;
-					const nextLoading = preserveDisplay ? !hasAnyTools : (forceFresh || !hasCachedList);
-					return {
-						...prev,
-						[connectorName]: { ...existing, loading: nextLoading, error: null, warning: null },
-					};
-				});
-			}
-
-			try {
-				const res = await api(`/plugins/${encodeURIComponent(record.name)}/connectors/${encodeURIComponent(connectorName)}/tools${forceFresh ? "?fresh=1" : ""}`);
-				if (isStaleReq()) {
-					return { ok: false, stale: false, superseded: true, error: null, tools: [], disabledTools: [] };
-				}
-				const tools = Array.isArray(res.tools) ? res.tools : [];
-				const disabledTools = Array.isArray(res.disabledTools) ? res.disabledTools : [];
-
-				if (res.ok && !res.stale) {
-					const prevTools = cached?.tools;
-					saveMcpToolsCache(key, { tools, disabledTools });
-					if ((forceFresh || !hasCachedList) && typeof markMcpRefreshCooldown === "function") {
-						markMcpRefreshCooldown(key);
-					}
-					if (typeof notifyMcpToolsBrandingIfChanged === "function") {
-						notifyMcpToolsBrandingIfChanged(record.name, prevTools, tools);
-					}
-					setConnectorToolsData((prev) => {
-						const cur = prev[connectorName];
-						if (background && cur && !cur.loading && !cur.error && !cur.warning
-							&& JSON.stringify(cur.tools) === JSON.stringify(tools)
-							&& JSON.stringify(cur.disabledTools) === JSON.stringify(disabledTools)) {
-							return prev;
-						}
-						return {
-							...prev,
-							[connectorName]: { loading: false, error: null, warning: null, tools, disabledTools },
-						};
-					});
-					return { ok: true, stale: false, error: null, tools, disabledTools };
-				}
-
-				const msg = res.message || "获取能力列表失败";
-				if (background && typeof markMcpRefreshCooldown === "function") markMcpRefreshCooldown(key);
-				if (res.ok && res.stale) {
-					setConnectorToolsData((prev) => {
-						const cur = prev[connectorName];
-						if (background) {
-							if (cur && !cur.loading && !cur.error && !cur.warning && Array.isArray(cur.tools)) return prev;
-							return { ...prev, [connectorName]: { loading: false, error: null, warning: null, tools: cur?.tools || tools, disabledTools } };
-						}
-						return { ...prev, [connectorName]: { loading: false, error: null, warning: msg, tools, disabledTools } };
-					});
-					return { ok: false, stale: true, error: msg, tools, disabledTools };
-				}
-
-				setConnectorToolsData((prev) => {
-					const cur = prev[connectorName] || cached;
-					const hasAnyTools = Array.isArray(cur?.tools);
-					if (background) {
-						if (hasAnyTools) {
-							if (prev[connectorName] && !prev[connectorName].loading && !prev[connectorName].error && !prev[connectorName].warning) return prev;
-							return { ...prev, [connectorName]: { loading: false, error: null, warning: null, tools: cur.tools, disabledTools: cur.disabledTools || disabledTools } };
-						}
-						return { ...prev, [connectorName]: { loading: false, error: msg, warning: null, tools: [], disabledTools } };
-					}
-					if (preserveDisplay && hasAnyTools) {
-						return { ...prev, [connectorName]: { ...cur, loading: false, error: null, warning: msg, disabledTools: Array.isArray(res.disabledTools) ? disabledTools : (cur.disabledTools || []) } };
-					}
-					return { ...prev, [connectorName]: { loading: false, error: msg, warning: null, tools: prev[connectorName]?.tools || tools, disabledTools } };
-				});
-				return { ok: false, stale: false, error: msg, tools: cached?.tools || [], disabledTools };
-			} catch (e) {
-				if (isStaleReq()) {
-					return { ok: false, stale: false, superseded: true, error: null, tools: [], disabledTools: [] };
-				}
-				const msg = e?.message || "获取能力列表失败";
-				if (background && typeof markMcpRefreshCooldown === "function") markMcpRefreshCooldown(key);
-				setConnectorToolsData((prev) => {
-					const cur = prev[connectorName] || cached;
-					const hasAnyTools = Array.isArray(cur?.tools);
-					if (background) {
-						if (hasAnyTools) {
-							if (prev[connectorName] && !prev[connectorName].loading && !prev[connectorName].error && !prev[connectorName].warning) return prev;
-							return { ...prev, [connectorName]: { loading: false, error: null, warning: null, tools: cur.tools, disabledTools: cur.disabledTools || [] } };
-						}
-						return { ...prev, [connectorName]: { loading: false, error: msg, warning: null } };
-					}
-					if (preserveDisplay && hasAnyTools) {
-						return { ...prev, [connectorName]: { ...cur, loading: false, error: null, warning: msg } };
-					}
-					return {
-						...prev, [connectorName]: { ...(prev[connectorName] || cached), loading: false, error: msg },
-					};
-				});
-				return { ok: false, stale: false, error: msg, tools: cached?.tools || [], disabledTools: cached?.disabledTools || [] };
-			} finally {
-				if (isExplicit && typeof clearExplicitMcpLoad === "function") clearExplicitMcpLoad(key, reqSeq);
-			}
-		}, [record?.name]);
+		const loadConnectorTools = useCallback((connectorName, forceFresh = false, options = {}) => (
+			runMcpToolsLoad({
+				owner: record.name,
+				connectorName,
+				forceFresh,
+				options,
+				setData: setConnectorToolsData,
+				stateKey: connectorName,
+			})
+		), [record?.name]);
 
 		const updateAuthDialog = (patch) => setAuthDialog((prev) => prev
 			? { ...prev, ...patch, status: "untested", statusMessage: "", lastResult: null }
@@ -13434,7 +13362,11 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 				return;
 			}
 			if (!hasCached) {
-				void loadConnectorTools(name, false);
+				void loadConnectorTools(name, false).then((res) => {
+					if (res?.ok && res.cached && typeof isMcpRefreshDue === "function" && isMcpRefreshDue(key)) {
+						enqueueManageBgRefresh(name);
+					}
+				});
 				return;
 			}
 			if (typeof isMcpRefreshDue === "function" && isMcpRefreshDue(key)) {
@@ -13444,7 +13376,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			void loadConnectorTools(name, false);
 		}, [record?.name, enqueueManageBgRefresh, loadConnectorTools]);
 		useAutoMcpTools((record.connectors || []).map(connector => ({
-			owner: record.name, name: connector.name, connected: connector.enabled === true && !connector.pending,
+			owner: record.name, name: connector.name, connected: connector.enabled === true && !(connector.pending && connector.connected !== true),
 			revision: JSON.stringify([record.installedAt, connector]),
 		})), autoLoadConnectorTools);
 

@@ -918,7 +918,7 @@ export function removeDuplicateLocalMarketTabs() {
  * (404). When the deleted item was the last plugin in `local` and no installed
  * `local` plugin remains, automatically removes the empty `local` tab and cache.
  */
-export async function deleteLocalPlugin(pluginName, { cleanupStagedUploads } = {}) {
+export async function deleteLocalPlugin(pluginName, { hasActiveStagedUploads, cleanupStagedUploads } = {}) {
   const cleanName = safeSegment(pluginName, 'plugin name')
   return withPluginLock(cleanName, () => withSourceLock('local', async () => {
     const state = readState()
@@ -955,8 +955,15 @@ export async function deleteLocalPlugin(pluginName, { cleanupStagedUploads } = {
     const latestState = readState()
     const hasInstalledLocal = (latestState.plugins || []).some((p) => p && p.sourceId === 'local')
     if (remaining.length === 0 && !hasInstalledLocal) {
-      cleanupStagedUploads?.()
-      await removeManagedDirAsync(localDir, { allowTrash: false })
+      if (hasActiveStagedUploads?.()) {
+        for (const entry of readdirSync(localDir)) {
+          if (entry === '.temp') continue
+          await removeManagedDirAsync(join(localDir, entry), { allowTrash: false })
+        }
+      } else {
+        cleanupStagedUploads?.()
+        await removeManagedDirAsync(localDir, { allowTrash: false })
+      }
       latestState.sources = (latestState.sources || []).filter((s) => s && s.id !== 'local')
       if (Array.isArray(latestState.tabOrder)) {
         latestState.tabOrder = latestState.tabOrder.filter((id) => id !== 'local')

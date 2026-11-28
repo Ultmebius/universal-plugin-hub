@@ -403,6 +403,9 @@ export function slugify(value) {
 export function normalizeGitRepoUrl(raw) {
   let s = String(raw || '').trim().replace(/^['"]|['"]$/g, '')
   if (!s) return ''
+  if (!/^https?:\/\/$/i.test(s)) {
+    s = s.replace(/\/+$/, '')
+  }
 
   // 1. SSH format: git@github.com:owner/repo.git -> https://github.com/owner/repo.git
   const sshMatch = s.match(/^git@([^:]+):([^/]+)\/(.+?)(\.git)?$/)
@@ -454,9 +457,10 @@ export function parseGitUrl(url) {
 
 /** Keep the official marketplace's source ID stable when added again. */
 export function sourceIdFromGitUrl(url) {
-  if (url.toLowerCase().replace(/^http:/, 'https:') === ANTHROPIC_MARKETPLACE_URL) return 'anthropic'
-  const repo = parseGitUrl(url)
-  return slugify(repo ? `${repo.owner}-${repo.repo}` : url)
+  const norm = normalizeGitRepoUrl(url)
+  if (norm.toLowerCase().replace(/^http:/, 'https:') === ANTHROPIC_MARKETPLACE_URL) return 'anthropic'
+  const repo = parseGitUrl(norm)
+  return slugify(repo ? `${repo.owner}-${repo.repo}` : norm)
 }
 
 function formatMarketLabel(name) {

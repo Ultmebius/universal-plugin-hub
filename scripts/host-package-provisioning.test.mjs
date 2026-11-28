@@ -12,6 +12,7 @@ process.env.DSH_HOME = TEST_HOME
 process.env.DSH_PROFILE = 'desktop'
 
 const store = await import('../src/store.js')
+const parser = await import('../src/parser.js')
 const install = await import('../src/install.js')
 const { apply } = await import('../src/index.js')
 const { mountRoutes } = await import('../src/routes.js')
@@ -25,6 +26,8 @@ function resetHome() {
   mkdirSync(join(TEST_HOME, 'profiles', 'desktop'), { recursive: true })
   writeFileSync(join(TEST_HOME, 'profiles', 'desktop', 'cordis.patch.yml'), '[]\n', 'utf8')
   store.writeState({ sources: [], plugins: [] })
+  parser.invalidateMarketplaceCache()
+  parser.invalidateParserCaches()
 }
 
 function makeTarGz(files) {
@@ -334,4 +337,128 @@ test('apply() logs warning when startup provisioning returns ok:false and routes
     `ensureHostPackages:${install.HOOK_HOST_PACKAGES.join(',')}`,
     'applyProfile',
   ])
+})
+
+test('concurrent ensureHostPackages calls serialize and install distinct missing package sets', async () => {
+  resetHome()
+  // Isolate findDshMainNodeModules() inside TEST_HOME/profiles/node_modules
+  const sharedNm = join(TEST_HOME, 'profiles', 'node_modules')
+  mkdirSync(join(sharedNm, '@deepseek-ai', 'dsh-app-boot'), { recursive: true })
+  writeFileSync(
+    join(sharedNm, '@deepseek-ai', 'dsh-app-boot', 'package.json'),
+    JSON.stringify({ name: '@deepseek-ai/dsh-app-boot', version: '0.2.2-rc.5' }),
+    'utf8',
+  )
+
+  const hookedDir = join(store.sourceCacheDir('local'), 'hooked-concurrent')
+  mkdirSync(join(hookedDir, '.claude-plugin'), { recursive: true })
+  mkdirSync(join(hookedDir, 'hooks'), { recursive: true })
+  writeFileSync(join(hookedDir, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'hooked-concurrent', version: '1.0.0' }))
+  writeFileSync(join(hookedDir, 'hooks', 'hooks.json'), JSON.stringify({ hooks: { Stop: [{ matcher: '', hooks: [{ type: 'command', command: 'echo ok' }] }] } }))
+
+  const lspDir = join(store.sourceCacheDir('local'), 'lsp-concurrent')
+  mkdirSync(join(lspDir, '.claude-plugin'), { recursive: true })
+  writeFileSync(join(lspDir, '.claude-plugin', 'plugin.json'), JSON.stringify({
+    name: 'lsp-concurrent',
+    version: '1.0.0',
+    lspServers: {
+      ts: { command: process.execPath, extensionToLanguage: { '.ts': 'typescript' } },
+    },
+  }))
+
+  store.writeState({
+    sources: [{ id: 'local', name: 'Local Plugins', url: 'local://', addedAt: Date.now() }],
+    plugins: [],
+  })
+
+  const allHostPkgs = [...install.HOOK_HOST_PACKAGES, ...install.LSP_HOST_PACKAGES]
+  const tarballs = new Map(allHostPkgs.map((pkg) => [
+    pkg,
+    makeTarGz({
+      'package/package.json': JSON.stringify({ name: pkg, version: '0.2.2-rc.5' }),
+      'package/index.js': `export const pkg = ${JSON.stringify(pkg)};\n`,
+    }),
+  ]))
+
+  let holdHookFetch = true
+  let releaseHookFetch = null
+  let notifyHookFetchStarted = null
+  const hookFetchStarted = new Promise((resolve) => { notifyHookFetchStarted = resolve })
+  const hookFetchGate = new Promise((resolve) => { releaseHookFetch = resolve })
+  let startupMode = true
+
+  const fake = createFakeCtx()
+  const prevFetch = globalThis.fetch
+  globalThis.fetch = async (url) => {
+    if (startupMode) return { ok: true, status: 200, json: async () => ({ versions: {} }) }
+    const s = String(url)
+    if (s.endsWith('.tgz')) {
+      const pkg = decodeURIComponent(s.split('/').slice(-1)[0].replace(/\.tgz$/, ''))
+      const body = tarballs.get(pkg)
+      if (!body) return { ok: false, status: 404 }
+      return { ok: true, status: 200, arrayBuffer: async () => body }
+    }
+    const pkg = decodeURIComponent(s.split('/').pop() || '')
+    if (holdHookFetch && install.HOOK_HOST_PACKAGES.includes(pkg)) {
+      holdHookFetch = false
+      notifyHookFetchStarted()
+      await hookFetchGate
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        versions: {
+          '0.2.2-rc.5': { dist: { tarball: `https://example.test/${encodeURIComponent(pkg)}.tgz` } },
+        },
+      }),
+    }
+  }
+
+  try {
+    apply(fake.ctx)
+    await fake.listeners.get('profileContext')({ profileContext: { name: 'desktop' } })
+    await apply.provisioned()
+    startupMode = false
+
+    const onWebServer = fake.listeners.get('webServer')
+    assert.ok(onWebServer, 'webServer listener must register')
+    onWebServer({
+      webServer: fake.webServer,
+      effect: fake.ctx.effect,
+      on: fake.ctx.on,
+      root: fake.ctx,
+    })
+
+    const pHooks = dispatch(fake.getHandler(), {
+      method: 'POST',
+      path: '/plugins/install',
+      body: { sourceId: 'local', pluginName: 'hooked-concurrent' },
+    })
+    await Promise.race([
+      hookFetchStarted,
+      pHooks.then((r) => {
+        throw new Error('pHooks finished before hookFetchStarted: ' + JSON.stringify(r))
+      }),
+    ])
+    const pLsp = dispatch(fake.getHandler(), {
+      method: 'POST',
+      path: '/plugins/install',
+      body: { sourceId: 'local', pluginName: 'lsp-concurrent' },
+    })
+    await new Promise((r) => setTimeout(r, 25))
+    releaseHookFetch()
+
+    const [resHooks, resLsp] = await Promise.all([pHooks, pLsp])
+    assert.equal(resHooks.status, 200)
+    assert.equal(resHooks.body.ok, true)
+    assert.equal(resLsp.status, 200)
+    assert.equal(resLsp.body.ok, true)
+
+    assert.equal(install.hasHostPackagesInstalled(install.HOOK_HOST_PACKAGES), true, 'HOOK_HOST_PACKAGES must be installed')
+    assert.equal(install.hasHostPackagesInstalled(install.LSP_HOST_PACKAGES), true, 'LSP_HOST_PACKAGES must not be skipped when overlapping HOOK_HOST_PACKAGES')
+  } finally {
+    releaseHookFetch?.()
+    globalThis.fetch = prevFetch
+  }
 })

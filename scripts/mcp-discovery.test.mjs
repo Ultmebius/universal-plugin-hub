@@ -65,7 +65,7 @@ test('both UI loaders keep cached counts during navigation and show progress for
         if (fail) throw new Error('Network reset')
         return { ok: true, tools: [{ name: 'previous' }], disabledTools: [] }
       } }
-    const load = vm.runInNewContext(declarations.get(name), context)
+    const load = vm.runInNewContext(clientFns.get('runMcpToolsLoad') + '\n' + declarations.get(name), context)
     const args = name === 'loadGlobalTools' ? ['p', 'c'] : ['c']
     const revisit = load(...args)
     assert.equal(state[key].loading, false)

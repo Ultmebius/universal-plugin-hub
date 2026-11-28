@@ -38,7 +38,7 @@ function harness({ widths = [112, null, 260, 230, 60], ids = widths.map((_, i) =
     setMcpsOpen() { throw new Error('drag incorrectly closed the MCP page') },
     scrollActiveTabIntoView() { throw new Error('drag incorrectly scrolled to the active tab') },
     scrollContentToTop() {}, gridRef: { current: null },
-    SESSION_STORE: {}, STORAGE_KEY_STATE: 'test', localStorage: { setItem() {} }, savedTabScrolls: new Map(),
+    SESSION_STORE: {}, STORAGE_KEY_STATE: 'test', localStorage: { setItem() {} },
     currentTabAnim: null, currentTabTarget: null,
     api: (url, init) => { requests.push({ url, ...JSON.parse(init.body) }); return Promise.resolve() },
     getComputedStyle: () => ({ columnGap: String(gap) }),

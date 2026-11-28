@@ -34,31 +34,30 @@ export function apply(ctx) {
   // Everything below that resolves a profile path has to run *after* this, so
   // it lives inside the injection rather than beside it.
   let provisioned = Promise.resolve()
-  let inFlightProvision = null
+  let provisionQueue = Promise.resolve()
 
   async function ensureHostPackages(packages) {
     const list = Array.from(new Set((packages || []).filter((n) => typeof n === 'string' && n.trim())))
     if (list.length === 0 || hasHostPackagesInstalled(list)) {
       return { ok: true, installed: [] }
     }
-    await provisioned.catch(() => {})
-    if (hasHostPackagesInstalled(list)) {
-      return { ok: true, installed: [] }
-    }
-    if (!inFlightProvision) {
-      inFlightProvision = installProfilePackages(list).then((res) => {
+    const run = provisionQueue.catch(() => {}).then(async () => {
+      await provisioned.catch(() => {})
+      const missing = list.filter((name) => !hasHostPackagesInstalled([name]))
+      if (missing.length === 0) return { ok: true, installed: [] }
+      try {
+        const res = await installProfilePackages(missing)
         if (res && !res.ok) {
           ctx.logger?.warn?.(`[universal-plugin-hub] host package provisioning skipped: ${res.error}`)
         }
         return res
-      }).catch((err) => {
+      } catch (err) {
         ctx.logger?.warn?.(`[universal-plugin-hub] host package provisioning skipped: ${err.message}`)
         return { ok: false, error: err.message, installed: [] }
-      }).finally(() => {
-        inFlightProvision = null
-      })
-    }
-    return inFlightProvision
+      }
+    })
+    provisionQueue = run.catch(() => {})
+    return run
   }
 
   ctx.inject(['profileContext'], async (hostCtx) => {
