@@ -268,3 +268,16 @@ test('MCP tool chips fit the host preview radius without shrinking their corners
     assert.match(code(func(name)), /h\(SmartHoverPopover,/)
   }
 })
+
+test('MCP tools panel uses frameless flush-left layout and reduced-motion-guarded entry animation', () => {
+  const basePanel = source.match(/(?:^|\n)\.cpm-mcp-tools-panel\s*\{([^}]+)\}/)?.[1]
+  assert.ok(basePanel, 'base .cpm-mcp-tools-panel rule should exist')
+  assert.match(basePanel, /margin-block-start:\s*12px;/)
+  assert.match(basePanel, /padding-block:\s*0 4px;/)
+  assert.match(basePanel, /padding-inline:\s*0;/)
+  assert.doesNotMatch(basePanel, /\b(?:background|border|border-radius|animation)\b/)
+  assert.equal(/\.cpm-dark\s+\.cpm-mcp-tools-panel\s*\{/.test(source), false)
+  const motionRule = source.match(/@media\s*\(prefers-reduced-motion:\s*no-preference\)\s*\{\s*\.cpm-mcp-tools-panel\s*\{([^}]+)\}\s*\}/)?.[1]
+  assert.ok(motionRule, '@media (prefers-reduced-motion: no-preference) wrapper for .cpm-mcp-tools-panel should exist')
+  assert.match(motionRule, /animation:\s*cpmToolsIn\s+0\.2s\s+cubic-bezier\(0\.22,\s*1,\s*0\.36,\s*1\)\s+forwards;/)
+})

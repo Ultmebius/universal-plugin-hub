@@ -4019,16 +4019,14 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 }
 
 .cpm-mcp-tools-panel {
-	margin-top: 10px;
-	padding: 12px 14px;
-	border-radius: 8px;
-	background: rgba(0, 0, 0, 0.02);
-	border: 1px solid var(--cpm-border);
-	animation: cpmToolsIn 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+	margin-block-start: 12px;
+	padding-block: 0 4px;
+	padding-inline: 0;
 }
-.cpm-dark .cpm-mcp-tools-panel {
-	background: rgba(255, 255, 255, 0.03);
-	border: 1px solid rgba(255, 255, 255, 0.08);
+@media (prefers-reduced-motion: no-preference) {
+	.cpm-mcp-tools-panel {
+		animation: cpmToolsIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+	}
 }
 @keyframes cpmToolsIn {
 	from {
