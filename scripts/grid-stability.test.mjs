@@ -131,7 +131,7 @@ test('the search box spans exactly the grid columns', () => {
   const topbar = client.match(/\.cpm-topbar \{([\s\S]*?)\n\}/)
   assert.ok(topbar, 'top bar rule is missing')
   assert.match(topbar[1], /box-sizing: border-box/)
-  assert.match(topbar[1], /padding: 14px 24px 10px 24px;/)
+  assert.match(topbar[1], /padding: 14px 24px 0;/)
   assert.doesNotMatch(topbar[1], /padding: 14px 39px/)
   const row1 = client.match(/\.cpm-topbar-row1 \{([\s\S]*?)\n\}/)
   assert.ok(row1, 'search row rule is missing')
@@ -232,7 +232,7 @@ test('the top bar leaves no scrollbar reserve of its own', () => {
   assert.ok(topbar, 'top bar rule is missing')
   const declared = topbar[1].match(/(?:^|\n)\s*padding:\s*([^;]+);/)
   assert.ok(declared)
-  assert.equal(declared[1].trim(), '14px 24px 10px 24px')
+  assert.equal(declared[1].trim(), '14px 24px 0')
 })
 
 test('a skills row and a plugin row end in one identical control slot', () => {
@@ -302,11 +302,13 @@ test('the off-state switch is as quiet as the pill beside it', () => {
   assert.match(client, /--cpm-toggle-knob-shadow: 0 1px 4px rgba\(0, 0, 0, 0\.45\), 0 1px 1px rgba\(0, 0, 0, 0\.35\);/)
 })
 
-test('the first card sits tight under the top bar rule', () => {
-  // A full 16px inset left the list floating well clear of the rule above it.
+test('the list clips at the top bar rule and its initial inset scrolls with the first card', () => {
+  const topbar = client.match(/\.cpm-topbar \{([\s\S]*?)\n\}/)
   const grid = client.match(/\.cpm-grid, \.cpm-grid-container \{([\s\S]*?)\n\}/)
-  assert.ok(grid, 'list surface rule is missing')
-  assert.match(grid[1], /padding: 10px 24px 28px 24px;/)
+  assert.ok(topbar && grid)
+  assert.match(topbar[1], /padding: 14px 24px 0;/)
+  assert.match(grid[1], /overflow-y: auto;/)
+  assert.match(grid[1], /padding: 20px 24px 28px;/)
 })
 
 test('list surfaces reserve a symmetric scrollbar gutter', () => {

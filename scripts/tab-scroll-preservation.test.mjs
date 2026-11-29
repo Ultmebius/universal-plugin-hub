@@ -35,7 +35,7 @@ function extractLabel(children) {
   return ''
 }
 
-function setupClientAppHarness(t, { sources, plugins = [], rowsBySource = {}, reducedMotion = false, containerWidth = 680 } = {}) {
+function setupClientAppHarness(t, { sources, plugins = [], rowsBySource = {}, reducedMotion = false, containerWidth = 680, mcpNames = ['user-srv'] } = {}) {
   const req = createRequire(import.meta.url)
   const React = req('react')
   const TestRenderer = req('react-test-renderer')
@@ -156,7 +156,9 @@ function setupClientAppHarness(t, { sources, plugins = [], rowsBySource = {}, re
       return { ok: true, status: 200, json: async () => ({ plugins: rowsBySource[sid] || [] }) }
     }
     if (u.endsWith('/mcps')) {
-      return { ok: true, status: 200, json: async () => ({ mcps: [{ name: 'user-srv', transport: 'stdio', command: 'node', enabled: true }] }) }
+      return { ok: true, status: 200, json: async () => ({
+        mcps: mcpNames.map(name => ({ name, transport: 'stdio', command: 'node', enabled: true })),
+      }) }
     }
     if (u.includes('/tools')) {
       return { ok: true, status: 200, json: async () => ({ ok: true, tools: [{ name: 't1' }], disabledTools: [] }) }
@@ -209,9 +211,15 @@ function setupClientAppHarness(t, { sources, plugins = [], rowsBySource = {}, re
   }
   clientExports.apply(mockCtx)
 
+  const mcpGrids = []
   const createNodeMock = (element) => {
     const cls = String(element.props?.className || '')
     if (cls.includes('cpm-topbar-left')) return tabBarEl
+    if (cls.includes('cpm-grid-container') && element.props.onWheelCapture) {
+      const grid = createGenericEl()
+      mcpGrids.push(grid)
+      return grid
+    }
     if (cls.includes('cpm-tab')) {
       const label = extractLabel(element.props?.children)
       const slot = slotsByName.get(label)
@@ -246,6 +254,7 @@ function setupClientAppHarness(t, { sources, plugins = [], rowsBySource = {}, re
     MainSection,
     mockCtx,
     tabBarEl,
+    mcpGrids,
     slotsByName,
     rafCalls,
     tabStepRafCalls,
@@ -258,6 +267,56 @@ function setupClientAppHarness(t, { sources, plugins = [], rowsBySource = {}, re
     createNodeMock,
   }
 }
+
+test('returning to the panel restores the MCP tab, each tool list and the MCP scroll position', async (t) => {
+  const h = setupClientAppHarness(t, {
+    sources: [{ id: 'anthropic', name: 'Anthropic', virtual: true }],
+    mcpNames: ['first-server', 'second-server'],
+    reducedMotion: true,
+  })
+  let renderer
+  const mount = () => h.act(async () => {
+    renderer = h.TestRenderer.create(h.React.createElement(h.MainSection, { ctx: h.mockCtx }), {
+      createNodeMock: h.createNodeMock,
+    })
+  })
+  const unmount = () => h.act(async () => { renderer.unmount() })
+  const tab = label => renderer.root.findAll(node => node.type === 'button'
+    && String(node.props.className).startsWith('cpm-tab')
+    && extractLabel(node.props.children) === label)[0]
+  const tools = () => renderer.root.findAll(node => node.props.className === 'cpm-mcp-expand')
+  const toggleTools = index => h.act(async () => { tools()[index].props.onClick({ stopPropagation() {} }) })
+  const assertMcpView = (scrollTop, expanded) => {
+    assert.match(tab('MCP').props.className, /\bactive\b/)
+    assert.doesNotMatch(tab('Anthropic').props.className, /\bactive\b/)
+    assert.deepEqual(tools().map(button => button.props['aria-expanded']), expanded)
+    assert.equal(h.mcpGrids.at(-1).scrollTop, scrollTop)
+  }
+  await mount()
+  try {
+    await h.act(async () => { tab('MCP').props.onClick() })
+    await toggleTools(0)
+    h.mcpGrids.at(-1).scrollTop = 320
+    await unmount()
+    await mount()
+    assertMcpView(320, [true, false])
+
+    await h.act(async () => { tab('Anthropic').props.onClick({ detail: 0 }) })
+    assert.match(tab('Anthropic').props.className, /\bactive\b/)
+    assert.equal(tools().length, 0)
+    await h.act(async () => { tab('MCP').props.onClick() })
+    assertMcpView(320, [true, false])
+
+    await toggleTools(0)
+    await toggleTools(1)
+    h.mcpGrids.at(-1).scrollTop = 180
+    await unmount()
+    await mount()
+    assertMcpView(180, [false, true])
+  } finally {
+    await unmount()
+  }
+})
 
 test('computeTabRevealScrollLeft accurately reveals clipped tabs regardless of offsetParent and handles edge caps', () => {
   const fnSource = extractFunction('computeTabRevealScrollLeft')
@@ -378,7 +437,7 @@ test('entering ManagePage and refreshing state keeps the scrolled tab position, 
     await h.act(async () => {
       pptTab.props.onPointerDown({ button: 0, isPrimary: true, pointerId: 1, clientX: 600, clientY: 79, currentTarget: {}, target: { closest: () => null } })
       pptTab.props.onPointerUp({ button: 0, pointerId: 1, clientX: 600, clientY: 79 })
-      pptTab.props.onClick()
+      pptTab.props.onClick({ detail: 1 })
       await new Promise((r) => setTimeout(r, 100))
     })
     assert.equal(h.tabBarEl.scrollLeft, maxScroll)
@@ -418,7 +477,7 @@ test('entering ManagePage and refreshing state keeps the scrolled tab position, 
     await h.act(async () => {
       pptFromMcp.props.onPointerDown({ button: 0, isPrimary: true, pointerId: 2, clientX: 600, clientY: 79, currentTarget: {}, target: { closest: () => null } })
       pptFromMcp.props.onPointerUp({ button: 0, pointerId: 2, clientX: 600, clientY: 79 })
-      pptFromMcp.props.onClick()
+      pptFromMcp.props.onClick({ detail: 1 })
     })
     await h.act(async () => {
       await new Promise((r) => setTimeout(r, 340))
@@ -430,7 +489,7 @@ test('entering ManagePage and refreshing state keeps the scrolled tab position, 
     await h.act(async () => {
       anthropicTab.props.onPointerDown({ button: 0, isPrimary: true, pointerId: 3, clientX: 120, clientY: 79, currentTarget: {}, target: { closest: () => null } })
       anthropicTab.props.onPointerUp({ button: 0, pointerId: 3, clientX: 120, clientY: 79 })
-      anthropicTab.props.onClick()
+      anthropicTab.props.onClick({ detail: 1 })
     })
     await h.act(async () => {
       await new Promise((r) => setTimeout(r, 340))
@@ -442,7 +501,7 @@ test('entering ManagePage and refreshing state keeps the scrolled tab position, 
     await h.act(async () => {
       ponytailTab.props.onPointerDown({ button: 0, isPrimary: true, pointerId: 4, clientX: 650, clientY: 79, currentTarget: {}, target: { closest: () => null } })
       ponytailTab.props.onPointerUp({ button: 0, pointerId: 4, clientX: 650, clientY: 79 })
-      ponytailTab.props.onClick()
+      ponytailTab.props.onClick({ detail: 1 })
     })
     await h.act(async () => {
       await new Promise((r) => setTimeout(r, 340))
@@ -494,7 +553,7 @@ test('prefers-reduced-motion switches tab scroll immediately without animation f
     await h.act(async () => {
       pptTab.props.onPointerDown({ button: 0, isPrimary: true, pointerId: 1, clientX: 400, clientY: 79, currentTarget: {}, target: { closest: () => null } })
       pptTab.props.onPointerUp({ button: 0, pointerId: 1, clientX: 400, clientY: 79 })
-      pptTab.props.onClick()
+      pptTab.props.onClick({ detail: 1 })
     })
     assert.equal(h.tabBarEl.scrollLeft, maxScroll)
     assert.equal(h.tabStepRafCalls.length, tabRafsBefore, 'reduced motion must reveal the tab synchronously without rAF tweening')
@@ -533,7 +592,7 @@ test('mounting with clientWidth=0 defers initial active-tab reveal until ResizeO
     await h.act(async () => {
       pptTab.props.onPointerDown({ button: 0, isPrimary: true, pointerId: 1, clientX: 400, clientY: 79, currentTarget: {}, target: { closest: () => null } })
       pptTab.props.onPointerUp({ button: 0, pointerId: 1, clientX: 400, clientY: 79 })
-      pptTab.props.onClick()
+      pptTab.props.onClick({ detail: 1 })
     })
     await h.act(async () => { await new Promise((r) => setTimeout(r, 340)) })
     assert.equal(h.tabBarEl.scrollLeft, maxScroll)

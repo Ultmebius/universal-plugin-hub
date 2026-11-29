@@ -17,22 +17,20 @@ function walk(node) {
 walk(ast)
 
 test('MCP preserves plugin and Skill detail views when returning to the same or another source', () => {
-  const start = source.indexOf('const setActiveSourceId = useCallback(')
+  const start = source.indexOf('const setView = useCallback(')
   const end = source.indexOf('const setQuery = useCallback(', start)
   for (const type of ['detail', 'skill-detail']) {
     const saved = { type, sourceId: 'a', plugin: { name: 'example' }, skill: { id: 'skill' } }
-    const store = { activeSourceId: 'a', view: saved, sourceViews: { a: saved } }
+    const store = { activeSourceId: 'a', view: saved, sourceViews: { a: saved }, mcpView: { type: 'mcp' } }
     const context = { SESSION_STORE: store, activeSourceId: 'a', isSourceBrowse: false,
-      gridRef: { current: null }, stopScrollTopAnim() {}, refreshMcps() {},
-      setMcpsOpen(value) { store.mcpsOpen = value },
-      setView(value) { store.view = value; store.sourceViews.a = value },
+      gridRef: { current: null }, isMcpTab: false, stopScrollTopAnim() {}, refreshMcps() {},
       useCallback: callback => callback, setActiveSourceIdRaw() {}, setViewRaw() {},
     }
+    vm.runInNewContext(source.slice(start, end), context)
     vm.runInNewContext('(' + source.slice(mcpClick.start, mcpClick.end) + ')()', context)
-    assert.equal(store.mcpsOpen, true)
-    assert.equal(store.view, saved, 'opening MCP must not replace the source detail view with browse')
+    assert.equal(store.view, store.mcpView)
     assert.equal(store.sourceViews.a, saved)
-    vm.runInNewContext(source.slice(start, end) + '\nsetActiveSourceId("b"); setActiveSourceId("a");', context)
+    vm.runInNewContext('setActiveSourceId("b"); setActiveSourceId("a");', context)
     assert.equal(store.view, saved, 'switching via another source must preserve the original detail page')
   }
 })
@@ -54,10 +52,10 @@ test('MCP displays its own list while the saved plugin detail remains hidden', (
 })
 
 test('opening MCP saves the source position before replacing its scroll container', () => {
-  const store = {}, gridRef = { current: { scrollTop: 560 } }
+  const store = { mcpView: { type: 'mcp' } }, gridRef = { current: { scrollTop: 560 } }
   let opened = false, stopped = false
-  const context = { SESSION_STORE: store, gridRef, activeSourceId: 'a', isSourceBrowse: true,
-    stopScrollTopAnim() { stopped = true }, setMcpsOpen() { opened = true }, refreshMcps() {}, setView() {} }
+  const context = { SESSION_STORE: store, gridRef, activeSourceId: 'a', isSourceBrowse: true, isMcpTab: false,
+    stopScrollTopAnim() { stopped = true }, refreshMcps() {}, setView(value) { opened = value === store.mcpView } }
   vm.runInNewContext('(' + source.slice(mcpClick.start, mcpClick.end) + ')()', context)
   assert.equal(store.scrollTops.a, 560)
   assert.equal(opened && stopped, true)
@@ -67,25 +65,25 @@ test('opening MCP saves the source position before replacing its scroll containe
   assert.equal(store.scrollTops.a, 560, 're-clicking MCP must not save its position as the source position')
 })
 
-function clickSource(mcpsOpen, target) {
-  const start = source.indexOf('// Normal click action')
-  const end = source.indexOf('\n\t\t}, [state.sources', start)
+function clickSource(isMcpTab, target) {
+  const start = source.indexOf('const selectSourceTab = useCallback(')
+  const end = source.indexOf('const handleTabPointerUp', start)
   assert.ok(start > 0 && end > start)
   const store = { scrollTops: { a: 560, b: 920 } }
-  let reset = false, selected, closed = false
-  vm.runInNewContext(source.slice(start, end), {
-    mcpsOpen, s: { id: target }, activeSourceId: 'a', view: { type: 'browse' }, filter: 'all',
-    isLongPressTriggeredRef: { current: false }, state: { plugins: [] }, SESSION_STORE: store,
+  let reset = false, selected
+  vm.runInNewContext(source.slice(start, end) + '\nselectSourceTab(target);', {
+    isMcpTab, target, activeSourceId: 'a', view: { type: isMcpTab ? 'mcp' : 'browse' },
+    useCallback: callback => callback, SESSION_STORE: store,
     gridRef: { current: { scrollTop: 30 } }, setActiveSourceId(id) { selected = id },
-    setMcpsOpen(value) { closed = value === false },
     scrollActiveTabIntoView() {}, scrollContentToTop() { reset = true },
   })
-  return { store, reset, selected, closed }
+  return { store, reset, selected }
 }
 
 test('returning from MCP to the same source preserves its position; clicking the active source still returns to top', () => {
   const returned = clickSource(true, 'a')
   assert.equal(returned.reset, false)
+  assert.equal(returned.selected, 'a')
   assert.equal(returned.store.scrollTops.a, 560)
   const repeated = clickSource(false, 'a')
   assert.equal(repeated.reset, true)
@@ -95,7 +93,6 @@ test('returning from MCP to the same source preserves its position; clicking the
 test('switching from MCP to another source cannot overwrite the previous source with MCP scrollTop', () => {
   const returned = clickSource(true, 'b')
   assert.equal(returned.selected, 'b')
-  assert.equal(returned.closed, true, 'the same pointer action closes the MCP view')
   assert.equal(returned.store.scrollTops.a, 560)
   assert.equal(returned.store.scrollTops.b, 920)
   assert.equal(clickSource(false, 'b').store.scrollTops.a, 30, 'ordinary source switching still saves the outgoing position')

@@ -20,7 +20,7 @@ const h = (type, props, ...children) => ({ type, props, children })
 
 test('opening management keeps the shared browser shell and stores it as the source view', () => {
   const store = { view: { type: 'browse', sourceId: 'a' }, activeSourceId: 'a', rows: {},
-    state: { sources: [], plugins: [] }, query: '', filter: 'all', sortBy: 'default' }
+    state: { sources: [], plugins: [] }, sourceViews: {}, query: '', filter: 'all', sortBy: 'default' }
   const slots = []
   let cursor = 0
   const context = {
@@ -52,6 +52,13 @@ test('opening management keeps the shared browser shell and stores it as the sou
   tree = render()
   assert.equal(browse(tree).props.view.type, 'manage')
   assert.equal(browse(tree).props.view.pluginName, 'installed')
+  const sourceView = store.view
+  const mcpView = { type: 'mcp' }
+  browse(tree).props.setView(mcpView)
+  browse(render()).props.openManage(record, mcpView, 'connectors', 'server')
+  assert.equal(store.view.type, 'manage')
+  assert.equal(store.view.returnView, mcpView)
+  assert.equal(store.sourceViews.a, sourceView)
   // Management is rendered by BrowseView alongside its existing top bar.
   const manageCall = nodes.find(node => node.type === 'CallExpression' && node.callee.name === 'h' && node.arguments[0]?.name === 'ManagePage')
   assert.ok(manageCall.start > func('BrowseView').start && manageCall.end < func('BrowseView').end)
@@ -99,27 +106,14 @@ test('the installed view lists a cross-listed plugin once, under its original ma
   assert.equal(groups[0].plugins.length, 1)
 })
 
-test('management opened from MCP returns to MCP with the original source view intact', () => {
-  const localOpen = nodes.filter(node => node.type === 'VariableDeclarator' && node.id.name === 'openManage')[1]
-  const returnView = { type: 'detail', sourceId: 'a', plugin: { name: 'other' } }
-  const record = { name: 'example' }
-  let args, mcpVisible = true
-  vm.runInNewContext('(' + code(localOpen.init) + ')(record, null, "connectors", "server")', {
-    record, mcpsOpen: true, view: returnView,
-    setMcpsOpen(value) { mcpVisible = value }, openManageView(...values) { args = values },
-  })
-  assert.equal(mcpVisible, false)
-  assert.equal(args[1], returnView)
-  assert.equal(args[2], 'connectors')
-  assert.equal(args[4], true)
-  const view = { type: 'manage', returnView, returnToMcp: true }
+test('Back from MCP management restores the same MCP view', () => {
+  const returnView = { type: 'mcp', expandedServers: new Set(['owner::server']) }
+  const view = { type: 'manage', returnView }
   let next
   vm.runInNewContext('(' + code(declaration('closeManage').init) + ')()', {
     view, SESSION_STORE: { view }, activeSourceId: 'a', setView(value) { next = value },
-    setMcpsOpen(value) { mcpVisible = value },
   })
   assert.equal(next, returnView)
-  assert.equal(mcpVisible, true)
 })
 
 test('installing inside details keeps that page; explicit management renders under the shared shell', () => {

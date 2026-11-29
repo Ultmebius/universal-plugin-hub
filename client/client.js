@@ -699,7 +699,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	/* 24px inset, matching the list's own padding. The bar is not a scroll
 	   container, so it carries no scrollbar reserve of its own; the list's
 	   symmetric gutter below keeps the two on one axis instead. */
-	padding: 14px 24px 10px 24px;
+	padding: 14px 24px 0;
 	background: var(--cpm-bg);
 	width: 100%;
 	box-sizing: border-box;
@@ -1112,9 +1112,8 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 .cpm-grid, .cpm-grid-container {
 	flex: 1;
 	overflow-y: auto;
-	/* The top bar's last row already ends ~10px above the rule under it, so the
-	   full 16px grid inset left the first card floating well clear of it. */
-	padding: 10px 24px 28px 24px;
+	/* The first row's inset scrolls away with the content. */
+	padding: 20px 24px 28px;
 	box-sizing: border-box;
 	width: 100%;
 	/* Reserve the scrollbar track on every list surface. Centered columns are
@@ -1394,7 +1393,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 .cpm-detail {
 	flex: 1;
 	overflow-y: auto;
-	padding: 11px 24px 28px 24px;
+	padding: 21px 24px 28px;
 	width: 100%;
 	display: flex;
 	flex-direction: column;
@@ -1679,7 +1678,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 .cpm-manage {
 	flex: 1;
 	overflow-y: auto;
-	padding: 11px 24px 28px 24px;
+	padding: 21px 24px 28px;
 	width: 100%;
 	background: var(--cpm-bg);
 	display: flex;
@@ -6958,6 +6957,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	const SESSION_STORE = {
 		view: { type: "browse" },
 		sourceViews: {},
+		mcpView: { type: "mcp", expandedServers: new Set() },
 		browseSortSnapshots: Object.create(null),
 		query: "",
 		installedFilterSources: new Set(),
@@ -6968,12 +6968,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		scrollTops: {},
 		scrollTop: 0,
 		tabsScrollLeft: null,
-		// Survives the BrowseView unmount caused by opening the manage page, so
-		// returning from a plugin's MCP page lands back on the MCP tab.
-		mcpsOpen: false,
-		// Same reason: the MCP tab only renders when `mcps.length > 0`, so an
-		// empty first render after Back dropped it for a frame and Anthropic
-		// took the leftmost slot, producing a visible tab-bar jump.
+		// Keep the server catalog available for the first render on return.
 		mcps: null,
 	};
 
@@ -6998,10 +6993,9 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 
 		const setView = useCallback((v) => {
 			SESSION_STORE.view = v;
-			if (!SESSION_STORE.sourceViews) SESSION_STORE.sourceViews = {};
-			const sId = (v && v.sourceId) || SESSION_STORE.activeSourceId;
-			if (sId) {
-				SESSION_STORE.sourceViews[sId] = v;
+			if (v.type !== "mcp" && v.returnView?.type !== "mcp") {
+				const sourceId = v.sourceId || SESSION_STORE.activeSourceId;
+				if (sourceId) SESSION_STORE.sourceViews[sourceId] = v;
 			}
 			setViewRaw(v);
 		}, []);
@@ -7010,9 +7004,8 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			SESSION_STORE.activeSourceId = newSourceId;
 			setActiveSourceIdRaw(newSourceId);
 			const targetView = SESSION_STORE.sourceViews[newSourceId] || { type: "browse", sourceId: newSourceId };
-			SESSION_STORE.view = targetView;
-			setViewRaw(targetView);
-		}, []);
+			setView(targetView);
+		}, [setView]);
 
 		const setQuery = useCallback((q) => {
 			SESSION_STORE.query = q;
@@ -7348,28 +7341,22 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			refreshState();
 		}, [refreshState]);
 
-		// The plugin panel itself is being closed (MarketApp unmounts). Reset
-		// the scroll memory so a fresh open of the panel starts at the top —
-		// the user explicitly wants panel close/reopen to reset scroll. This
-		// does NOT run when opening management inside BrowseView, so returning
-		// from manage still restores the saved position.
+		// Marketplace lists and the tab strip start fresh on panel reopen.
+		// The current view and its own scroll positions survive the unmount.
 		useEffect(() => {
 			SESSION_STORE.panelUnmounting = false;
 			return () => {
 				SESSION_STORE.panelUnmounting = true;
 				if (SESSION_STORE.scrollTops) SESSION_STORE.scrollTops = {};
 				SESSION_STORE.tabsScrollLeft = null;
-				// Closing the panel is a fresh start: reopen on the plugin list,
-				// not on whichever MCP tab happened to be active.
-				SESSION_STORE.mcpsOpen = false;
 			};
 		}, []);
 
-		const openManage = useCallback((record, fromView, tab, connector, returnToMcp = false) => {
+		const openManage = useCallback((record, fromView, tab, connector) => {
 			if (!record) return;
 			setView({ type: "manage", sourceId: activeSourceId, pluginName: record.name,
 				initialTab: tab || null, initialConnector: connector || null,
-				returnView: returnToMcp || fromView?.type === "detail" ? fromView : undefined, returnToMcp });
+				returnView: fromView?.type === "mcp" || fromView?.type === "detail" ? fromView : undefined });
 		}, [activeSourceId, setView]);
 
 		return h("div", {
@@ -7981,13 +7968,13 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	}
 
 	// ────────────────────────────── Browse & Detail Container ──────────────────────────────
-	function McpOverview({ serverRows, pluginRows }) {
-		const rootRef = useRef(null);
+	function McpOverview({ serverRows, pluginRows, containerRef, scrollState, maskClass, updateMask, suspendHover }) {
 		const serverRef = useRef(null);
 		const [reservedHeight, setReservedHeight] = useState(0);
 		const reserveSpace = serverRows.length > 0 && pluginRows.length > 0;
+		useRememberedDetailScroll("overview", containerRef, scrollState, updateMask);
 		useSafeLayoutEffect(() => {
-			const viewport = rootRef.current?.parentElement;
+			const viewport = containerRef.current;
 			const server = serverRef.current;
 			if (!viewport || !reserveSpace || !server) { setReservedHeight(0); return; }
 			// A window resize and the observer's own viewport callback describe the
@@ -7999,7 +7986,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 				frame = requestAnimationFrame(() => { frame = 0; measure(); });
 			};
 			const measure = () => {
-				const style = getComputedStyle(viewport);
+				const style = window.getComputedStyle(viewport);
 				const available = viewport.clientHeight - (parseFloat(style.paddingTop) || 0) - (parseFloat(style.paddingBottom) || 0);
 				// Anchor the plugin section's top edge to the midpoint. Only the
 				// server section's actual, current height may push it down; never
@@ -8017,19 +8004,26 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 				observer?.disconnect();
 				window.removeEventListener("resize", schedule);
 			};
-		}, [reserveSpace]);
-		return h("div", { ref: rootRef, className: "cpm-mcp-overview", style: { position: "relative", maxWidth: "var(--cpm-grid-width)", margin: "0 auto", width: "100%" } },
-			serverRows.length > 0 && h("section", { className: "cpm-mcp-user-section", style: { display: "flow-root", minHeight: reserveSpace ? reservedHeight : undefined } },
-				// Measure the intrinsic content, not the section with minHeight applied:
-				// expansion can push the next section down, and collapse can release it.
-				h("div", { ref: serverRef, style: { display: "flow-root" } },
-					h("div", { style: { fontSize: 14, fontWeight: 700, color: "var(--cpm-text)", margin: "8px 4px 12px" } }, "服务器"),
-					h("div", { style: { borderRadius: 16, border: "1px solid var(--cpm-border)", background: "var(--cpm-card-bg)", overflow: "hidden" } }, serverRows),
+		}, [containerRef, reserveSpace]);
+		return h("div", {
+			ref: containerRef,
+			className: "cpm-grid-container" + maskClass,
+			onWheelCapture: suspendHover,
+			onScroll: () => { suspendHover(); updateMask(); },
+		},
+			serverRows.length === 0 && pluginRows.length === 0 && h("div", { className: "cpm-empty", style: { textAlign: "center", padding: "40px 16px" } }, "还没有添加 MCP，点右上角「添加」→「添加 MCP」"),
+			h("div", { className: "cpm-mcp-overview", style: { position: "relative", maxWidth: "var(--cpm-grid-width)", margin: "0 auto", width: "100%" } },
+				serverRows.length > 0 && h("section", { className: "cpm-mcp-user-section", style: { display: "flow-root", minHeight: reserveSpace ? reservedHeight : undefined } },
+					// The wrapper stays at its intrinsic height as tools expand and collapse.
+					h("div", { ref: serverRef, style: { display: "flow-root" } },
+						h("div", { style: { fontSize: 14, fontWeight: 700, color: "var(--cpm-text)", margin: "8px 4px 12px" } }, "服务器"),
+						h("div", { style: { borderRadius: 16, border: "1px solid var(--cpm-border)", background: "var(--cpm-card-bg)", overflow: "hidden" } }, serverRows),
+					),
 				),
-			),
-			pluginRows.length > 0 && h("section", { className: "cpm-mcp-plugin-section", style: { display: "flow-root" } },
-				h("div", { style: { fontSize: 14, fontWeight: 700, color: "var(--cpm-text)", margin: "22px 4px 12px" } }, "来自插件"),
-				h("div", { style: { borderRadius: 16, border: "1px solid var(--cpm-border)", background: "var(--cpm-card-bg)", overflow: "hidden" } }, pluginRows),
+				pluginRows.length > 0 && h("section", { className: "cpm-mcp-plugin-section", style: { display: "flow-root" } },
+					h("div", { style: { fontSize: 14, fontWeight: 700, color: "var(--cpm-text)", margin: "22px 4px 12px" } }, "来自插件"),
+					h("div", { style: { borderRadius: 16, border: "1px solid var(--cpm-border)", background: "var(--cpm-card-bg)", overflow: "hidden" } }, pluginRows),
+				),
 			),
 		);
 	}
@@ -8083,7 +8077,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		refreshState,
 		patchPluginInState,
 		showToast,
-		openManage: openManageView,
+		openManage,
 		onInstalled,
 		isDark,
 		query,
@@ -8121,6 +8115,8 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		const localSource = state.sources.find((s) => s.id === "local");
 		const hasLocalPlugins = typeof localSource?.pluginCount === "number" ? localSource.pluginCount > 0 : (rows?.local?.length || 0) > 0;
 		const ensureActiveSource = useCallback((sources) => {
+			const currentView = SESSION_STORE.view;
+			if (currentView.type === "mcp" || currentView.returnView?.type === "mcp") return;
 			const visibleSources = sources.filter((s) => s.id !== "local" || hasLocalPlugins);
 			const selectedId = SESSION_STORE.activeSourceId;
 			if (visibleSources.some((s) => s.id === selectedId)) return;
@@ -8130,15 +8126,8 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		useSafeLayoutEffect(() => { ensureActiveSource(state.sources); }, [state.sources, ensureActiveSource]);
 		const [mcpDialog, setMcpDialog] = useState(false);
 		const [mcps, setMcps] = useState(() => SESSION_STORE.mcps || []);
-		const [mcpsOpen, setMcpsOpenRaw] = useState(() => !!SESSION_STORE.mcpsOpen);
-		const setMcpsOpen = useCallback((v) => {
-			SESSION_STORE.mcpsOpen = v;
-			setMcpsOpenRaw(v);
-		}, []);
-		const openManage = (record, fromView, tab, connector) => {
-			setMcpsOpen(false);
-			openManageView(record, mcpsOpen ? view : fromView, tab, connector, mcpsOpen);
-		};
+		const mcpsOpen = view.type === "mcp";
+		const isMcpTab = mcpsOpen || view.returnView?.type === "mcp";
 		const [editMcp, setEditMcp] = useState(null);
 		// Plugin name when the editor was opened from a plugin-provided server;
 		// null means the editor targets a user-added MCP.
@@ -8154,7 +8143,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			}
 			return initial;
 		});
-		const [globalExpanded, setGlobalExpanded] = useState({});
+		const [globalExpanded, setGlobalExpanded] = useState(() => SESSION_STORE.mcpView.expandedServers);
 		const [globalHoveredTool, closeGlobalHover, globalHover] = useHoverPreview();
 		useEffect(() => { closeGlobalHover(); }, [mcpsOpen, view?.type, closeGlobalHover]);
 
@@ -8202,6 +8191,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			}).filter((c) => typeof c.name === "string" && c.name.trim())
 		), [state.plugins]);
 		const hasMcps = mcps.some((m) => m?.name) || pluginMcpRows.length > 0;
+		const showMcpTab = hasMcps || isMcpTab;
 
 		const loadGlobalTools = useCallback((owner, connectorName, forceFresh = false, options = {}) => (
 			runMcpToolsLoad({
@@ -8294,11 +8284,13 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 				...mcps.map(row => ({ owner: "user-mcp", name: row.name, connected: row.enabled === true, revision: JSON.stringify(row) })),
 			], autoLoadGlobalTools);
 
-			const toggleGlobalExpand = useCallback((owner, connectorName) => {
+		const toggleGlobalExpand = useCallback((owner, connectorName) => {
 			const key = `${owner}::${connectorName}`;
-			const willExpand = !globalExpanded[key];
-			setGlobalExpanded((prev) => ({ ...prev, [key]: willExpand }));
-			}, [globalExpanded]);
+			const expanded = new Set(SESSION_STORE.mcpView.expandedServers);
+			if (!expanded.delete(key)) expanded.add(key);
+			SESSION_STORE.mcpView.expandedServers = expanded;
+			setGlobalExpanded(expanded);
+		}, []);
 
 		const toggleGlobalTool = useCallback(async (owner, connectorName, toolName) => {
 			const key = `${owner}::${connectorName}`;
@@ -8339,7 +8331,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			const serverEnabled = canEdit ? connected : conn?.enabled === true;
 			const enabled = Object.prototype.hasOwnProperty.call(optimisticMcp, key) ? optimisticMcp[key] : serverEnabled;
 			const toggling = pendingMcpToggles[key] === true;
-			const isExpanded = !!globalExpanded[key];
+			const isExpanded = globalExpanded.has(key);
 			const info = globalToolData[key];
 			const toolsList = info?.tools || [];
 			const disabledTools = info?.disabledTools || [];
@@ -8403,7 +8395,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			// Buttons inside the row keep their own handlers.
 			const onRowClick = canEdit ? undefined : (e) => {
 				if (e.target.closest("button, .cpm-mcp-tools-panel")) return;
-				if (record) openManage(record, { type: "browse", sourceId: activeSourceId }, "connectors");
+				if (record) openManage(record, view, "connectors");
 			};
 
 			return h("div", {
@@ -8481,6 +8473,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		const installedByName = useMemo(() => new Map(state.plugins.map(plugin => [plugin.name, plugin])), [state.plugins]);
 		const resolveMarketplaceIcon = useMemo(() => createMarketplaceIconResolver(installedByName, state.sources), [installedByName, state.sources]);
 		const gridRef = useRef(null);
+		const mcpGridRef = useRef(null);
 		const detailContainerRef = useRef(null);
 		const tabsRef = useRef(null);
 		const tabRefs = useRef({});
@@ -8553,7 +8546,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		}, []);
 
 		const updateGridMask = useCallback(() => {
-			const el = gridRef.current;
+			const el = mcpGridRef.current || gridRef.current;
 			if (!el) return;
 			const maxScroll = el.scrollHeight - el.clientHeight;
 			setGridMaskClass(maxScroll > 4 && el.scrollTop < maxScroll - 4 ? " mask-bottom" : "");
@@ -8670,8 +8663,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			closePluginHover();
 		}, [activeSourceId, view?.type]);
 
-		const activeTabId = mcpsOpen ? "__mcps" : activeSourceId;
-		const prevSourceRef = useRef(activeSourceId);
+		const activeTabId = isMcpTab ? "__mcps" : activeSourceId;
 		const prevTabIdRef = useRef(activeTabId);
 		const pendingRevealTabRef = useRef(null);
 		const didRestoreTabScrollRef = useRef(false);
@@ -8722,7 +8714,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			currentTabTarget = null;
 			const saved = SESSION_STORE.tabsScrollLeft;
 			if (typeof saved === "number") {
-				if (container.scrollWidth > container.clientWidth || state.sources.length > 0 || hasMcps) {
+				if (container.scrollWidth > container.clientWidth || state.sources.length > 0 || showMcpTab) {
 					const maxScroll = Math.max(0, container.scrollWidth - container.clientWidth);
 					const restored = Math.max(0, Math.min(maxScroll, saved));
 					container.scrollLeft = restored;
@@ -8740,7 +8732,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 				return;
 			}
 			updateTabsMask();
-		}, [activeTabId, state.sources.length, hasMcps, scrollActiveTabIntoView, updateTabsMask]);
+		}, [activeTabId, state.sources.length, showMcpTab, scrollActiveTabIntoView, updateTabsMask]);
 
 		useSafeLayoutEffect(() => {
 			updateTabsMask();
@@ -8756,7 +8748,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 				observer?.disconnect();
 				window.removeEventListener("resize", onTabsResize);
 			};
-		}, [updateTabsMask, restoreOrRevealTabScroll, state.sources, hasMcps, activeSourceId, mcpsOpen, view?.type]);
+		}, [updateTabsMask, restoreOrRevealTabScroll, state.sources, showMcpTab, activeTabId, view?.type]);
 
 		useSafeLayoutEffect(() => {
 			if (view?.type === "browse" || !view?.type) {
@@ -8765,10 +8757,6 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		}, [view?.type, updateTabsMask]);
 
 		useEffect(() => {
-			if (prevSourceRef.current !== activeSourceId) {
-				prevSourceRef.current = activeSourceId;
-				setMcpsOpen(false);
-			}
 			if (prevTabIdRef.current !== activeTabId) {
 				prevTabIdRef.current = activeTabId;
 				if (tabRefs.current[activeTabId]) {
@@ -8778,7 +8766,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 					pendingRevealTabRef.current = activeTabId;
 				}
 			}
-		}, [activeSourceId, activeTabId, scrollActiveTabIntoView, setMcpsOpen]);
+		}, [activeTabId, scrollActiveTabIntoView]);
 
 		// Restore or initially reveal the active tab once on mount, and never
 		// clobber the user's current tab scroll when `state.sources` refreshes
@@ -9110,6 +9098,19 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			}
 		}, [startAutoScroll, stopAutoScroll, updateDragPosition]);
 
+		const selectSourceTab = useCallback((sourceId) => {
+			if (isMcpTab || sourceId !== activeSourceId) {
+				if (gridRef.current && view.type === "browse") {
+					SESSION_STORE.scrollTops[activeSourceId] = gridRef.current.scrollTop;
+				}
+				setActiveSourceId(sourceId);
+				return;
+			}
+			scrollActiveTabIntoView(sourceId, true);
+			SESSION_STORE.scrollTops[sourceId] = 0;
+			scrollContentToTop();
+		}, [isMcpTab, activeSourceId, view.type, setActiveSourceId, scrollActiveTabIntoView, scrollContentToTop]);
+
 		const handleTabPointerUp = useCallback((e, s) => {
 			if (dragLiveRef.current.isSnapping) return;
 			if (dragLiveRef.current.pointerId !== null && e?.pointerId !== dragLiveRef.current.pointerId) return;
@@ -9198,25 +9199,8 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 				return;
 			}
 
-			// Normal click action
-			if (!isLongPressTriggeredRef.current && s) {
-				const isBrowseView = !view || view.type === "browse";
-				if (mcpsOpen) setMcpsOpen(false);
-				if (s.id !== activeSourceId) {
-					if (gridRef.current && isBrowseView && !mcpsOpen) {
-						if (!SESSION_STORE.scrollTops) SESSION_STORE.scrollTops = {};
-						SESSION_STORE.scrollTops[activeSourceId] = gridRef.current.scrollTop;
-					}
-					setActiveSourceId(s.id);
-				} else if (!mcpsOpen) {
-					// Clicking the current source's tab scrolls its list back to the top.
-					scrollActiveTabIntoView(s.id, true);
-					if (!SESSION_STORE.scrollTops) SESSION_STORE.scrollTops = {};
-					SESSION_STORE.scrollTops[s.id] = 0;
-					scrollContentToTop();
-				}
-			}
-		}, [state.sources, activeSourceId, view, mcpsOpen, setMcpsOpen, setActiveSourceId, scrollActiveTabIntoView, scrollContentToTop, setState, showToast, stopAutoScroll, updateTabsMask, updateDragPosition]);
+			if (!isLongPressTriggeredRef.current && s) selectSourceTab(s.id);
+		}, [state.sources, selectSourceTab, setState, showToast, stopAutoScroll, updateTabsMask, updateDragPosition]);
 
 		useEffect(() => {
 			const handleWindowBlurOrCancel = () => {
@@ -9912,7 +9896,6 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			// A removal can finish after the user has switched to another tab.
 			if (SESSION_STORE.view !== view) return;
 			setView(view.returnView || { type: "browse", sourceId: activeSourceId });
-			if (view.returnToMcp) setMcpsOpen(true);
 		};
 		const openPlugin = (plugin) => {
 			closePluginHover();
@@ -9948,18 +9931,19 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 						// MCP is a fixed entry pinned ahead of the source tabs; it has no
 						// drag handlers, so it can never be reordered. It must also show
 						// when only plugin-provided servers exist — the page lists both.
-						hasMcps && h("button", {
+						showMcpTab && h("button", {
 							key: "__mcps",
 							ref: (el) => { tabRefs.current["__mcps"] = el; },
-							className: "cpm-tab" + (mcpsOpen ? " active" : ""),
+							className: "cpm-tab" + (isMcpTab ? " active" : ""),
 							onClick: () => {
 								if (isSourceBrowse && gridRef.current) {
 									if (!SESSION_STORE.scrollTops) SESSION_STORE.scrollTops = {};
 									SESSION_STORE.scrollTops[activeSourceId] = gridRef.current.scrollTop;
 								}
 								stopScrollTopAnim();
-								setMcpsOpen(true); refreshMcps();
-								if (typeof mcpsOpen === "boolean" && mcpsOpen && typeof scrollActiveTabIntoView === "function") scrollActiveTabIntoView("__mcps", true);
+								setView(SESSION_STORE.mcpView);
+								refreshMcps();
+								if (isMcpTab) scrollActiveTabIntoView("__mcps", true);
 							},
 						}, h("span", null, "MCP")),
 						state.sources.map((s, idx) => {
@@ -9995,7 +9979,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 							return h("button", {
 								key: s.id,
 								ref: (el) => { tabRefs.current[s.id] = el; },
-								className: "cpm-tab" + (s.id === activeSourceId && !mcpsOpen ? " active" : "") + tabClassExtra,
+								className: "cpm-tab" + (s.id === activeSourceId && !isMcpTab ? " active" : "") + tabClassExtra,
 								style: tabTransform ? { transform: tabTransform } : undefined,
 								onPointerDown: (e) => handleTabPointerDown(e, s, idx),
 								onPointerMove: handleTabPointerMove,
@@ -10006,7 +9990,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 								},
 								onContextMenu: (e) => e.preventDefault(),
 								onMouseDown: (e) => e.preventDefault(),
-								onClick: () => setMcpsOpen(false),
+								onClick: (e) => { if (e.detail === 0) selectSourceTab(s.id); },
 							},
 								h("span", null, s.name),
 								!s.virtual && h("span", {
@@ -10272,36 +10256,33 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 					],
 			),
 
-			isBrowse && mcpsOpen && h("div", {
-				ref: gridRef,
-				className: "cpm-grid-container" + gridMaskClass,
-				onWheelCapture: globalHover.suspend,
-				onScroll: () => { globalHover.suspend(); updateGridMask(); },
-			},
-					!hasMcps && h("div", { className: "cpm-empty", style: { textAlign: "center", padding: "40px 16px" } }, "还没有添加 MCP，点右上角「添加」→「添加 MCP」"),
-					h(McpOverview, {
-						serverRows: mcps.map((m, i) => renderMcpServerRow({
-							owner: "user-mcp",
-							row: m,
-							name: m.name,
-							transport: m.transport,
-							connected: m.enabled === true,
-							canEdit: true,
-							first: i === 0,
-						})),
-						pluginRows: pluginMcpRows.map((r, i) => renderMcpServerRow({
-							owner: r.owner,
-							record: r.record,
-							plugin: r.record,
-							name: r.name,
-							transport: r.type,
-							connected: r.connected,
-							conn: r.conn,
-							canEdit: false,
-							first: i === 0,
-						})),
-					}),
-			),
+			mcpsOpen && h(McpOverview, {
+				containerRef: mcpGridRef,
+				scrollState: view,
+				maskClass: gridMaskClass,
+				updateMask: updateGridMask,
+				suspendHover: globalHover.suspend,
+				serverRows: mcps.map((m, i) => renderMcpServerRow({
+					owner: "user-mcp",
+					row: m,
+					name: m.name,
+					transport: m.transport,
+					connected: m.enabled === true,
+					canEdit: true,
+					first: i === 0,
+				})),
+				pluginRows: pluginMcpRows.map((r, i) => renderMcpServerRow({
+					owner: r.owner,
+					record: r.record,
+					plugin: r.record,
+					name: r.name,
+					transport: r.type,
+					connected: r.connected,
+					conn: r.conn,
+					canEdit: false,
+					first: i === 0,
+				})),
+			}),
 
 			globalHoveredTool && isBrowse && mcpsOpen && h(McpToolPopover, {
 				hovered: globalHoveredTool,
@@ -10342,7 +10323,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 						setRows((prev) => ({ ...prev, [newSourceId]: market.plugins }));
 						setState((prev) => prev.sources.some((source) => source.id === newSourceId)
 							? prev : { ...prev, sources: [...prev.sources, market.source] });
-						if (newSourceId !== activeSourceId) setActiveSourceId(newSourceId);
+						if (isMcpTab || newSourceId !== activeSourceId) setActiveSourceId(newSourceId);
 						void refreshState({ quiet: true });
 						return;
 					}
@@ -10366,7 +10347,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 								}
 							} catch {}
 						};
-						if (newSourceId !== activeSourceId) setActiveSourceId(newSourceId);
+						if (isMcpTab || newSourceId !== activeSourceId) setActiveSourceId(newSourceId);
 						// A tab that is already active has no effect to re-run for the
 						// same id, and the Skills tab has no browse effect at all, so
 						// both need the load here. A newly opened market tab refetches
@@ -10384,7 +10365,8 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 				onSaved: async () => {
 					await refreshMcps();
 					await refreshState();
-					setMcpsOpen(true);
+					if (browseUnmountedRef.current) return;
+					if (SESSION_STORE.view === view) setView(SESSION_STORE.mcpView);
 					setMcpDialog(false);
 					setEditMcp(null);
 					setEditMcpOwner(null);

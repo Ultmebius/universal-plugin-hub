@@ -50,6 +50,7 @@ test('the browse fade is measured before paint and follows resized content witho
   const scroller = { scrollTop: 0, scrollHeight: 900, clientHeight: 400, children: [{}] }
   const context = {
     gridRef: { current: scroller },
+    mcpGridRef: { current: null },
     setGridMaskClass: value => { mask = value },
     useCallback: callback => callback,
     useSafeLayoutEffect: callback => layouts.push(callback),

@@ -430,12 +430,9 @@ test('opening panel silently background-refreshes enabled MCPs with 60s cooldown
     const treeSilentFail = JSON.stringify(renderer.toJSON())
     assert.doesNotMatch(treeSilentFail, /刷新失败|Connection refused/, 'background refresh failure with cached tools must stay completely silent')
 
-    // Expand user-stdio row again before testing topbar manual refresh
+    // The expanded row survives reopening and background refresh.
     const expandBeforeManual = renderer.root.findAll((n) => n.type === 'button' && n.props.className === 'cpm-mcp-expand')[0]
-    await h.act(async () => {
-      expandBeforeManual.props.onClick({ stopPropagation() {} })
-      await new Promise((r) => setTimeout(r, 20))
-    })
+    assert.equal(expandBeforeManual.props['aria-expanded'], true)
 
     // 4. Manual topbar refresh on MCP tab -> forces ?fresh=1 for all enabled MCPs, skips /market/refresh, preserves expanded list while loading, shows inline warning + Toast on partial failure
     let releaseDeferred
@@ -523,7 +520,7 @@ test('opening panel silently background-refreshes enabled MCPs with 60s cooldown
     const marketTabBtn = renderer.root.findAll((n) => n.type === 'button' && String(n.props.className || '').includes('cpm-tab') && n.findAll((c) => c.children?.includes?.('Official')).length > 0)[0]
     assert.ok(marketTabBtn)
     await h.act(async () => {
-      marketTabBtn.props.onClick()
+      marketTabBtn.props.onClick({ detail: 0 })
       await new Promise((r) => setTimeout(r, 20))
     })
     const freshBeforeMarketBtn = freshRequests.length
@@ -679,7 +676,7 @@ test('cold start with empty localStorage displays disk cache and still schedules
     // Now test DetailView toggle OFF -> ON syncs cooldown and refreshes stdio connector even within 60s
     const officialTabBtn = renderer.root.findAll((n) => n.type === 'button' && String(n.props.className || '').includes('cpm-tab') && n.findAll((c) => c.children?.includes?.('Official')).length > 0)[0]
     await h.act(async () => {
-      officialTabBtn.props.onClick()
+      officialTabBtn.props.onClick({ detail: 0 })
       await new Promise((r) => setTimeout(r, 30))
     })
     const cardB = renderer.root.findAll((n) => n.props?.className === 'cpm-card').find((c) => c.findAll((x) => x.children?.includes?.('Plug B')).length > 0)
