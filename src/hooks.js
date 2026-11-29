@@ -874,6 +874,8 @@ export function attachPluginHooksRuntime(hostCtx, options = {}) {
     ? options.stderrSummaryMaxChars
     : DEFAULT_STDERR_SUMMARY_MAX_CHARS
 
+  const MAX_PENDING_SESSIONS = 256
+  const MAX_PENDING_SESSION_CONTEXTS = 64
   const detached = createDetachedRuns()
   const agentsBySessionId = new Map()
   const subagentChildren = new Map()
@@ -885,6 +887,9 @@ export function attachPluginHooksRuntime(hostCtx, options = {}) {
   const lastWorkdirBySession = new Map()
   const compactionState = new Map()
   const pendingPreToolContexts = new Map()
+  const pendingSessionContexts = new Map()
+  const pendingStartHooks = new Map()
+  const disposedAgents = new WeakSet()
   const unsupportedWarnings = new Set()
   let handlerSeq = 0
 
@@ -897,6 +902,80 @@ export function attachPluginHooksRuntime(hostCtx, options = {}) {
     if (!Array.isArray(texts) || texts.length === 0) return undefined
     const content = texts.map((text) => ({ type: 'text', text }))
     return createUserMessageFn({ content, source: CONTEXT_SOURCE })
+  }
+
+  function sessionKeyFor(agent, session = agent?.session) {
+    return session?.header?.id || session?.id || agent?.id || ''
+  }
+
+  function queueSessionContext(sessionKey, msg, agent) {
+    if (!sessionKey || !msg || !agent || disposedAgents.has(agent)) return
+    let queue = pendingSessionContexts.get(sessionKey)
+    if (!queue) {
+      while (pendingSessionContexts.size >= MAX_PENDING_SESSIONS) {
+        const oldestKey = pendingSessionContexts.keys().next().value
+        if (oldestKey === undefined) break
+        pendingSessionContexts.delete(oldestKey)
+      }
+      queue = []
+      pendingSessionContexts.set(sessionKey, queue)
+    }
+    while (queue.length >= MAX_PENDING_SESSION_CONTEXTS) queue.shift()
+    queue.push(msg)
+  }
+
+  function takePendingSessionContexts(sessionKey) {
+    if (!sessionKey) return []
+    const queue = pendingSessionContexts.get(sessionKey)
+    if (!queue || queue.length === 0) return []
+    pendingSessionContexts.delete(sessionKey)
+    return queue
+  }
+
+  function trackStartHook(sessionKey, promise) {
+    if (!sessionKey || !promise) return
+    let set = pendingStartHooks.get(sessionKey)
+    if (!set) {
+      set = new Set()
+      pendingStartHooks.set(sessionKey, set)
+    }
+    let settled = false
+    let tracked
+    const cleanup = () => {
+      settled = true
+      const current = pendingStartHooks.get(sessionKey)
+      if (!current) return
+      current.delete(tracked)
+      if (current.size === 0) pendingStartHooks.delete(sessionKey)
+    }
+    tracked = Promise.resolve(promise).then(cleanup, cleanup)
+    if (!settled) set.add(tracked)
+  }
+
+  async function waitForPendingStartHooks(sessionKey, signal) {
+    if (!sessionKey || signal?.aborted) return
+    while (!signal?.aborted) {
+      const set = pendingStartHooks.get(sessionKey)
+      if (!set || set.size === 0) return
+      const snapshot = [...set]
+      let onAbort
+      let abortPromise
+      if (signal) {
+        abortPromise = new Promise((resolve) => {
+          onAbort = () => resolve()
+          signal.addEventListener('abort', onAbort, { once: true })
+        })
+      }
+      try {
+        await (abortPromise
+          ? Promise.race([Promise.all(snapshot), abortPromise])
+          : Promise.all(snapshot))
+      } finally {
+        if (signal && onAbort) {
+          signal.removeEventListener('abort', onAbort)
+        }
+      }
+    }
   }
 
   function ensureEnvFile(sessionId) {
@@ -1103,17 +1182,19 @@ export function attachPluginHooksRuntime(hostCtx, options = {}) {
       const isAsync = Boolean(hook.async || hook.asyncRewake)
 
       if (isAsync) {
+        const sessionKey = sessionKeyFor(agent, session)
         const bgRun = (async () => {
           const out = await executeSingleHandler(entry, point, payload, {
             workdir, sessionId, signal: detached.signal, envFile,
           })
+          if (detached.signal.aborted || !agent || disposedAgents.has(agent)) return
           if (opts.enableEnvFile) syncEnvFileUpdates(sessionId, envFile)
-          if (hook.asyncRewake && out.exitCode === 2 && agent && typeof agent.steer === 'function') {
+          if (hook.asyncRewake && out.exitCode === 2 && typeof agent.steer === 'function') {
             const msgText = out.stderr || out.stdout || `Background ${point} hook failed (exit 2)`
             agent.steer(createUserMessageFn({ content: [{ type: 'text', text: msgText }], source: CONTEXT_SOURCE }))
-          } else if (out.additionalContext && agent && typeof agent.inject === 'function') {
+          } else if (out.additionalContext && sessionKey) {
             const msg = contextMessageFrom([out.additionalContext])
-            if (msg) agent.inject(msg)
+            if (msg) queueSessionContext(sessionKey, msg, agent)
           }
         })().catch((err) => {
           hostCtx.logger?.warn?.(`[universal-plugin-hub] async hook "${plugin.name}" ${point} failed: ${err?.message || err}`)
@@ -1191,8 +1272,13 @@ export function attachPluginHooksRuntime(hostCtx, options = {}) {
   // 1. agent/created -> SessionStart
   on('agent/created', async ({ agent, source, signal } = {}) => {
     if (!agent?.session) return
-    const sessionId = agent.session.header?.id || agent.session.id || ''
+    const sessionId = sessionKeyFor(agent, agent.session)
     if (sessionId) {
+      const prevAgent = agentsBySessionId.get(sessionId)
+      if (prevAgent && prevAgent !== agent) {
+        sessionEnvFiles.delete(sessionId)
+        sessionEnvVars.delete(sessionId)
+      }
       agentsBySessionId.set(sessionId, agent)
       lastWorkdirBySession.set(sessionId, agent.session.header?.cwd || '')
     }
@@ -1203,26 +1289,47 @@ export function attachPluginHooksRuntime(hostCtx, options = {}) {
     const run = runPoint('SessionStart', startSource, { ...basePayload(agent.session, 'SessionStart'), source: startSource }, {
       agent, signal: ownerSignal, logTurn: false, enableEnvFile: true,
     }).then((merged) => {
-      const msg = contextMessageFrom(merged.additionalContext)
-      if (msg) agent.inject(msg)
+      if (!ownerSignal.aborted) {
+        const msg = contextMessageFrom(merged.additionalContext)
+        if (msg) queueSessionContext(sessionId, msg, agent)
+      }
     }).catch((err) => {
       hostCtx.logger?.warn?.(`[universal-plugin-hub] SessionStart hook failed: ${err?.message || err}`)
     })
     detached.track(run)
+    trackStartHook(sessionId, run)
     await run
   })
 
   // 2. agent/disposed -> SessionEnd + session state cleanup
   on('agent/disposed', ({ agent } = {}) => {
     const session = agent?.session
-    const sessionId = session?.header?.id || session?.id || ''
+    const sessionId = sessionKeyFor(agent, session)
     const envFile = sessionId ? sessionEnvFiles.get(sessionId) : undefined
     const hasEndHooks = collectMatchingHandlers('SessionEnd', 'other', { sessionId }).length > 0
 
-    const cleanup = () => {
-      if (sessionId) {
-        agentsBySessionId.delete(sessionId)
+    if (agent) disposedAgents.add(agent)
+    const isSupersededNow = Boolean(
+      sessionId && agent && agentsBySessionId.has(sessionId) && agentsBySessionId.get(sessionId) !== agent,
+    )
+    if (sessionId && !isSupersededNow) {
+      pendingSessionContexts.delete(sessionId)
+      pendingStartHooks.delete(sessionId)
+      // Detach captured envFile immediately so a recreated agent allocates its own file.
+      if (!envFile || sessionEnvFiles.get(sessionId) === envFile) {
         sessionEnvFiles.delete(sessionId)
+      }
+    }
+
+    const cleanup = () => {
+      const superseded = Boolean(
+        sessionId && agent && agentsBySessionId.has(sessionId) && agentsBySessionId.get(sessionId) !== agent,
+      )
+      if (sessionId && !superseded) {
+        agentsBySessionId.delete(sessionId)
+        if (!envFile || sessionEnvFiles.get(sessionId) === envFile) {
+          sessionEnvFiles.delete(sessionId)
+        }
         sessionEnvVars.delete(sessionId)
         onceExecuted.delete(sessionId)
         lastWorkdirBySession.delete(sessionId)
@@ -1257,27 +1364,50 @@ export function attachPluginHooksRuntime(hostCtx, options = {}) {
     )
   })
 
-  // 3. agent/pre-step -> UserPromptSubmit (strictly user-sourced messages)
-  on('agent/pre-step', async ({ agent, messages, turn, signal } = {}, next) => {
+  // 3. agent/pre-step -> flush buffered SessionStart/SubagentStart/async contexts + UserPromptSubmit
+  on('agent/pre-step', async ({ agent, messages, turn, step, signal } = {}, next) => {
+    const session = agent?.session
+    const sessionKey = sessionKeyFor(agent, session)
     const list = Array.isArray(messages) ? messages : []
     const userMessages = list.filter((m) => m?.source?.kind === 'user')
-    if (userMessages.length === 0) return next()
 
-    const promptText = extractTextContent(userMessages.flatMap((m) => m.content || []))
-    const merged = await runPoint('UserPromptSubmit', '', {
-      ...basePayload(agent?.session, 'UserPromptSubmit'),
-      prompt: promptText,
-    }, { agent, turn, signal, logTurn: true })
-
-    if (merged.decision === 'deny' || merged.stop) {
-      return { kind: 'reject' }
+    if (sessionKey && pendingStartHooks.has(sessionKey)) {
+      await waitForPendingStartHooks(sessionKey, signal)
     }
+    if (signal?.aborted) return next()
+
+    let promptContextMsg
+    if (userMessages.length > 0) {
+      const promptText = extractTextContent(userMessages.flatMap((m) => m.content || []))
+      const merged = await runPoint('UserPromptSubmit', '', {
+        ...basePayload(session, 'UserPromptSubmit'),
+        prompt: promptText,
+      }, { agent, turn, signal, logTurn: true })
+
+      if (merged.decision === 'deny' || merged.stop) {
+        return { kind: 'reject' }
+      }
+      promptContextMsg = contextMessageFrom(merged.additionalContext)
+    }
+
     const downstream = await next()
-    const ours = contextMessageFrom(merged.additionalContext)
-    if (!ours || downstream?.kind !== 'enter') return downstream
+    if (signal?.aborted || downstream?.kind !== 'enter') return downstream
+
+    const downstreamMessages = Array.isArray(downstream.messages) ? downstream.messages : []
+    // Preserve DSH agent-loop's empty-initial-step short-circuit (step === 1 with zero admitted messages)
+    // while still flushing on any real step (non-empty downstream messages, or step > 1 after tool calls).
+    // DSH always supplies 1-based `step`; missing `step` with empty downstreamMessages conservatively skips flushing.
+    const canFlushBuffered = downstreamMessages.length > 0 || (Number.isSafeInteger(step) && step > 1)
+    const buffered = canFlushBuffered && sessionKey ? takePendingSessionContexts(sessionKey) : []
+
+    if (buffered.length === 0 && !promptContextMsg) return downstream
     return {
       ...downstream,
-      messages: [...(Array.isArray(downstream.messages) ? downstream.messages : []), ours],
+      messages: [
+        ...buffered,
+        ...downstreamMessages,
+        ...(promptContextMsg ? [promptContextMsg] : []),
+      ],
     }
   })
 
@@ -1471,21 +1601,25 @@ export function attachPluginHooksRuntime(hostCtx, options = {}) {
   on('subagent/start', (info = {}) => {
     const child = resolveOptionalService(hostCtx, 'agents')?.get?.(info.id)
     if (child !== undefined) subagentChildren.set(info.runId, child)
+    const childKey = child ? sessionKeyFor(child, child.session) : ''
     const rawType = info.agentType || info.provider || child?.session?.header?.agentPreset
     const agentType = rawType || 'general-purpose'
     const subjects = rawType && rawType !== 'general-purpose' ? [rawType, 'general-purpose'] : ['general-purpose']
-    detached.track(
-      runPoint('SubagentStart', subjects, {
-        ...basePayload(child?.session, 'SubagentStart'),
-        agent_id: info.id,
-        agent_type: agentType,
-      }, { agent: child, session: child?.session, signal: detached.signal, logTurn: false }).then((merged) => {
+    const run = runPoint('SubagentStart', subjects, {
+      ...basePayload(child?.session, 'SubagentStart'),
+      agent_id: info.id,
+      agent_type: agentType,
+    }, { agent: child, session: child?.session, signal: detached.signal, logTurn: false }).then((merged) => {
+      if (!detached.signal.aborted && child && childKey) {
         const msg = contextMessageFrom(merged.additionalContext)
-        if (msg && child) child.inject(msg)
-      }).catch((err) => {
-        hostCtx.logger?.warn?.(`[universal-plugin-hub] SubagentStart hook failed: ${err?.message || err}`)
-      }),
-    )
+        if (msg) queueSessionContext(childKey, msg, child)
+      }
+    }).catch((err) => {
+      hostCtx.logger?.warn?.(`[universal-plugin-hub] SubagentStart hook failed: ${err?.message || err}`)
+    })
+    detached.track(run)
+    // Abort on agent/pre-step only unblocks the waiter without cancelling the detached hook run.
+    if (child && childKey) trackStartHook(childKey, run)
   })
 
   on('subagent/end', (info = {}) => {
@@ -1640,5 +1774,7 @@ export function attachPluginHooksRuntime(hostCtx, options = {}) {
     lastWorkdirBySession.clear()
     compactionState.clear()
     pendingPreToolContexts.clear()
+    pendingSessionContexts.clear()
+    pendingStartHooks.clear()
   }
 }

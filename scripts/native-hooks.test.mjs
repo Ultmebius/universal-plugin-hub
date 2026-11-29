@@ -645,16 +645,9 @@ test('e2e: ponytail hooks receive CLAUDE_PLUGIN_ROOT without PLUGIN_DATA, handle
   try {
     const agent = host.createAgent('agent-pony', { cwd: TEST_ROOT, sessionId: 'sess-pony' })
     await host.ctx.serial('agent/created', { agent, source: 'startup' })
-    assert.equal(agent.injected.length, 1)
-    const startText = agent.injected[0].content[0].text
-    assert.match(startText, /^PLAIN_START:/)
-    const parsedInfo = JSON.parse(startText.slice('PLAIN_START:'.length))
-    assert.equal(parsedInfo.root, store.installedDir('ponytail'))
-    assert.equal(parsedInfo.data, store.pluginDataDir('ponytail'))
-    assert.equal(parsedInfo.proj, TEST_ROOT)
-    assert.equal(parsedInfo.hasPluginData, false, 'pure Claude Code plugin must NOT get Codex PLUGIN_DATA env var')
+    assert.equal(agent.injected.length, 0, 'SessionStart must NOT enqueue onto agent.inbox.nextStep while idle')
 
-    // agent/pre-step with ONLY plugin-injected message must NOT trigger UserPromptSubmit
+    // Empty step 1 with ONLY plugin-injected message must NOT trigger UserPromptSubmit or flush SessionStart early
     const nonUserDecision = await host.ctx.waterfall('agent/pre-step', {
       agent,
       turn: 1,
@@ -663,8 +656,9 @@ test('e2e: ponytail hooks receive CLAUDE_PLUGIN_ROOT without PLUGIN_DATA, handle
       signal: new AbortController().signal,
     }, async () => ({ kind: 'enter', messages: [] }))
     assert.equal(nonUserDecision.messages.length, 0)
+    assert.equal(agent.injected.length, 0)
 
-    // Real open turn UserPromptSubmit
+    // Real open turn UserPromptSubmit flushes buffered SessionStart + prompt + UserPromptSubmit context
     agent.session.append('turn/start', { turn: 1 })
     const userMsg = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hello world' }] }
     const promptDecision = await host.ctx.waterfall('agent/pre-step', {
@@ -675,16 +669,50 @@ test('e2e: ponytail hooks receive CLAUDE_PLUGIN_ROOT without PLUGIN_DATA, handle
       signal: new AbortController().signal,
     }, async () => ({ kind: 'enter', messages: [userMsg] }))
     assert.equal(promptDecision.kind, 'enter')
-    assert.equal(promptDecision.messages.length, 2)
-    assert.equal(promptDecision.messages[1].content[0].text, 'PLAIN_PROMPT:hello world')
+    assert.equal(agent.injected.length, 0)
+    assert.equal(promptDecision.messages.length, 3)
+    const startText = promptDecision.messages[0].content[0].text
+    assert.equal(promptDecision.messages[0].source?.kind, 'hooks-claude-code')
+    assert.match(startText, /^PLAIN_START:/)
+    const parsedInfo = JSON.parse(startText.slice('PLAIN_START:'.length))
+    assert.equal(parsedInfo.root, store.installedDir('ponytail'))
+    assert.equal(parsedInfo.data, store.pluginDataDir('ponytail'))
+    assert.equal(parsedInfo.proj, TEST_ROOT)
+    assert.equal(parsedInfo.hasPluginData, false, 'pure Claude Code plugin must NOT get Codex PLUGIN_DATA env var')
+    assert.equal(promptDecision.messages[1], userMsg)
+    assert.equal(promptDecision.messages[2].content[0].text, 'PLAIN_PROMPT:hello world')
     agent.session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
 
-    // SubagentStart injection (no hook/* outside turn)
+    // Turn 2 must NOT re-inject SessionStart context
+    agent.session.append('turn/start', { turn: 2 })
+    const userMsg2 = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'second turn' }] }
+    const turn2Decision = await host.ctx.waterfall('agent/pre-step', {
+      agent,
+      turn: 2,
+      step: 1,
+      messages: [userMsg2],
+      signal: new AbortController().signal,
+    }, async () => ({ kind: 'enter', messages: [userMsg2] }))
+    assert.equal(turn2Decision.messages.length, 2)
+    assert.equal(turn2Decision.messages[0], userMsg2)
+    assert.equal(turn2Decision.messages[1].content[0].text, 'PLAIN_PROMPT:second turn')
+    agent.session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
+
+    // SubagentStart waits cleanly at child's first agent/pre-step without touching child.inbox.nextStep
     const child = host.createAgent('sub-1', { cwd: TEST_ROOT, sessionId: 'sess-sub-1' })
     host.ctx.emit('subagent/start', { id: 'sub-1', runId: 'run-1', parentSessionId: 'sess-pony' })
-    await waitUntil(() => child.injected.length >= 1)
-    assert.equal(child.injected.length, 1)
-    assert.equal(child.injected[0].content[0].text, 'SUBAGENT_CTX:sub-1')
+    const subPrompt = { role: 'user', source: { kind: 'subagent' }, content: [{ type: 'text', text: 'do child work' }] }
+    const childDecision = await host.ctx.waterfall('agent/pre-step', {
+      agent: child,
+      turn: 1,
+      step: 1,
+      messages: [subPrompt],
+      signal: new AbortController().signal,
+    }, async () => ({ kind: 'enter', messages: [subPrompt] }))
+    assert.equal(child.injected.length, 0)
+    assert.equal(childDecision.messages.length, 2)
+    assert.equal(childDecision.messages[0].content[0].text, 'SUBAGENT_CTX:sub-1')
+    assert.equal(childDecision.messages[1], subPrompt)
 
     const allEvents = agent.session.snapshotEvents()
     validateHookSessionEvents(allEvents)
@@ -962,6 +990,7 @@ test('e2e: compaction, CwdChanged, Notification, CLAUDE_ENV_FILE, once:true, asy
 
   const envCheckFile = join(REAL_TEMP, 'env-check.json')
   const onceCountFile = join(REAL_TEMP, 'once-count.txt')
+  const asyncBgMarker = join(REAL_TEMP, 'async-bg-done.txt')
   const sessionEventsFile = join(REAL_TEMP, 'session-events.jsonl')
   let capturedEnvFilePath = null
 
@@ -1003,7 +1032,7 @@ test('e2e: compaction, CwdChanged, Notification, CLAUDE_ENV_FILE, once:true, asy
               {
                 type: 'command',
                 async: true,
-                command: `node -e "process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:'PreToolUse',additionalContext:'async-bg'}}))"`,
+                command: `node -e "const fs=require('node:fs'); fs.writeFileSync(require('node:path').join(process.env.TEMP,'async-bg-done.txt'),'1'); process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:'PreToolUse',additionalContext:'async-bg'}}))"`,
               },
             ],
           },
@@ -1072,6 +1101,22 @@ test('e2e: compaction, CwdChanged, Notification, CLAUDE_ENV_FILE, once:true, asy
     assert.equal(envCheck.v, 'from_env_file')
     capturedEnvFilePath = envCheck.envFile
     assert.equal(existsSync(capturedEnvFilePath), true)
+
+    // async: true PreToolUse hook finishes without polluting agent.inbox.nextStep, then flushes into step 2
+    await waitUntil(() => existsSync(asyncBgMarker))
+    let step2AsyncMsgs = []
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      const step2Dec = await host.ctx.waterfall('agent/pre-step', {
+        agent, turn: 1, step: 2, messages: [], signal: sig,
+      }, async () => ({ kind: 'enter', messages: [] }))
+      if (step2Dec.messages.length > 0) {
+        step2AsyncMsgs = step2Dec.messages
+        break
+      }
+      await new Promise((r) => setTimeout(r, 25))
+    }
+    assert.equal(agent.injected.length, 0)
+    assert.ok(step2AsyncMsgs.some((m) => m.content?.[0]?.text === 'async-bg'))
 
     // HTTP hook allow/deny + header filtering + onFailure:block
     const globDec = await host.ctx.waterfall('tools/pre-execute', { callId: 'g1', name: 'glob', arguments: {}, agent, signal: sig }, async () => ({ kind: 'allow' }))
@@ -1163,30 +1208,43 @@ test('e2e: install/toggle/uninstall hot-reloads hooks without touching cordis.pa
 
   const host = createMockDshHost()
   const dispose = hooksMod.attachPluginHooksRuntime(host.ctx)
+  async function collectStartContexts(agent) {
+    await host.ctx.serial('agent/created', { agent, source: 'startup' })
+    assert.equal(agent.injected.length, 0, 'SessionStart must not leave message in agent.inbox.nextStep')
+    const prompt = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] }
+    const dec = await host.ctx.waterfall('agent/pre-step', {
+      agent,
+      turn: 1,
+      step: 1,
+      messages: [prompt],
+      signal: new AbortController().signal,
+    }, async () => ({ kind: 'enter', messages: [prompt] }))
+    assert.equal(agent.injected.length, 0)
+    return dec.messages
+      .filter((m) => m?.source?.kind === 'hooks-claude-code')
+      .map((m) => m.content?.[0]?.text)
+  }
+
   try {
     const a1 = host.createAgent('a1', { sessionId: 's1' })
-    await host.ctx.serial('agent/created', { agent: a1, source: 'startup' })
-    assert.equal(a1.injected[0].content[0].text, 'HI_HOT')
+    assert.deepEqual(await collectStartContexts(a1), ['HI_HOT'])
 
     // Disable -> hot-reloads immediately without cordis.patch.yml edit
     await install.togglePlugin('hot-hook', false)
     assert.equal(readFileSync(install.cordisPatchPath(), 'utf8'), patchBefore)
     const a2 = host.createAgent('a2', { sessionId: 's2' })
-    await host.ctx.serial('agent/created', { agent: a2, source: 'startup' })
-    assert.equal(a2.injected.length, 0)
+    assert.deepEqual(await collectStartContexts(a2), [])
 
     // Re-enable -> hot-reloads immediately
     await install.togglePlugin('hot-hook', true)
     const a3 = host.createAgent('a3', { sessionId: 's3' })
-    await host.ctx.serial('agent/created', { agent: a3, source: 'startup' })
-    assert.equal(a3.injected[0].content[0].text, 'HI_HOT')
+    assert.deepEqual(await collectStartContexts(a3), ['HI_HOT'])
 
     // Uninstall removes compiled JSON and stops firing
     await install.uninstallPlugin('hot-hook')
     assert.equal(existsSync(store.compiledHooksPath('hot-hook')), false)
     const a4 = host.createAgent('a4', { sessionId: 's4' })
-    await host.ctx.serial('agent/created', { agent: a4, source: 'startup' })
-    assert.equal(a4.injected.length, 0)
+    assert.deepEqual(await collectStartContexts(a4), [])
   } finally {
     await dispose()
   }
@@ -1381,5 +1439,605 @@ test('regression: sessionEnv hardening, null/undefined matcher, missing cwd fall
     host.ctx.emit('agent/disposed', { agent })
   } finally {
     await dispose()
+  }
+})
+
+// ============================================================================
+// 10. Desktop quit-inspection safety (no agent.inbox.nextStep pollution while idle)
+// ============================================================================
+
+test('regression: SessionStart/SubagentStart/async hooks never pollute idle agent.inbox.nextStep (DSH quit safety)', async () => {
+  resetHubState()
+
+  const routeWaiters = new Map()
+  const routeHits = new Map()
+
+  function waitForRouteHit(pathname) {
+    const hits = routeHits.get(pathname)
+    if (hits && hits.length > 0) return Promise.resolve(hits.shift())
+    return new Promise((resolve) => {
+      let waiters = routeWaiters.get(pathname)
+      if (!waiters) {
+        waiters = []
+        routeWaiters.set(pathname, waiters)
+      }
+      waiters.push(resolve)
+    })
+  }
+
+  function pushRouteHit(pathname, hit) {
+    const waiters = routeWaiters.get(pathname)
+    if (waiters && waiters.length > 0) {
+      waiters.shift()(hit)
+      return
+    }
+    let hits = routeHits.get(pathname)
+    if (!hits) {
+      hits = []
+      routeHits.set(pathname, hits)
+    }
+    hits.push(hit)
+  }
+
+  const server = createServer((req, res) => {
+    req.resume()
+    req.on('end', () => {
+      const pathname = new URL(req.url, 'http://127.0.0.1').pathname
+      res.setHeader('content-type', 'application/json')
+      if (pathname === '/async-tool' || pathname === '/subagent-start') {
+        let resolveFlushed
+        const flushed = new Promise((resolve) => { resolveFlushed = resolve })
+        pushRouteHit(pathname, {
+          flushed,
+          sendJson(body) {
+            res.end(JSON.stringify(body), resolveFlushed)
+          },
+        })
+        return
+      }
+      res.statusCode = 404
+      res.end('{}')
+    })
+  })
+
+  let listening = false
+  let dispose = null
+
+  try {
+    await new Promise((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(0, '127.0.0.1', () => {
+        listening = true
+        resolve()
+      })
+    })
+    const port = server.address().port
+
+    const userPromptScript = [
+      "const payload = JSON.parse(require('fs').readFileSync(0, 'utf8') || '{}');",
+      "if (String(payload.prompt || '').includes('BLOCK_ME')) {",
+      "  process.stdout.write(JSON.stringify({ decision: 'block', reason: 'blocked for test' }));",
+      '}',
+    ].join('\n')
+
+    await installTestPlugin('quit-safety', {
+      hooksConfig: {
+        hooks: {
+          SessionStart: [{
+            matcher: 'startup|resume',
+            hooks: [{
+              type: 'command',
+              command: `node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); process.stdout.write('START:' + d.source)"`,
+            }],
+          }],
+          UserPromptSubmit: [{
+            hooks: [{
+              type: 'command',
+              command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/prompt-check.js"',
+            }],
+          }],
+          PreToolUse: [{
+            matcher: 'Read',
+            hooks: [{
+              type: 'http',
+              async: true,
+              url: `http://127.0.0.1:${port}/async-tool`,
+            }],
+          }],
+          SubagentStart: [{
+            hooks: [{
+              type: 'http',
+              url: `http://127.0.0.1:${port}/subagent-start`,
+            }],
+          }],
+        },
+      },
+      files: { 'hooks/prompt-check.js': userPromptScript },
+    })
+
+    const host = createMockDshHost()
+    let hookMsgSeq = 0
+    let onHookContextMessage = null
+    dispose = hooksMod.attachPluginHooksRuntime(host.ctx, {
+      createUserMessage(msg) {
+        const created = { role: 'user', id: `q-msg-${++hookMsgSeq}`, ...msg }
+        onHookContextMessage?.(created)
+        return created
+      },
+    })
+    const hasSimulatedActiveTasks = (agents) => agents.some((a) => a.injected.length > 0)
+
+    function awaitNextHookMessage(expectedText) {
+      return new Promise((resolve) => {
+        onHookContextMessage = (created) => {
+          if (created?.content?.[0]?.text === expectedText) {
+            onHookContextMessage = null
+            resolve(created)
+          }
+        }
+      })
+    }
+
+    // 1. Opening/resuming idle sessions leaves inbox.nextStep completely empty
+    const startupAgent = host.createAgent('q-startup', { cwd: TEST_ROOT, sessionId: 'sess-q-1' })
+    const resumeAgent = host.createAgent('q-resume', { cwd: TEST_ROOT, sessionId: 'sess-q-2' })
+    await host.ctx.serial('agent/created', { agent: startupAgent, source: 'startup' })
+    await host.ctx.serial('agent/created', { agent: resumeAgent, source: 'resume' })
+    assert.equal(hasSimulatedActiveTasks([startupAgent, resumeAgent]), false)
+
+    // 2. Rejected UserPromptSubmit preserves buffered SessionStart until the next accepted turn
+    startupAgent.session.append('turn/start', { turn: 1 })
+    const blockedMsg = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'BLOCK_ME' }] }
+    const rejDec = await host.ctx.waterfall('agent/pre-step', {
+      agent: startupAgent,
+      turn: 1,
+      step: 1,
+      messages: [blockedMsg],
+      signal: new AbortController().signal,
+    }, async () => ({ kind: 'enter', messages: [blockedMsg] }))
+    assert.equal(rejDec.kind, 'reject')
+    startupAgent.session.append('turn/end', { turn: 1, reason: { kind: 'blocked' } })
+
+    startupAgent.session.append('turn/start', { turn: 2 })
+    const okMsg = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hello' }] }
+    const accDec = await host.ctx.waterfall('agent/pre-step', {
+      agent: startupAgent,
+      turn: 2,
+      step: 1,
+      messages: [okMsg],
+      signal: new AbortController().signal,
+    }, async () => ({ kind: 'enter', messages: [okMsg] }))
+    assert.equal(accDec.kind, 'enter')
+    assert.deepEqual(accDec.messages.map((m) => m.content[0].text), ['START:startup', 'hello'])
+    startupAgent.session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
+
+    // Turn 3 must not re-deliver SessionStart
+    startupAgent.session.append('turn/start', { turn: 3 })
+    const okMsg3 = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'again' }] }
+    const turn3Dec = await host.ctx.waterfall('agent/pre-step', {
+      agent: startupAgent,
+      turn: 3,
+      step: 1,
+      messages: [okMsg3],
+      signal: new AbortController().signal,
+    }, async () => ({ kind: 'enter', messages: [okMsg3] }))
+    assert.deepEqual(turn3Dec.messages.map((m) => m.content[0].text), ['again'])
+    startupAgent.session.append('turn/end', { turn: 3, reason: { kind: 'completed' } })
+
+    // 3. agent/disposed discards buffered context, ignores late callbacks, and fresh same-sessionId agent still works
+    const reusedSessId = 'sess-q-reused'
+    const victim = host.createAgent('victim-inst', { cwd: TEST_ROOT, sessionId: reusedSessId })
+    await host.ctx.serial('agent/created', { agent: victim, source: 'startup' })
+    const lateHitPromise = waitForRouteHit('/async-tool')
+    await host.ctx.waterfall('tools/pre-execute', {
+      callId: 'c-late',
+      name: 'read',
+      arguments: {},
+      agent: victim,
+      signal: new AbortController().signal,
+    }, async () => ({ kind: 'allow' }))
+    const lateHit = await lateHitPromise
+    host.removeAgent(victim.id)
+    host.ctx.emit('agent/disposed', { agent: victim })
+    lateHit.sendJson({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: 'late-should-drop' } })
+    await lateHit.flushed
+    await new Promise((r) => setImmediate(r))
+
+    // Recreate an agent with the same sessionId and confirm stale START / late-should-drop were dropped
+    const reborn = host.createAgent('reborn-inst', { cwd: TEST_ROOT, sessionId: reusedSessId })
+    const probePrompt = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'probe' }] }
+    const preCreatedProbe = await host.ctx.waterfall('agent/pre-step', {
+      agent: reborn,
+      turn: 1,
+      step: 1,
+      messages: [probePrompt],
+      signal: new AbortController().signal,
+    }, async () => ({ kind: 'enter', messages: [probePrompt] }))
+    assert.deepEqual(preCreatedProbe.messages.map((m) => m.content[0].text), ['probe'])
+
+    await host.ctx.serial('agent/created', { agent: reborn, source: 'resume' })
+    assert.equal(hasSimulatedActiveTasks([reborn]), false)
+    const freshProbe = await host.ctx.waterfall('agent/pre-step', {
+      agent: reborn,
+      turn: 2,
+      step: 1,
+      messages: [probePrompt],
+      signal: new AbortController().signal,
+    }, async () => ({ kind: 'enter', messages: [probePrompt] }))
+    assert.deepEqual(freshProbe.messages.map((m) => m.content[0].text), ['START:resume', 'probe'])
+
+    // 4. async: true hook completing while idle leaves nextStep empty and flushes on BOTH step 1 (next turn) and step 2 (mid-turn)
+    const a1Queued = awaitNextHookMessage('async-step-1')
+    const a1HitPromise = waitForRouteHit('/async-tool')
+    await host.ctx.waterfall('tools/pre-execute', {
+      callId: 'c-a1',
+      name: 'read',
+      arguments: {},
+      agent: resumeAgent,
+      signal: new AbortController().signal,
+    }, async () => ({ kind: 'allow' }))
+    const a1Hit = await a1HitPromise
+    a1Hit.sendJson({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: 'async-step-1' } })
+    await a1Hit.flushed
+    await a1Queued
+    assert.equal(resumeAgent.injected.length, 0)
+    const step1AsyncDec = await host.ctx.waterfall('agent/pre-step', {
+      agent: resumeAgent,
+      turn: 1,
+      step: 1,
+      messages: [okMsg],
+      signal: new AbortController().signal,
+    }, async () => ({ kind: 'enter', messages: [okMsg] }))
+    assert.deepEqual(step1AsyncDec.messages.map((m) => m.content[0].text), ['START:resume', 'async-step-1', 'hello'])
+
+    const a2Queued = awaitNextHookMessage('async-step-2')
+    const a2HitPromise = waitForRouteHit('/async-tool')
+    await host.ctx.waterfall('tools/pre-execute', {
+      callId: 'c-a2',
+      name: 'read',
+      arguments: {},
+      agent: resumeAgent,
+      signal: new AbortController().signal,
+    }, async () => ({ kind: 'allow' }))
+    const a2Hit = await a2HitPromise
+    a2Hit.sendJson({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: 'async-step-2' } })
+    await a2Hit.flushed
+    await a2Queued
+    assert.equal(resumeAgent.injected.length, 0)
+    const step2AsyncDec = await host.ctx.waterfall('agent/pre-step', {
+      agent: resumeAgent,
+      turn: 1,
+      step: 2,
+      messages: [],
+      signal: new AbortController().signal,
+    }, async () => ({ kind: 'enter', messages: [] }))
+    assert.deepEqual(step2AsyncDec.messages.map((m) => m.content[0].text), ['async-step-2'])
+    assert.equal(resumeAgent.injected.length, 0)
+
+    // 5a. Fast SubagentStart buffers and flushes into child's first step without touching injected
+    const fastChild = host.createAgent('sub-fast', { cwd: TEST_ROOT, sessionId: 'sess-sub-fast' })
+    const subPrompt = { role: 'user', source: { kind: 'subagent' }, content: [{ type: 'text', text: 'child prompt' }] }
+    const fastSubHitPromise = waitForRouteHit('/subagent-start')
+    host.ctx.emit('subagent/start', { id: 'sub-fast', runId: 'run-fast' })
+    const fastSubHit = await fastSubHitPromise
+    fastSubHit.sendJson({ hookSpecificOutput: { hookEventName: 'SubagentStart', additionalContext: 'subagent-fast' } })
+    await fastSubHit.flushed
+    const fastSubDec = await host.ctx.waterfall('agent/pre-step', {
+      agent: fastChild,
+      turn: 1,
+      step: 1,
+      messages: [subPrompt],
+      signal: new AbortController().signal,
+    }, async () => ({ kind: 'enter', messages: [subPrompt] }))
+    assert.equal(fastChild.injected.length, 0)
+    assert.deepEqual(fastSubDec.messages.map((m) => m.content[0].text), ['subagent-fast', 'child prompt'])
+
+    // 5b. Aborting agent/pre-step while SubagentStart is slow unblocks immediately without draining buffered context
+    const slowChild = host.createAgent('sub-slow', { cwd: TEST_ROOT, sessionId: 'sess-sub-slow' })
+    const slowSubHitPromise = waitForRouteHit('/subagent-start')
+    host.ctx.emit('subagent/start', { id: 'sub-slow', runId: 'run-slow' })
+    const slowSubHit = await slowSubHitPromise
+
+    const ac = new AbortController()
+    let downstreamCalled = false
+    const preStepPromise = host.ctx.waterfall('agent/pre-step', {
+      agent: slowChild,
+      turn: 1,
+      step: 1,
+      messages: [subPrompt],
+      signal: ac.signal,
+    }, async () => {
+      downstreamCalled = true
+      return { kind: 'enter', messages: [subPrompt] }
+    })
+    ac.abort(new Error('aborted while waiting'))
+    let hangTimer
+    const abortedDec = await Promise.race([
+      preStepPromise,
+      new Promise((_, reject) => {
+        hangTimer = setTimeout(() => reject(new Error('pre-step hung on slow SubagentStart')), 2000)
+      }),
+    ]).finally(() => {
+      clearTimeout(hangTimer)
+    })
+    assert.equal(downstreamCalled, true)
+    assert.equal(abortedDec.messages.length, 1)
+
+    // Release slow SubagentStart now -> waits cleanly on next non-aborted pre-step, never touches injected
+    slowSubHit.sendJson({ hookSpecificOutput: { hookEventName: 'SubagentStart', additionalContext: 'subagent-after-abort' } })
+    await slowSubHit.flushed
+    const recoveredDec = await host.ctx.waterfall('agent/pre-step', {
+      agent: slowChild,
+      turn: 1,
+      step: 1,
+      messages: [subPrompt],
+      signal: new AbortController().signal,
+    }, async () => ({ kind: 'enter', messages: [subPrompt] }))
+    assert.equal(slowChild.injected.length, 0)
+    assert.deepEqual(recoveredDec.messages.map((m) => m.content[0].text), ['subagent-after-abort', 'child prompt'])
+  } finally {
+    await dispose?.()
+    if (listening) {
+      server.closeAllConnections?.()
+      await new Promise((resolve) => server.close(resolve))
+    }
+  }
+})
+
+// ============================================================================
+// 11. Concurrency & lifecycle edge cases from OCR + deep audit
+// ============================================================================
+
+test('regression: mid-next abort preserves buffer, async SessionEnd never clobbers recreated sessionId, external subagents skip buffering, and late asyncRewake skips disposed agent', async () => {
+  resetHubState()
+
+  const routeWaiters = new Map()
+  const routeHits = new Map()
+
+  function waitForRouteHit(pathname) {
+    const hits = routeHits.get(pathname)
+    if (hits && hits.length > 0) return Promise.resolve(hits.shift())
+    return new Promise((resolve) => {
+      let waiters = routeWaiters.get(pathname)
+      if (!waiters) {
+        waiters = []
+        routeWaiters.set(pathname, waiters)
+      }
+      waiters.push(resolve)
+    })
+  }
+
+  function pushRouteHit(pathname, hit) {
+    const waiters = routeWaiters.get(pathname)
+    if (waiters && waiters.length > 0) {
+      waiters.shift()(hit)
+      return
+    }
+    let hits = routeHits.get(pathname)
+    if (!hits) {
+      hits = []
+      routeHits.set(pathname, hits)
+    }
+    hits.push(hit)
+  }
+
+  const server = createServer((req, res) => {
+    req.resume()
+    req.on('end', () => {
+      const pathname = new URL(req.url, 'http://127.0.0.1').pathname
+      res.setHeader('content-type', 'application/json')
+      if (pathname === '/session-end' || pathname === '/ext-subagent' || pathname === '/rewake-gate') {
+        let resolveFlushed
+        const flushed = new Promise((resolve) => { resolveFlushed = resolve })
+        pushRouteHit(pathname, {
+          flushed,
+          sendJson(body) {
+            res.end(JSON.stringify(body ?? {}), resolveFlushed)
+          },
+        })
+        return
+      }
+      res.statusCode = 404
+      res.end('{}')
+    })
+  })
+
+  let listening = false
+  let dispose = null
+
+  try {
+    await new Promise((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(0, '127.0.0.1', () => {
+        listening = true
+        resolve()
+      })
+    })
+    const port = server.address().port
+
+    const startScript = [
+      "const fs = require('node:fs');",
+      "const d = JSON.parse(fs.readFileSync(0, 'utf8') || '{}');",
+      "const envFile = process.env.CLAUDE_ENV_FILE;",
+      "if (envFile) {",
+      "  const kv = d.source === 'resume' ? 'export FROM_B=2\\n' : 'export FROM_A=1\\n';",
+      "  fs.appendFileSync(envFile, kv);",
+      "}",
+      "process.stdout.write('START:' + d.source);",
+    ].join('\n')
+
+    const promptDumpScript = [
+      "const p = JSON.parse(require('fs').readFileSync(0, 'utf8') || '{}');",
+      "if (p.prompt === 'DUMP_ENV') {",
+      "  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: JSON.stringify({ envA: process.env.FROM_A ?? null, envB: process.env.FROM_B ?? null }) } }));",
+      '}',
+    ].join('\n')
+
+    await installTestPlugin('edge-lifecycle', {
+      hooksConfig: {
+        hooks: {
+          SessionStart: [{
+            hooks: [{
+              type: 'command',
+              command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/start.js"',
+            }],
+          }],
+          SessionEnd: [{
+            hooks: [{
+              type: 'http',
+              url: `http://127.0.0.1:${port}/session-end`,
+            }],
+          }],
+          UserPromptSubmit: [{
+            hooks: [{
+              type: 'command',
+              command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/prompt-dump.js"',
+            }],
+          }],
+          SubagentStart: [{
+            hooks: [{
+              type: 'http',
+              url: `http://127.0.0.1:${port}/ext-subagent`,
+            }],
+          }],
+          PreToolUse: [{
+            matcher: 'Bash',
+            hooks: [{
+              type: 'command',
+              asyncRewake: true,
+              command: `node -e "fetch('http://127.0.0.1:${port}/rewake-gate').then(() => { process.stderr.write('late-rewake'); process.exit(2) })"`,
+            }],
+          }],
+        },
+      },
+      files: {
+        'hooks/start.js': startScript,
+        'hooks/prompt-dump.js': promptDumpScript,
+      },
+    })
+
+    const host = createMockDshHost()
+    const subprocessService = host.ctx.get('subprocess')
+    const origSpawn = subprocessService.spawn
+    const spawnedHandles = []
+    subprocessService.spawn = (spec) => {
+      const h = origSpawn(spec)
+      spawnedHandles.push(h)
+      return h
+    }
+
+    dispose = hooksMod.attachPluginHooksRuntime(host.ctx)
+
+    // 1. Signal aborting inside downstream next() does NOT drain buffered SessionStart context
+    const abortAgent = host.createAgent('a-mid-abort', { cwd: TEST_ROOT, sessionId: 'sess-mid-abort' })
+    await host.ctx.serial('agent/created', { agent: abortAgent, source: 'startup' })
+    const abortTurnAc = new AbortController()
+    const p1 = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'first' }] }
+    await host.ctx.waterfall('agent/pre-step', {
+      agent: abortAgent,
+      turn: 1,
+      step: 1,
+      messages: [p1],
+      signal: abortTurnAc.signal,
+    }, async () => {
+      abortTurnAc.abort(new Error('mid-next abort'))
+      return { kind: 'enter', messages: [p1] }
+    })
+
+    const p2 = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'second' }] }
+    const nextOkDec = await host.ctx.waterfall('agent/pre-step', {
+      agent: abortAgent,
+      turn: 2,
+      step: 1,
+      messages: [p2],
+      signal: new AbortController().signal,
+    }, async () => ({ kind: 'enter', messages: [p2] }))
+    assert.deepEqual(nextOkDec.messages.map((m) => m.content[0].text), ['START:startup', 'second'])
+
+    // 2. Async SessionEnd completing AFTER a new agent with the same sessionId starts does not wipe new agent state or envFile
+    const sharedSessionId = 'sess-reuse-race'
+    const agentA = host.createAgent('agent-a', { cwd: TEST_ROOT, sessionId: sharedSessionId })
+    await host.ctx.serial('agent/created', { agent: agentA, source: 'startup' })
+
+    const endHitPromise = waitForRouteHit('/session-end')
+    host.removeAgent(agentA.id)
+    host.ctx.emit('agent/disposed', { agent: agentA })
+    const endHit = await endHitPromise
+
+    const agentB = host.createAgent('agent-b', { cwd: TEST_ROOT, sessionId: sharedSessionId })
+    await host.ctx.serial('agent/created', { agent: agentB, source: 'resume' })
+
+    // Complete agentA's slow SessionEnd AFTER agentB was already created
+    endHit.sendJson({})
+    await endHit.flushed
+    await new Promise((r) => setImmediate(r))
+
+    // agentB must keep its own fresh sessionEnvVars (FROM_B=2) and not inherit FROM_A=1 nor have its env cleared by A
+    const dumpPrompt = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'DUMP_ENV' }] }
+    const agentBDec = await host.ctx.waterfall('agent/pre-step', {
+      agent: agentB,
+      turn: 1,
+      step: 1,
+      messages: [dumpPrompt],
+      signal: new AbortController().signal,
+    }, async () => ({ kind: 'enter', messages: [dumpPrompt] }))
+    const texts = agentBDec.messages.map((m) => m.content[0].text)
+    assert.equal(texts[0], 'START:resume')
+    assert.equal(texts[1], 'DUMP_ENV')
+    assert.deepEqual(JSON.parse(texts[2]), { envA: null, envB: '2' })
+    assert.equal(agentB.injected.length, 0)
+
+    // 3. External subagent (child === undefined) does not leak into pendingSessionContexts
+    const extSubHitPromise = waitForRouteHit('/ext-subagent')
+    host.ctx.emit('subagent/start', { id: 'ext-sub-1', runId: 'run-ext-1' })
+    const extSubHit = await extSubHitPromise
+    extSubHit.sendJson({ hookSpecificOutput: { hookEventName: 'SubagentStart', additionalContext: 'ext-leak-check' } })
+    await extSubHit.flushed
+    await new Promise((r) => setImmediate(r))
+
+    const lateLocalWithSameId = host.createAgent('ext-sub-1', { cwd: TEST_ROOT, sessionId: 'ext-sub-1' })
+    const extProbe = await host.ctx.waterfall('agent/pre-step', {
+      agent: lateLocalWithSameId,
+      turn: 1,
+      step: 1,
+      messages: [p1],
+      signal: new AbortController().signal,
+    }, async () => ({ kind: 'enter', messages: [p1] }))
+    assert.deepEqual(extProbe.messages.map((m) => m.content[0].text), ['first'])
+
+    // 4. asyncRewake exit 2 finishing AFTER agent/disposed must NOT call agent.steer()
+    const agentC = host.createAgent('agent-rewake', { cwd: TEST_ROOT, sessionId: 'sess-rewake' })
+    const gateHitPromise = waitForRouteHit('/rewake-gate')
+    const spawnedCountBefore = spawnedHandles.length
+    await host.ctx.waterfall('tools/pre-execute', {
+      callId: 'c-rewake',
+      name: 'bash',
+      arguments: { command: 'echo 1' },
+      agent: agentC,
+      signal: new AbortController().signal,
+    }, async () => ({ kind: 'allow' }))
+    const gateHit = await gateHitPromise
+    const rewakeProcHandle = spawnedHandles[spawnedCountBefore]
+    assert.ok(rewakeProcHandle)
+
+    // Dispose agentC before the child exits 2
+    host.removeAgent(agentC.id)
+    host.ctx.emit('agent/disposed', { agent: agentC })
+    const disposeEndHit = await waitForRouteHit('/session-end')
+    disposeEndHit.sendJson({})
+    await disposeEndHit.flushed
+
+    gateHit.sendJson({})
+    await gateHit.flushed
+    await rewakeProcHandle.done
+    await new Promise((r) => setImmediate(r))
+    assert.equal(agentC.steered.length, 0, 'late asyncRewake exit 2 must not steer an already-disposed agent')
+    assert.equal(agentC.injected.length, 0)
+  } finally {
+    await dispose?.()
+    if (listening) {
+      server.closeAllConnections?.()
+      await new Promise((resolve) => server.close(resolve))
+    }
   }
 })
