@@ -56,6 +56,8 @@ Plugin cards show descriptions and installation states, with source tabs, search
 
 ![MCP servers, connectors, and tool management](assets/MCP.png)
 
+![Dialog for adding an MCP server](assets/Add-MCP.png)
+
 **Add plugin sources**: Add your own Git repositories to import Claude or Codex marketplaces and plugins.
 
 ![Add a plugin source from a Git repository](assets/Add-plugin-source.png)

@@ -56,6 +56,8 @@ Universal Plugin Hub 为 DSH 扩展插件来源。你可以浏览内置的 Claud
 
 ![MCP 服务器、连接器与工具管理](assets/MCP.png)
 
+![添加 MCP 服务器的配置窗口](assets/Add-MCP.png)
+
 **添加插件源**：添加自己的 Git 仓库，导入 Claude 或 Codex 插件市场及插件。
 
 ![通过 Git 仓库添加插件源](assets/Add-plugin-source.png)
