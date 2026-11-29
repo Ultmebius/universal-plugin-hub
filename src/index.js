@@ -1,16 +1,17 @@
 /**
  * Plugin entry point: mounts the HTTP routes once the profile composes
- * the webServer service. The 5 host packages that every LSP/hook-bridged
- * plugin will need (dsh-lsp, dsh-lsp-stdio, dsh-tool-lsp, dsh-hooks-claude-code,
- * dsh-hook-protocol) are provisioned on startup; `scripts/postinstall.js`
- * does the same during `dsh plugin add`, but package managers gate install
- * scripts behind an approval prompt, so startup is the reliable path.
+ * the webServer service, attaches the native Cordis plugin-hook runtime, and
+ * provisions the LSP host packages (`dsh-lsp`, `dsh-lsp-stdio`, `dsh-tool-lsp`)
+ * on startup. `scripts/postinstall.js` does the same LSP pre-provisioning during
+ * `dsh plugin add`, but package managers gate install scripts behind an approval
+ * prompt, so startup is the reliable path.
  */
 import { mountRoutes } from './routes.js'
 import { cancelAllOAuthVerifications } from './oauth.js'
-import { syncAllInstalledSkillsToDsh, installProfilePackages, hasHostPackagesInstalled, findDshMainNodeModules, toolCallIconGroups, LSP_HOST_PACKAGES, HOOK_HOST_PACKAGES } from './install.js'
+import { syncAllInstalledSkillsToDsh, installProfilePackages, hasHostPackagesInstalled, findDshMainNodeModules, toolCallIconGroups, LSP_HOST_PACKAGES, migrateLegacyHookBridges } from './install.js'
+import { attachPluginHooksRuntime } from './hooks.js'
 import { createSkillsManager } from './skills.js'
-import { sweepTrash } from './store.js'
+import { sweepTrash, resolveOptionalService } from './store.js'
 import { restoreUploadedSkills } from './skill-uploads.js'
 import { removeDuplicateLocalMarketTabs } from './local.js'
 import { createProfileApplicator } from './runtime.js'
@@ -22,6 +23,8 @@ import {
 } from './at-plugins.js'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import semver from 'semver'
 
 export const name = 'universal-plugin-hub'
 
@@ -35,18 +38,47 @@ export function apply(ctx) {
   // it lives inside the injection rather than beside it.
   let provisioned = Promise.resolve()
   let provisionQueue = Promise.resolve()
+  let liveDshVersion
+  let profileHostCtx = null
+  const applyProfile = createProfileApplicator(ctx)
+
+  function resolveRuntimeDshVersion(hostCtx) {
+    const pluginPackages =
+      resolveOptionalService(hostCtx, 'pluginPackages') ||
+      resolveOptionalService(ctx?.root, 'pluginPackages') ||
+      resolveOptionalService(ctx, 'pluginPackages')
+    if (pluginPackages && typeof pluginPackages.packageOf === 'function') {
+      const anchor = hostCtx?.profileContext?.installAnchor || hostCtx?.profileContext?.patchPath
+      const parentURL = anchor ? pathToFileURL(anchor).href : import.meta.url
+      for (const pkgName of ['@deepseek-ai/dsh-app-boot', '@deepseek-ai/dsh-session', '@deepseek-ai/dsh']) {
+        try {
+          const pkg = pluginPackages.packageOf(pkgName, parentURL)
+          if (typeof pkg?.version === 'string' && semver.valid(pkg.version.trim())) {
+            return pkg.version.trim()
+          }
+        } catch {}
+      }
+    }
+    ctx.logger?.debug?.('[universal-plugin-hub] unable to resolve live DSH version from pluginPackages; falling back to local install metadata')
+    return undefined
+  }
 
   async function ensureHostPackages(packages) {
     const list = Array.from(new Set((packages || []).filter((n) => typeof n === 'string' && n.trim())))
-    if (list.length === 0 || hasHostPackagesInstalled(list)) {
+    const dshVersion = liveDshVersion ?? resolveRuntimeDshVersion(profileHostCtx || ctx)
+    if (list.length === 0 || hasHostPackagesInstalled(list, undefined, dshVersion)) {
       return { ok: true, installed: [] }
     }
     const run = provisionQueue.catch(() => {}).then(async () => {
       await provisioned.catch(() => {})
-      const missing = list.filter((name) => !hasHostPackagesInstalled([name]))
+      const currentDshVersion = liveDshVersion ?? resolveRuntimeDshVersion(profileHostCtx || ctx)
+      const missing = list.filter((name) => !hasHostPackagesInstalled([name], undefined, currentDshVersion))
       if (missing.length === 0) return { ok: true, installed: [] }
       try {
-        const res = await installProfilePackages(missing)
+        const res = await installProfilePackages(
+          missing,
+          currentDshVersion !== undefined ? { dshVersion: currentDshVersion } : undefined,
+        )
         if (res && !res.ok) {
           ctx.logger?.warn?.(`[universal-plugin-hub] host package provisioning skipped: ${res.error}`)
         }
@@ -61,8 +93,10 @@ export function apply(ctx) {
   }
 
   ctx.inject(['profileContext'], async (hostCtx) => {
+    profileHostCtx = hostCtx
     const name = hostCtx.profileContext?.name
     if (typeof name === 'string' && name.trim()) process.env.DSH_PROFILE = name.trim()
+    liveDshVersion = resolveRuntimeDshVersion(hostCtx)
 
     // Ensure all installed plugin skills are immediately synced to $DSH_HOME/skills
     try {
@@ -80,15 +114,32 @@ export function apply(ctx) {
       ctx.logger?.warn?.(`[universal-plugin-hub] skill sync error: ${err.message}`)
     }
 
+    try {
+      const migrated = migrateLegacyHookBridges()
+      if (migrated.removed.length > 0 || migrated.synced.length > 0) {
+        ctx.logger?.info?.(
+          `[universal-plugin-hub] migrated native hooks (removed=${migrated.removed.length}, synced=${migrated.synced.length})`,
+        )
+      }
+      if (migrated.removed.length > 0) {
+        applyProfile()
+      }
+    } catch (err) {
+      ctx.logger?.warn?.(`[universal-plugin-hub] hook migration error: ${err.message}`)
+    }
+
     // Host packages disappear when a package manager re-resolves the profile
     // (pnpm moves unrecognized packages to node_modules/.ignored), so repair
     // them on every start instead of trusting a one-time install step.
     // Detached on purpose: Cordis awaits whatever apply returns, and this does
     // network probes and tarball extraction — the hub fiber must not wait on it.
     // Exposed on the callback for tests that need to await it.
-    const provisioning = installProfilePackages([...LSP_HOST_PACKAGES, ...HOOK_HOST_PACKAGES]).then((res) => {
+    const startupOptions = liveDshVersion !== undefined ? { dshVersion: liveDshVersion } : undefined
+    const provisioning = installProfilePackages([...LSP_HOST_PACKAGES], startupOptions).then((res) => {
       if (res && !res.ok) {
         ctx.logger?.warn?.(`[universal-plugin-hub] host package provisioning skipped: ${res.error}`)
+      } else if (res?.installed?.length > 0) {
+        ctx.logger?.info?.(`[universal-plugin-hub] provisioned host packages (${res.installed.join(', ')})`)
       }
       return res
     }).catch((err) => {
@@ -122,13 +173,14 @@ export function apply(ctx) {
   })
   ctx.inject(['agents'], (hostCtx) => {
     hostCtx.effect(() => attachAtPluginsAgentHook(hostCtx), 'universal-plugin-hub: @ plugins routing')
+    hostCtx.effect(() => attachPluginHooksRuntime(hostCtx), 'universal-plugin-hub: native plugin hooks')
   })
   ctx.inject(['sessions'], (hostCtx) => {
     hostCtx.effect(() => attachAtPluginsSessionTitleHook(hostCtx), 'universal-plugin-hub: @ plugins session title')
   })
   ctx.inject(['webServer'], (hostCtx) => {
     hostCtx.effect(() => {
-      const unmount = mountRoutes(hostCtx.webServer, skills, createProfileApplicator(ctx), ensureHostPackages)
+      const unmount = mountRoutes(hostCtx.webServer, skills, applyProfile, ensureHostPackages)
       const offBoot = hostCtx.on?.('webserver/index-inject', (table) => {
         try {
           const value = []

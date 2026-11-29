@@ -409,16 +409,20 @@ test('Hooks support mixed array of paths + inline objects, YAML, args, ${PLUGIN_
   assert.deepEqual(hooks, ['SessionStart', 'Pre-tool use: Bash'])
 
   const bridgeEntry = install.readCordisPatch().flatMap(b => b?.insert || []).find(e => e?.id === install.getHookBridgeId(pluginName))
-  assert.ok(bridgeEntry, 'compiled hook bridge entry must be written')
-  const compiled = JSON.parse(readFileSync(bridgeEntry.config.configPath, 'utf8'))
+  assert.equal(bridgeEntry, undefined, 'hooks must run natively without inserting hooks-* into cordis.patch.yml')
+  const compiledPath = store.compiledHooksPath(pluginName)
+  assert.equal(existsSync(compiledPath), true, 'compiled hook config must be written')
+  const compiled = JSON.parse(readFileSync(compiledPath, 'utf8'))
   const expectedRoot = norm(store.installedDir(pluginName))
   const expectedData = norm(store.pluginDataDir(pluginName))
+  assert.equal(compiled.dialect, 'codex')
+  assert.equal(compiled.usesCodexEnvVars, true)
   assert.match(compiled.hooks.SessionStart[0].hooks[0].command, new RegExp(expectedData.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
   assert.match(compiled.hooks.PreToolUse[0].hooks[0].command, new RegExp(`${expectedRoot}/scripts/guard.mjs`.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
   assert.match(compiled.hooks.PreToolUse[0].hooks[0].command, new RegExp(expectedData.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
 
   install.unregisterPluginHooks(pluginName)
-  assert.equal(existsSync(bridgeEntry.config.configPath), false)
+  assert.equal(existsSync(compiledPath), false)
 })
 
 test('Agent Plugins 1.0.0 root plugin.json + extensions["com.openai"] + .codex-plugin merge + MCP/commands/agents variants + marketplace.json metadata.pluginRoot & github/strict', async () => {

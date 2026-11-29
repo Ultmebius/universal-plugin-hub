@@ -45,7 +45,7 @@ function write(file, content) {
   writeFileSync(file, typeof content === 'string' ? content : JSON.stringify(content, null, 2), 'utf8')
 }
 
-function setupSourcePlugin(sourceId, pluginName, { version = '1.0.0', skills = ['lint-skill'], hooks = false } = {}) {
+function setupSourcePlugin(sourceId, pluginName, { version = '1.0.0', skills = ['lint-skill'], hooks = false, lsp = false } = {}) {
   const sourceDir = store.sourceCacheDir(sourceId)
   const marketFile = join(sourceDir, '.claude-plugin', 'marketplace.json')
   let plugins = []
@@ -66,7 +66,12 @@ function setupSourcePlugin(sourceId, pluginName, { version = '1.0.0', skills = [
 
   const pluginDir = join(sourceDir, 'plugins', pluginName)
   rmSync(pluginDir, { recursive: true, force: true })
-  write(join(pluginDir, '.claude-plugin', 'plugin.json'), { name: pluginName, version, description: `${pluginName} v${version}` })
+  write(join(pluginDir, '.claude-plugin', 'plugin.json'), {
+    name: pluginName,
+    version,
+    description: `${pluginName} v${version}`,
+    ...(lsp ? { lspServers: { py: { command: process.execPath, extensionToLanguage: { '.py': 'python' } } } } : {}),
+  })
   for (const s of skills) {
     write(join(pluginDir, 'skills', s, 'SKILL.md'), `---\nname: ${s}\ndescription: ${s} v${version}\n---\nVersion ${version}\n`)
   }
@@ -85,7 +90,7 @@ function setupSourcePlugin(sourceId, pluginName, { version = '1.0.0', skills = [
   return pluginDir
 }
 
-test('hook plugin lifecycle round-trips all DSH !!js forms, numeric ids, and UTF-8 BOM without losing tags or crashing readers', async () => {
+test('LSP + hook plugin lifecycle round-trips all DSH !!js forms, numeric ids, and UTF-8 BOM without losing tags or crashing readers', async () => {
   const patchFile = install.cordisPatchPath()
   const initialPatch = [
     '\uFEFF# Windows Notepad BOM + DSH expressions',
@@ -117,7 +122,7 @@ test('hook plugin lifecycle round-trips all DSH !!js forms, numeric ids, and UTF
   ].join('\r\n')
   write(patchFile, initialPatch)
 
-  setupSourcePlugin('brooks-src', 'brooks-like', { skills: ['brooks-review', 'brooks-audit'], hooks: true })
+  setupSourcePlugin('brooks-src', 'brooks-like', { skills: ['brooks-review', 'brooks-audit'], hooks: true, lsp: true })
   const res = await install.installPlugin({ sourceId: 'brooks-src', pluginName: 'brooks-like' })
   assert.equal(res.ok, true)
   assert.equal(res.plugin.hookCount, 1)
@@ -129,7 +134,8 @@ test('hook plugin lifecycle round-trips all DSH !!js forms, numeric ids, and UTF
   assert.match(afterInstall, /workspaceRoot: !!js process\.cwd\(\)/)
   assert.match(afterInstall, /disabled: !!js ''/, 'empty !!js must stay quoted so DSH js-yaml v4 loader accepts it')
   assert.match(afterInstall, /disabled: !!js \|/)
-  assert.match(afterInstall, /id: hooks-brooks-like/)
+  assert.match(afterInstall, /id: lsp-brooks-like-py/)
+  assert.doesNotMatch(afterInstall, /id: hooks-brooks-like/)
 
   // Readers must not crash on CordisJsExpr or numeric ids in cordis.patch.yml
   assert.doesNotThrow(() => install.toolCallIconGroups())
@@ -142,7 +148,7 @@ test('hook plugin lifecycle round-trips all DSH !!js forms, numeric ids, and UTF
   const toggledOff = await install.togglePlugin('brooks-like', false)
   assert.equal(toggledOff.ok, true)
   const afterToggle = readFileSync(patchFile, 'utf8')
-  assert.doesNotMatch(afterToggle, /hooks-brooks-like/)
+  assert.doesNotMatch(afterToggle, /lsp-brooks-like-py/)
   assert.match(afterToggle, /workspaceRoot: !!js process\.cwd\(\)/)
   assert.match(afterToggle, /disabled: !!js ''/)
 
@@ -163,10 +169,10 @@ test('fresh install failure on malformed cordis.patch.yml rolls back copied plug
   const unrelatedSkill = join(store.dshSkillsDir(), 'unrelated-skill', 'SKILL.md')
   write(unrelatedSkill, '---\nname: unrelated-skill\ndescription: keep\n---\nKeep\n')
 
-  setupSourcePlugin('fail-src', 'fail-hook-plugin', { skills: ['fail-s1', 'fail-s2'], hooks: true })
+  setupSourcePlugin('fail-src', 'fail-lsp-plugin', { skills: ['fail-s1', 'fail-s2'], hooks: true, lsp: true })
 
   await assert.rejects(
-    () => install.installPlugin({ sourceId: 'fail-src', pluginName: 'fail-hook-plugin' }),
+    () => install.installPlugin({ sourceId: 'fail-src', pluginName: 'fail-lsp-plugin' }),
     (err) => {
       assert.match(err.message, /无法解析/)
       assert.match(err.message, /第 2 行第 1 列/)
@@ -177,14 +183,21 @@ test('fresh install failure on malformed cordis.patch.yml rolls back copied plug
   )
 
   assert.ok(readFileSync(patchFile).equals(beforeBytes), 'malformed cordis.patch.yml must stay untouched byte-for-byte')
-  assert.equal(store.readState().plugins.some((p) => p.name === 'fail-hook-plugin'), false)
-  assert.equal(existsSync(store.installedDir('fail-hook-plugin')), false, 'installed dir should be rolled back')
+  assert.equal(store.readState().plugins.some((p) => p.name === 'fail-lsp-plugin'), false)
+  assert.equal(existsSync(store.installedDir('fail-lsp-plugin')), false, 'installed dir should be rolled back')
   assert.equal(existsSync(join(store.dshSkillsDir(), 'fail-s1')), false, 'synced skill fail-s1 should be rolled back')
   assert.equal(existsSync(join(store.dshSkillsDir(), 'fail-s2')), false, 'synced skill fail-s2 should be rolled back')
-  assert.equal(existsSync(store.compiledHooksPath('fail-hook-plugin')), false, 'compiled hooks should be rolled back')
+  assert.equal(existsSync(store.compiledHooksPath('fail-lsp-plugin')), false, 'compiled hooks should be rolled back')
   assert.equal(existsSync(unrelatedSkill), true, 'unrelated skills must not be removed')
 
-  // Pure-skill plugin install must still succeed even when cordis.patch.yml is malformed
+  // Hook-only and pure-skill plugins must still install cleanly when cordis.patch.yml is malformed
+  setupSourcePlugin('hook-only-src', 'hook-only-plugin', { skills: ['hook-only-s1'], hooks: true, lsp: false })
+  const hookOnlyRes = await install.installPlugin({ sourceId: 'hook-only-src', pluginName: 'hook-only-plugin' })
+  assert.equal(hookOnlyRes.ok, true)
+  assert.equal(existsSync(store.compiledHooksPath('hook-only-plugin')), true)
+  assert.ok(readFileSync(patchFile).equals(beforeBytes), 'hook-only install must not touch cordis.patch.yml')
+  await install.uninstallPlugin('hook-only-plugin')
+
   setupSourcePlugin('pure-src', 'pure-skill-plugin', { skills: ['pure-s1'], hooks: false })
   const pureRes = await install.installPlugin({ sourceId: 'pure-src', pluginName: 'pure-skill-plugin' })
   assert.equal(pureRes.ok, true)
@@ -197,8 +210,8 @@ test('update failure on malformed cordis.patch.yml preserves existing installed 
   const patchFile = install.cordisPatchPath()
   write(patchFile, '[]\n')
 
-  setupSourcePlugin('upd-src', 'upd-hook-plugin', { version: '1.0.0', skills: ['upd-skill'], hooks: true })
-  const first = await install.installPlugin({ sourceId: 'upd-src', pluginName: 'upd-hook-plugin' })
+  setupSourcePlugin('upd-src', 'upd-lsp-plugin', { version: '1.0.0', skills: ['upd-skill'], hooks: true, lsp: true })
+  const first = await install.installPlugin({ sourceId: 'upd-src', pluginName: 'upd-lsp-plugin' })
   assert.equal(first.ok, true)
   assert.match(readFileSync(join(store.dshSkillsDir(), 'upd-skill', 'SKILL.md'), 'utf8'), /Version 1\.0\.0/)
 
@@ -206,10 +219,10 @@ test('update failure on malformed cordis.patch.yml preserves existing installed 
   const brokenPatch = '- id: [\n'
   write(patchFile, brokenPatch)
   const beforeBytes = readFileSync(patchFile)
-  setupSourcePlugin('upd-src', 'upd-hook-plugin', { version: '2.0.0', skills: ['upd-skill'], hooks: true })
+  setupSourcePlugin('upd-src', 'upd-lsp-plugin', { version: '2.0.0', skills: ['upd-skill'], hooks: true, lsp: true })
 
   await assert.rejects(
-    () => install.updatePlugin('upd-hook-plugin'),
+    () => install.updatePlugin('upd-lsp-plugin'),
     (err) => {
       assert.match(err.message, /无法解析/)
       assert.match(err.message, /第 \d+ 行第 \d+ 列/)
@@ -218,14 +231,14 @@ test('update failure on malformed cordis.patch.yml preserves existing installed 
   )
 
   assert.ok(readFileSync(patchFile).equals(beforeBytes))
-  const rec = store.readState().plugins.find((p) => p.name === 'upd-hook-plugin')
+  const rec = store.readState().plugins.find((p) => p.name === 'upd-lsp-plugin')
   assert.equal(rec?.version, '1.0.0')
-  assert.match(readFileSync(join(store.installedDir('upd-hook-plugin'), 'skills', 'upd-skill', 'SKILL.md'), 'utf8'), /Version 1\.0\.0/)
+  assert.match(readFileSync(join(store.installedDir('upd-lsp-plugin'), 'skills', 'upd-skill', 'SKILL.md'), 'utf8'), /Version 1\.0\.0/)
   assert.match(readFileSync(join(store.dshSkillsDir(), 'upd-skill', 'SKILL.md'), 'utf8'), /Version 1\.0\.0/)
 
   // Repair patch and clean up
   write(patchFile, '[]\n')
-  await install.uninstallPlugin('upd-hook-plugin')
+  await install.uninstallPlugin('upd-lsp-plugin')
 })
 
 test('mid-install failure after skill sync rolls back synced skills and installed copy without clobbering existing skills', async () => {

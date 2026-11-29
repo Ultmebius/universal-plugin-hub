@@ -1417,19 +1417,57 @@ export function listPrompts(dir, manifest = readPluginManifest(dir)) {
   return [...new Set(prompts)]
 }
 
+const CANONICAL_HOOK_EVENTS = {
+  sessionstart: 'SessionStart',
+  sessionend: 'SessionEnd',
+  userpromptsubmit: 'UserPromptSubmit',
+  pretooluse: 'PreToolUse',
+  posttooluse: 'PostToolUse',
+  posttoolusefailure: 'PostToolUseFailure',
+  permissionrequest: 'PermissionRequest',
+  stop: 'Stop',
+  stopfailure: 'StopFailure',
+  subagentstart: 'SubagentStart',
+  subagentstop: 'SubagentStop',
+  precompact: 'PreCompact',
+  postcompact: 'PostCompact',
+  cwdchanged: 'CwdChanged',
+  notification: 'Notification',
+}
+
+export function canonicalizeHookEventName(evt) {
+  if (typeof evt !== 'string') return ''
+  const trimmed = evt.trim()
+  if (!trimmed) return ''
+  const key = trimmed.replace(/[\s_-]+/g, '').toLowerCase()
+  return CANONICAL_HOOK_EVENTS[key] || trimmed
+}
+
+function isExistingFile(filePath) {
+  try {
+    return statSync(filePath).isFile()
+  } catch {
+    return false
+  }
+}
+
 function formatHookEventName(evt) {
+  const canonical = canonicalizeHookEventName(evt)
   const map = {
     'PreToolUse': 'Pre-tool use',
     'PostToolUse': 'Post-tool use',
+    'PostToolUseFailure': 'Post-tool use failure',
+    'PermissionRequest': 'Permission request',
+    'UserPromptSubmit': 'User prompt submit',
     'PreCompact': 'Pre-compact',
     'PostCompact': 'Post-compact',
-    'SessionStart': 'SessionStart',
-    'SessionEnd': 'SessionEnd',
-    'Stop': 'Stop',
-    'PostToolUseFailure': 'PostToolUseFailure',
-    'Notification': 'Notification',
+    'SessionEnd': 'Session end',
+    'StopFailure': 'Stop failure',
+    'SubagentStart': 'Subagent start',
+    'SubagentStop': 'Subagent stop',
+    'CwdChanged': 'Cwd changed',
   }
-  return map[evt] || evt
+  return map[canonical] || canonical
 }
 
 function extractHookEventMap(raw, isJson) {
@@ -1581,28 +1619,49 @@ function formatHookCmdArg(arg) {
   return /[\s"'\\$`]/.test(arg) ? JSON.stringify(arg) : arg
 }
 
+const CODEX_ENV_VAR_RE = /(?<![A-Z0-9_])(?:PLUGIN_ROOT|PLUGIN_DATA)\b/
+
+function valueReferencesCodexEnvVars(val) {
+  if (typeof val === 'string') return CODEX_ENV_VAR_RE.test(val)
+  if (Array.isArray(val)) return val.some(valueReferencesCodexEnvVars)
+  if (val && typeof val === 'object') return Object.values(val).some(valueReferencesCodexEnvVars)
+  return false
+}
+
 /**
  * Compile all Claude/Codex hook sources (JSON, YAML, inline objects, mixed arrays,
- * `args` arrays, and builtin variables) into a single JSON structure compatible
- * with `@deepseek-ai/dsh-hooks-claude-code`. Returns null if no hook rules exist.
+ * `args` arrays, and builtin variables) into a single normalized JSON structure
+ * consumed by the native Cordis hook runtime (`src/hooks.js`).
+ * Returns null if no hook rules exist.
  */
 export function compileResolvedHooks(pluginRoot, manifest = readPluginManifest(pluginRoot), explicitDataDir) {
   const compiled = {}
   const eventMaps = []
+  const sources = collectHookSources(pluginRoot, manifest)
+  let rawUsesCodexVars = false
 
-  for (const src of collectHookSources(pluginRoot, manifest)) {
+  for (const src of sources) {
     if (src.type === 'file') {
       try {
-        const map = extractHookEventMap(readFileSync(src.path, 'utf8'), src.isJson)
-        if (map) eventMaps.push(map)
+        const rawText = readFileSync(src.path, 'utf8')
+        const map = extractHookEventMap(rawText, src.isJson)
+        if (map) {
+          eventMaps.push(map)
+          // Inspect raw hook definition before expandPluginVars removes variable tokens.
+          if (CODEX_ENV_VAR_RE.test(rawText)) rawUsesCodexVars = true
+        }
       } catch {}
     } else if (src.type === 'inline') {
       eventMaps.push(src.eventMap)
+      // Inspect raw inline definition before expandPluginVars removes variable tokens.
+      if (valueReferencesCodexEnvVars(src.eventMap)) rawUsesCodexVars = true
     }
   }
 
   for (const eventMap of eventMaps) {
-    for (const [eventName, val] of Object.entries(eventMap)) {
+    for (const [rawEventName, val] of Object.entries(eventMap)) {
+      const eventName = canonicalizeHookEventName(rawEventName)
+      if (!eventName) continue
       const rules = Array.isArray(val) ? val : (val && typeof val === 'object' ? [val] : [])
       for (const rule of rules) {
         if (!rule || typeof rule !== 'object') continue
@@ -1611,24 +1670,43 @@ export function compileResolvedHooks(pluginRoot, manifest = readPluginManifest(p
         for (const h of rawInner) {
           if (!h || typeof h !== 'object') continue
           if (h.type === undefined || h.type === 'command') {
+            const hasArgs = Array.isArray(h.args) && h.args.length > 0
             let cmd = typeof h.command === 'string' ? expandPluginVars(h.command, pluginRoot, explicitDataDir).trim() : ''
             if (pluginRoot && /^\.\.?[\\/]/.test(cmd)) {
-              const m = cmd.match(/^(\S+)([\s\S]*)$/)
-              if (m) {
-                const resolvedBin = resolvePluginCommand(m[1], pluginRoot, explicitDataDir)
-                cmd = resolvedBin ? `${resolvedBin}${m[2]}` : ''
+              if (hasArgs && !h.shell && isExistingFile(resolve(pluginRoot, cmd))) {
+                cmd = resolvePluginCommand(cmd, pluginRoot, explicitDataDir) || ''
+              } else {
+                const m = cmd.match(/^(\S+)([\s\S]*)$/)
+                if (m) {
+                  const resolvedBin = resolvePluginCommand(m[1], pluginRoot, explicitDataDir)
+                  cmd = resolvedBin ? `${resolvedBin}${m[2]}` : ''
+                }
               }
             }
-            if (Array.isArray(h.args) && h.args.length > 0) {
-              const extraArgs = h.args.map((a) => {
-                const expanded = expandPluginVars(String(a), pluginRoot, explicitDataDir)
-                return formatHookCmdArg(expanded)
-              })
-              cmd = [cmd, ...extraArgs].filter(Boolean).join(' ')
-            }
             if (!cmd) continue
+            let preservedArgs
+            if (hasArgs) {
+              const expandedArgs = h.args.map((a) => expandPluginVars(String(a), pluginRoot, explicitDataDir))
+              const relInPlugin = Boolean(pluginRoot && !isAbsolute(cmd) && /[\\/]/.test(cmd) && isExistingFile(resolve(pluginRoot, cmd)))
+              const isExecForm = !h.shell && (!/\s/.test(cmd) || (isAbsolute(cmd) && isExistingFile(cmd)) || relInPlugin)
+              if (isExecForm) {
+                if (relInPlugin) {
+                  cmd = resolvePluginCommand(/^\.\.?[\\/]/.test(cmd) ? cmd : `./${cmd}`, pluginRoot, explicitDataDir) || ''
+                  if (!cmd) continue
+                }
+                preservedArgs = expandedArgs
+              } else {
+                cmd = [cmd, ...expandedArgs.map(formatHookCmdArg)].filter(Boolean).join(' ')
+              }
+            }
             const { args: _droppedArgs, ...rest } = h
-            compiledInner.push({ ...rest, type: 'command', command: cmd })
+            const normalizedEntry = {
+              ...expandPluginVars(rest, pluginRoot, explicitDataDir),
+              type: 'command',
+              command: cmd,
+              ...(preservedArgs !== undefined ? { args: preservedArgs } : {}),
+            }
+            compiledInner.push(normalizedEntry)
           } else {
             compiledInner.push(expandPluginVars(h, pluginRoot, explicitDataDir))
           }
@@ -1637,6 +1715,7 @@ export function compileResolvedHooks(pluginRoot, manifest = readPluginManifest(p
           if (!compiled[eventName]) compiled[eventName] = []
           compiled[eventName].push({
             ...(rule.matcher !== undefined ? { matcher: rule.matcher } : {}),
+            ...(rule.if !== undefined ? { if: rule.if } : {}),
             hooks: compiledInner,
           })
         }
@@ -1644,7 +1723,22 @@ export function compileResolvedHooks(pluginRoot, manifest = readPluginManifest(p
     }
   }
 
-  return Object.keys(compiled).length > 0 ? { hooks: compiled } : null
+  if (Object.keys(compiled).length === 0) return null
+
+  const hasClaudeManifest = Boolean(pluginRoot && existsSync(join(pluginRoot, '.claude-plugin', 'plugin.json')))
+  const hasCodexManifest = Boolean(pluginRoot && existsSync(join(pluginRoot, '.codex-plugin', 'plugin.json')))
+  const hasCodexHookFile = sources.some((src) => src.type === 'file' && /codex/i.test(basename(src.path)))
+  const dialect = (!hasClaudeManifest && (hasCodexManifest || hasCodexHookFile)) ? 'codex' : 'claude-code'
+  const usesCodexEnvVars = dialect === 'codex' || rawUsesCodexVars
+  const resolvedDataDir = pluginDataDirForRoot(pluginRoot, explicitDataDir)
+
+  return {
+    hooks: compiled,
+    pluginRoot: pluginRoot ? resolve(pluginRoot) : '',
+    pluginData: resolvedDataDir ? resolve(resolvedDataDir) : '',
+    dialect,
+    usesCodexEnvVars,
+  }
 }
 
 /**

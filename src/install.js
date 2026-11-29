@@ -16,12 +16,13 @@ import { gunzipSync } from 'node:zlib'
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { setImmediate as yieldToHost, setTimeout as delay } from 'node:timers/promises'
+import semver from 'semver'
 import * as yaml from 'js-yaml'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { ErrorCode } from '@modelcontextprotocol/sdk/types.js'
-import { installedDir, pluginDataDir, compiledHooksPath, readState, writeState, slugify, dshHome, dshSkillsDir, safeRmDir, removeManagedDir, quarantineFileToTrash, sourceCacheDir, trashRoot, isSameOrInsidePath } from './store.js'
+import { installedDir, pluginDataDir, compiledHooksPath, marketRoot, readState, writeState, slugify, dshHome, dshSkillsDir, safeRmDir, removeManagedDir, quarantineFileToTrash, sourceCacheDir, trashRoot, isSameOrInsidePath } from './store.js'
 import { materializePlugin, pullSource, sourceRepositoryDir, normalizeRemotePluginSource, remoteCheckoutDir, pluginPath } from './market.js'
 import { copyDir, copyDirAsync, normalizeVersion, listSkills, listAgents, listPrompts, listConnectors, listHooks, listLspServers, readPluginManifest, readPluginShortDescription, formatDisplayName, invalidateParserCaches, invalidateMarketplaceCache, readMarketplace, connectorTransport, isRemoteTransportName, PLUGIN_RUNTIME_ENV_KEYS, hasUnresolvedVarPlaceholder, isDotRelativePath, expandPluginVars, resolvePluginCommand, resolvePluginCwd, resolvePluginSpecPath, resolveConnectorDisplay, resolvePluginCommandEntries, compileResolvedHooks, mergeManifestWithRow, MARKETPLACE_COMPONENT_KEYS } from './parser.js'
 import { parseAgentDefinition, compileSubagentsHubSkill, cleanupLegacyPresets } from './agents-map.js'
@@ -30,6 +31,7 @@ import { buildPluginIcons } from './icons.js'
 import { beginOAuthVerification, completeOAuthVerification, cancelPluginOAuthVerifications, standaloneOAuthConnectorNames, saveCustomOAuthClient, readSavedOAuthClient } from './oauth.js'
 import { bridgeRuntimeEnv, encodeOAuthConfig, isOAuthMode, oauthCredentialKey, oauthRuntimeConfig, remoteConfigFromEntry } from './oauth-config.js'
 import { oauthStoreDir, readOAuthRecord, writeOAuthRecord, deleteOAuthRecord, openOAuthRecordWriter } from './oauth-store.js'
+import { invalidateHooksCache } from './hooks.js'
 
 const OAUTH_BRIDGE_PATH = fileURLToPath(new URL('./oauth-bridge.js', import.meta.url))
 
@@ -829,10 +831,8 @@ const LSP_TOOL_PKG = '@deepseek-ai/dsh-tool-lsp'
 /** Host-side packages that LSP registration depends on (installed into the DSH installation). */
 export const LSP_HOST_PACKAGES = [LSP_DEF_PKG, LSP_STDIO_PKG, LSP_TOOL_PKG]
 
-/** DSH's Claude Code hook bridge + its wire-protocol peer, provisioned like LSP packages. */
-const HOOK_BRIDGE_PKG = '@deepseek-ai/dsh-hooks-claude-code'
-const HOOK_PROTOCOL_PKG = '@deepseek-ai/dsh-hook-protocol'
-export const HOOK_HOST_PACKAGES = [HOOK_BRIDGE_PKG, HOOK_PROTOCOL_PKG]
+/** Legacy external Claude Code hook bridge package name (used only to migrate old cordis.patch.yml entries). */
+const LEGACY_HOOK_BRIDGE_PKG = '@deepseek-ai/dsh-hooks-claude-code'
 
 const NPM_BIN = process.platform === 'win32' ? 'npm.cmd' : 'npm'
 
@@ -1034,23 +1034,126 @@ export function resolveHostPackageRoot(runtimeModules = findDshMainNodeModules()
   return join(dshHome(), 'profiles', 'node_modules')
 }
 
-/** True when every listed host package is present in the writable host root or native runtime. */
-export function hasHostPackagesInstalled(packageNames, runtimeModules = findDshMainNodeModules()) {
+function readInstalledManifest(rootDir, packageName) {
+  if (!rootDir || !packageName) return null
+  const manifestPath = join(rootDir, packageName, 'package.json')
+  if (!existsSync(manifestPath)) return null
+  try {
+    const parsed = JSON.parse(readFileSync(manifestPath, 'utf8'))
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Evaluate whether a host package manifest is compatible with the running DSH version,
+ * mirroring `@deepseek-ai/dsh-app-boot`'s preflight gate (`engines.dsh`, else
+ * `@deepseek-ai/dsh*` peerDependencies, else exact version fallback).
+ */
+export function evaluateHostPackageCompatibility(manifest, dshVersion) {
+  const target = typeof dshVersion === 'string' ? dshVersion.trim() : ''
+  if (!target) return { compatible: true, explicit: false }
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    return { compatible: false, explicit: false }
+  }
+  const validDsh = semver.valid(target) || semver.coerce(target)?.version || ''
+  const satisfiesDsh = (range) =>
+    typeof range === 'string' &&
+    range.trim() !== '' &&
+    Boolean(validDsh) &&
+    semver.satisfies(validDsh, range, { includePrerelease: true })
+
+  const engines = manifest.engines && typeof manifest.engines === 'object' && !Array.isArray(manifest.engines)
+    ? manifest.engines
+    : null
+  if (engines && Object.hasOwn(engines, 'dsh')) {
+    return { compatible: satisfiesDsh(engines.dsh), explicit: true }
+  }
+
+  const peers = manifest.peerDependencies && typeof manifest.peerDependencies === 'object' && !Array.isArray(manifest.peerDependencies)
+    ? manifest.peerDependencies
+    : null
+  if (peers) {
+    const dshPeers = Object.entries(peers).filter(([dep]) => dep === '@deepseek-ai/dsh' || dep.startsWith('@deepseek-ai/dsh-'))
+    if (dshPeers.length > 0) {
+      for (const [, range] of dshPeers) {
+        if (typeof range !== 'string' || !range.trim()) return { compatible: false, explicit: true }
+        const req = ['workspace:^', 'workspace:~', 'workspace:*'].includes(range) ? validDsh : range
+        if (!satisfiesDsh(req)) return { compatible: false, explicit: true }
+      }
+      return { compatible: true, explicit: true }
+    }
+  }
+
+  const present = typeof manifest.version === 'string' ? manifest.version.trim() : ''
+  return { compatible: present === target, explicit: false }
+}
+
+/**
+ * True when every listed host package is installed and compatible with the running DSH release
+ * in the writable host root (or native runtime when not shadowed by an incompatible copy).
+ */
+export function hasHostPackagesInstalled(packageNames, runtimeModules = findDshMainNodeModules(), dshVersion = undefined) {
   const names = Array.from(new Set((packageNames || []).filter((n) => typeof n === 'string' && n.trim())))
   if (names.length === 0) return true
   const main = resolveHostPackageRoot(runtimeModules)
-  return names.every((name) =>
-    existsSync(join(main, name, 'package.json')) ||
-    Boolean(runtimeModules && existsSync(join(runtimeModules, name, 'package.json'))),
-  )
+  const sharedNm = join(dshHome(), 'profiles', 'node_modules')
+  const targetVersion = dshVersion !== undefined ? dshVersion : findDshVersion(runtimeModules)
+  return names.every((name) => {
+    if (sharedNm !== main && existsSync(join(sharedNm, name))) {
+      const sharedManifest = readInstalledManifest(sharedNm, name)
+      if (!sharedManifest || !evaluateHostPackageCompatibility(sharedManifest, targetVersion).compatible) {
+        return false
+      }
+    }
+    const localManifest = readInstalledManifest(main, name)
+    if (localManifest) {
+      return evaluateHostPackageCompatibility(localManifest, targetVersion).compatible
+    }
+    if (existsSync(join(main, name))) return false
+    if (runtimeModules && runtimeModules !== main) {
+      const nativeManifest = readInstalledManifest(runtimeModules, name)
+      return Boolean(nativeManifest && evaluateHostPackageCompatibility(nativeManifest, targetVersion).compatible)
+    }
+    return false
+  })
 }
 
-/** Pick the published package version most compatible with the running DSH release. */
-export function selectMatchingVersion(versions, dshVersion) {
-  const list = Array.isArray(versions) ? versions.filter((v) => typeof v === 'string' && v.trim()) : []
+/**
+ * Pick the published package version most compatible with the running DSH release:
+ * exact compatible release -> highest contract-compatible version -> same patch/minor/latest fallback.
+ */
+export function selectMatchingVersion(versionsOrMap, dshVersion) {
+  const manifests = versionsOrMap && !Array.isArray(versionsOrMap) && typeof versionsOrMap === 'object'
+    ? versionsOrMap
+    : null
+  const rawList = manifests ? Object.keys(manifests) : (Array.isArray(versionsOrMap) ? versionsOrMap : [])
+  const list = rawList.filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim())
   if (list.length === 0) return ''
+
   const target = String(dshVersion || '').trim()
-  if (target && list.includes(target)) return target
+  if (target && list.includes(target)) {
+    const meta = manifests?.[target]
+    const ok = !manifests || (meta && typeof meta === 'object' && evaluateHostPackageCompatibility({ ...meta, version: meta.version || target }, target).compatible)
+    if (ok) return target
+  }
+
+  if (manifests && target) {
+    const compatiblePool = list.filter((v) => {
+      const meta = manifests[v]
+      if (!meta || typeof meta !== 'object') return false
+      const res = evaluateHostPackageCompatibility({ ...meta, version: meta.version || v }, target)
+      return res.explicit && res.compatible
+    })
+    if (compatiblePool.length > 0) {
+      let best = ''
+      for (const v of compatiblePool) {
+        if (semverGt(v, best)) best = v
+      }
+      return best
+    }
+  }
 
   const pLine = target ? patchLine(target) : ''
   const patchPool = pLine ? list.filter((v) => patchLine(v) === pLine) : []
@@ -1088,59 +1191,52 @@ export function findDshVersion(main = findDshMainNodeModules()) {
   return ''
 }
 
-/**
- * Highest published version of a package whose major.minor line matches the
- * running DSH release — the host bridge packages the hub provisions
- * (@deepseek-ai/dsh-hooks-claude-code, dsh-lsp-stdio, ...) are published in
- * lockstep with DSH, so the same line is the compatible one. Falls back to the
- * highest overall when the running DSH's line has no published match. This is
- * deliberately neither the `latest` dist-tag (which can lag behind — e.g. the
- * hooks bridge latest=0.0.1-rc.5 while 0.1.1-rc.2 exists) nor a hard pin (which
- * would break once the user's DSH moves to a new line).
- */
-export async function matchingPublishedVersion(packageName, dshVersion) {
+async function fetchPackageRegistryMeta(packageName) {
   try {
     const res = await fetch(`https://registry.npmjs.org/${encodeURIComponent(packageName)}`, { headers: { accept: 'application/json' } })
-    let versions = []
     if (res.ok) {
       const data = await res.json()
-      versions = Object.keys(data.versions || {})
-    } else {
-      const out = await runNpm(['view', packageName, 'versions', '--json'], dirname(cordisPatchPath()))
-      const parsed = JSON.parse(out)
-      if (Array.isArray(parsed)) versions = parsed.filter((v) => typeof v === 'string')
+      const versionsMap = data?.versions && typeof data.versions === 'object' && !Array.isArray(data.versions) ? data.versions : {}
+      return { versionsMap, versions: Object.keys(versionsMap) }
     }
-    if (versions.length === 0) return ''
-    return selectMatchingVersion(versions, dshVersion ?? findDshVersion())
+  } catch {}
+  try {
+    const out = await runNpm(['view', packageName, 'versions', '--json'], dirname(cordisPatchPath()))
+    const parsed = JSON.parse(out)
+    const versions = Array.isArray(parsed) ? parsed.filter((v) => typeof v === 'string') : []
+    return { versionsMap: null, versions }
   } catch {
-    return ''
+    return { versionsMap: null, versions: [] }
   }
-}
-
-/** Compare two semver strings (prerelease-aware). */
-function semverGt(a, b) {
-  if (!b) return true
-  const parse = (v) => {
-    const [core, pre] = String(v).split('-')
-    const [maj, min, pat] = core.split('.').map((n) => parseInt(n, 10) || 0)
-    return { maj, min, pat, pre: pre || '' }
-  }
-  const pa = parse(a)
-  const pb = parse(b)
-  for (const k of ['maj', 'min', 'pat']) {
-    if (pa[k] !== pb[k]) return pa[k] > pb[k]
-  }
-  if (!pa.pre && !pb.pre) return false
-  if (!pa.pre) return true
-  if (!pb.pre) return false
-  return pa.pre > pb.pre
 }
 
 /**
- * Provision host-side packages into the DSH installation's node_modules,
- * pinned to the newest published version. Packages already present are left
- * untouched. This mirrors what installing a forum plugin does — the plugin
- * brings its host dependencies with it, and DSH picks them up on restart.
+ * Highest published version of a package compatible with the running DSH release
+ * according to its declared `engines.dsh` / `@deepseek-ai/dsh*` peerDependencies
+ * contract, falling back to patch/minor release-line matching when no compatible
+ * build is published yet.
+ */
+export async function matchingPublishedVersion(packageName, dshVersion) {
+  const meta = await fetchPackageRegistryMeta(packageName)
+  if (meta.versions.length === 0) return ''
+  return selectMatchingVersion(meta.versionsMap || meta.versions, dshVersion ?? findDshVersion())
+}
+
+/** Compare two version strings using SemVer 2.0 (with loose coercion fallback for marketplace metadata). */
+function semverGt(a, b) {
+  if (!b) return Boolean(a)
+  if (!a) return false
+  const va = semver.valid(a) || semver.coerce(a)
+  const vb = semver.valid(b) || semver.coerce(b)
+  if (va && vb) return semver.gt(va, vb)
+  return String(a) > String(b)
+}
+
+/**
+ * Provision host-side packages into the writable DSH host root, validating
+ * installed packages against the running DSH compatibility contract so rc/stable
+ * upgrades automatically repair stale host bridges without affecting unrelated
+ * runtime packages.
  */
 export async function installProfilePackages(packageNames, options = {}) {
   const names = Array.from(new Set((packageNames || []).filter((n) => typeof n === 'string' && n.trim())))
@@ -1150,59 +1246,73 @@ export async function installProfilePackages(packageNames, options = {}) {
   const main = resolveHostPackageRoot(runtimeModules)
   try { mkdirSync(main, { recursive: true }) } catch {}
 
-  // A host package from a different patch/minor line than the running DSH
-  // release is stale: skipping it because the directory exists left the hooks
-  // and LSP bridges pinned to whatever line was current at first provision.
   const dshVersion = options.dshVersion !== undefined ? options.dshVersion : findDshVersion(runtimeModules)
   const dshLine = versionLine(dshVersion)
   const dshPatchLine = patchLine(dshVersion)
+  const sharedNm = join(dshHome(), 'profiles', 'node_modules')
+  const removeIncompatibleShadow = (rootDir, pkgName) => {
+    if (!rootDir || !existsSync(join(rootDir, pkgName))) return
+    const manifest = readInstalledManifest(rootDir, pkgName)
+    if (!manifest || !evaluateHostPackageCompatibility(manifest, dshVersion).compatible) {
+      safeRmDir(join(rootDir, pkgName))
+    }
+  }
   const need = new Map()
   for (const name of names) {
-    if (runtimeModules && runtimeModules !== main && existsSync(join(runtimeModules, name, 'package.json'))) continue
-    const installedManifest = join(main, name, 'package.json')
-    if (!existsSync(installedManifest)) {
-      need.set(name, '')
+    if (runtimeModules) {
+      const nativeManifest = readInstalledManifest(runtimeModules, name)
+      if (nativeManifest && evaluateHostPackageCompatibility(nativeManifest, dshVersion).compatible) {
+        if (main !== runtimeModules) removeIncompatibleShadow(main, name)
+        if (sharedNm !== runtimeModules && sharedNm !== main) removeIncompatibleShadow(sharedNm, name)
+        continue
+      }
+    }
+    const localManifest = readInstalledManifest(main, name)
+    if (!localManifest) {
+      need.set(name, null)
       continue
     }
     if (!dshVersion) continue
-    try {
-      const present = JSON.parse(readFileSync(installedManifest, 'utf8')).version
-      if (typeof present !== 'string') continue
-      if (present === dshVersion || (dshPatchLine && patchLine(present) === dshPatchLine)) continue
-      // Re-provision only when a build for the running line actually exists;
-      // otherwise the same mismatched version would be reinstalled every start.
-      const version = await matchingPublishedVersion(name, dshVersion)
-      if (
-        version &&
-        version !== present &&
-        (version === dshVersion || (dshPatchLine && patchLine(version) === dshPatchLine) || (dshLine && versionLine(version) === dshLine))
-      ) {
-        need.set(name, version)
-      }
-    } catch {}
+    if (evaluateHostPackageCompatibility(localManifest, dshVersion).compatible) continue
+
+    // Re-provision only when a compatible or running-line build exists;
+    // otherwise an unpublished canary/local DSH would reinstall on every start.
+    const present = typeof localManifest.version === 'string' ? localManifest.version.trim() : ''
+    const meta = await fetchPackageRegistryMeta(name)
+    const version = selectMatchingVersion(meta.versionsMap || meta.versions, dshVersion)
+    const candidateManifest = version && meta.versionsMap?.[version]
+      ? { ...meta.versionsMap[version], version: meta.versionsMap[version].version || version }
+      : null
+    const candidateCompatible = candidateManifest
+      ? evaluateHostPackageCompatibility(candidateManifest, dshVersion).compatible
+      : false
+    if (
+      version &&
+      version !== present &&
+      (
+        version === dshVersion ||
+        candidateCompatible ||
+        (dshPatchLine && patchLine(version) === dshPatchLine) ||
+        (dshLine && versionLine(version) === dshLine)
+      )
+    ) {
+      need.set(name, { version, meta })
+    }
   }
   if (need.size === 0) return { ok: true, installed: [] }
 
   // Install each package by downloading its tarball and extracting it into the
-  // installation's node_modules. Do NOT run `npm install` against the DSH
+  // writable host node_modules root. Do NOT run `npm install` against the DSH
   // installation root: npm's reify re-resolves the whole tree and prunes
   // packages that are not in the manifest, which has deleted DSH runtime
   // packages in the wild. A raw tarball extract has zero side effects.
   const installed = []
-  for (const [name, version] of need) {
+  for (const [name, planned] of need) {
     try {
-      // Resolve a version compatible with the running DSH release (same major.minor
-      // line as the installed DSH), not the `latest` dist-tag which can lag behind.
-      const ver = version || await matchingPublishedVersion(name, dshVersion)
+      const meta = planned?.meta || await fetchPackageRegistryMeta(name)
+      const ver = planned?.version || selectMatchingVersion(meta.versionsMap || meta.versions, dshVersion)
       if (!ver) return { ok: false, error: `无法确定 ${name} 的匹配版本`, installed }
-      let url = null
-      try {
-        const resMeta = await fetch(`https://registry.npmjs.org/${encodeURIComponent(name)}`, { headers: { accept: 'application/json' } })
-        if (resMeta.ok) {
-          const meta = await resMeta.json()
-          url = meta.versions?.[ver]?.dist?.tarball
-        }
-      } catch {}
+      let url = meta.versionsMap?.[ver]?.dist?.tarball || null
       if (!url) {
         try {
           const tarballOut = await runNpm(['view', `${name}@${ver}`, 'dist.tarball'], dirname(main))
@@ -1412,38 +1522,60 @@ export function registerPluginLsp(pluginName) {
   return results
 }
 
-/** Patch id of a plugin's Claude hooks bridge entry. */
+/** Legacy patch id of a plugin's external hooks bridge entry. */
 export function getHookBridgeId(pluginName) {
   return `hooks-${slugify(pluginName)}`
 }
 
-/** Host packages referenced by a plugin's active patch entries (hooks and/or LSP). */
+function hasLegacyHookBridgeEntry(pluginName) {
+  const hookId = getHookBridgeId(pluginName)
+  for (const block of readCordisPatch()) {
+    if (!block || !Array.isArray(block.insert)) continue
+    for (const entry of block.insert) {
+      if (entry?.id === hookId && entry?.name === LEGACY_HOOK_BRIDGE_PKG) return true
+    }
+  }
+  return false
+}
+
+function removeLegacyHookEntryFromPatch(pluginName) {
+  const id = getHookBridgeId(pluginName)
+  const patch = readCordisPatch()
+  let changed = false
+  for (const item of patch) {
+    if (item && Array.isArray(item.insert)) {
+      const before = item.insert.length
+      item.insert = item.insert.filter((entry) => entry && !(entry.id === id && (!entry.name || entry.name === LEGACY_HOOK_BRIDGE_PKG)))
+      if (item.insert.length !== before) changed = true
+    }
+  }
+  const cleaned = patch.filter((item) => !item || !Array.isArray(item.insert) || item.insert.length > 0)
+  if (changed) {
+    writeCordisPatch(cleaned)
+  }
+}
+
+/** Host packages referenced by a plugin's active patch entries (LSP only; hooks run natively). */
 export function requiredHostPackagesForPlugin(pluginName) {
   const slug = slugify(pluginName)
-  const hookId = getHookBridgeId(pluginName)
   const lspPrefix = `lsp-${slug}-`
-  let needsHooks = false
   let needsLsp = false
   for (const block of readCordisPatch()) {
     if (!block || !Array.isArray(block.insert)) continue
     for (const entry of block.insert) {
       if (!entry || typeof entry.id !== 'string') continue
-      if (entry.id === hookId) needsHooks = true
-      else if (entry.id.startsWith(lspPrefix)) needsLsp = true
+      if (entry.id.startsWith(lspPrefix)) needsLsp = true
     }
   }
-  const required = []
-  if (needsLsp) required.push(...LSP_HOST_PACKAGES)
-  if (needsHooks) required.push(...HOOK_HOST_PACKAGES)
-  return required
+  return needsLsp ? [...LSP_HOST_PACKAGES] : []
 }
 
-/** Synchronously compile and register a plugin's hooks inside an active cordis patch batch. */
+/** Synchronously compile a plugin's hooks for the native hook runtime and clean any legacy bridge entry. */
 function registerPluginHooksSync(pluginName) {
   const target = installedDir(pluginName)
   const dataDir = pluginDataDir(pluginName)
   const compiled = compileResolvedHooks(target, readPluginManifest(target), dataDir)
-  // A version that dropped its hooks must also lose the previous bridge entry,
+  // A version that dropped its hooks must also lose the previous compiled config,
   // otherwise the old hooks keep firing after reinstall.
   if (!compiled) {
     unregisterPluginHooks(pluginName)
@@ -1455,57 +1587,99 @@ function registerPluginHooksSync(pluginName) {
   mkdirSync(dataDir, { recursive: true })
   writeFileSync(outPath, JSON.stringify(compiled, null, 2), 'utf8')
 
-  const patch = readCordisPatch()
-  const id = getHookBridgeId(pluginName)
-  const block = ensureInsertBlock(patch)
-  block.insert = block.insert.filter((item) => item && item.id !== id)
-  block.insert.push({
-    id,
-    name: HOOK_BRIDGE_PKG,
-    config: {
-      configPath: outPath,
-      pluginRoot: target,
-    },
-  })
-  writeCordisPatch(patch)
+  if (hasLegacyHookBridgeEntry(pluginName)) {
+    removeLegacyHookEntryFromPatch(pluginName)
+  }
+  invalidateHooksCache()
   return { ok: true, registered: [outPath] }
 }
 
 /**
- * Register an installed plugin's Claude/Codex hooks into DSH by inserting a
- * `@deepseek-ai/dsh-hooks-claude-code` bridge entry into cordis.patch.yml. The
- * bridge runs an unmodified Claude Code hooks.json on DSH's interception points
- * (SessionStart / UserPromptSubmit / PreToolUse / PostToolUse / Stop /
- * SubagentStart / SubagentStop), with `${CLAUDE_PLUGIN_ROOT}` substituted from
- * `pluginRoot`. DSH's HMR re-applies the tree within ~1s, no restart needed.
- *
- * The bridge and its hook-protocol peer are pre-provisioned by the hub's
- * `apply()` on DSH startup, so a per-plugin install is a single patch write.
+ * Compile an installed plugin's Claude/Codex hooks for the hub's native Cordis hook
+ * runtime (`src/hooks.js`) and remove any legacy external bridge entry.
  */
 export async function registerPluginHooks(pluginName) {
   return registerPluginHooksSync(pluginName)
 }
 
-/** Remove a plugin's hooks bridge entry from cordis.patch.yml. */
+/** Remove a plugin's compiled hooks config and any legacy bridge entry from cordis.patch.yml. */
 export function unregisterPluginHooks(pluginName) {
-  const patch = readCordisPatch()
-  const id = getHookBridgeId(pluginName)
-  let changed = false
-  for (const item of patch) {
-    if (item && Array.isArray(item.insert)) {
-      const before = item.insert.length
-      item.insert = item.insert.filter((entry) => entry && entry.id !== id)
-      if (item.insert.length !== before) changed = true
-    }
-  }
-  const cleaned = patch.filter((item) => !item || !Array.isArray(item.insert) || item.insert.length > 0)
-  if (changed || cleaned.length !== patch.length) {
-    writeCordisPatch(cleaned)
+  if (hasLegacyHookBridgeEntry(pluginName)) {
+    removeLegacyHookEntryFromPatch(pluginName)
   }
   try {
     rmSync(compiledHooksPath(pluginName), { force: true })
   } catch {}
+  invalidateHooksCache()
   return { ok: true }
+}
+
+/**
+ * One-time migration on startup: remove hub-managed `@deepseek-ai/dsh-hooks-claude-code`
+ * entries from `cordis.patch.yml` (preserving user-authored entries) and refresh
+ * compiled hook configs for enabled plugins so native metadata is complete.
+ */
+export function migrateLegacyHookBridges() {
+  const state = readState()
+  const plugins = Array.isArray(state?.plugins) ? state.plugins : []
+  const installedHookIds = new Set(plugins.filter((p) => p?.name).map((p) => getHookBridgeId(p.name)))
+  const compiledRoot = join(marketRoot(), 'compiled-hooks')
+  const removed = []
+
+  const patchFile = cordisPatchPath()
+  if (existsSync(patchFile)) {
+    try {
+      const patch = loadCordisPatch(patchFile)
+      const pendingRemoved = []
+      for (const block of patch) {
+        if (!block || !Array.isArray(block.insert)) continue
+        block.insert = block.insert.filter((entry) => {
+          if (!entry || typeof entry.id !== 'string') return true
+          const isManagedId = entry.id.startsWith('hooks-')
+          const isLegacyBridgePkg = entry.name === LEGACY_HOOK_BRIDGE_PKG
+          const cfgPath = entry.config?.configPath
+          const pointsToHubCompiled = typeof cfgPath === 'string' && isSameOrInsidePath(cfgPath, compiledRoot)
+          if (isManagedId && isLegacyBridgePkg && (pointsToHubCompiled || (!cfgPath && installedHookIds.has(entry.id)))) {
+            pendingRemoved.push(entry.id)
+            return false
+          }
+          return true
+        })
+      }
+      if (pendingRemoved.length > 0) {
+        const cleaned = patch.filter((item) => !item || !Array.isArray(item.insert) || item.insert.length > 0)
+        writeCordisPatch(cleaned)
+        removed.push(...pendingRemoved)
+      }
+    } catch {}
+  }
+
+  const synced = []
+  for (const rec of plugins) {
+    if (!rec?.name || rec.name === 'user-mcp' || rec.enabled === false) continue
+    try {
+      const target = installedDir(rec.name)
+      if (!existsSync(target)) continue
+      const dataDir = pluginDataDir(rec.name)
+      const compiled = compileResolvedHooks(target, readPluginManifest(target), dataDir)
+      if (!compiled) continue
+      const outPath = compiledHooksPath(rec.name)
+      const serialized = JSON.stringify(compiled, null, 2)
+      let prev = null
+      try {
+        if (existsSync(outPath)) prev = readFileSync(outPath, 'utf8')
+      } catch {}
+      if (prev !== serialized) {
+        mkdirSync(dirname(outPath), { recursive: true })
+        mkdirSync(dataDir, { recursive: true })
+        writeFileSync(outPath, serialized, 'utf8')
+        synced.push(rec.name)
+      }
+    } catch {}
+  }
+
+  invalidateHooksCache()
+  return { removed, synced }
 }
 
 /** Active state for one LSP server of an installed plugin. */
@@ -2732,15 +2906,15 @@ function installMayWriteCordisPatch(pluginName, dir, row, target, prevConnectors
   const incomingManifest = mergeManifestWithRow(readPluginManifest(dir), row)
   const incomingConnectors = listConnectors(dir, incomingManifest)
   if (prevConnectors.some((name) => !incomingConnectors.some((c) => c.name === name))) return true
+  if (hasLegacyHookBridgeEntry(pluginName)) return true
 
   const dataDir = pluginDataDir(pluginName)
   if (existsSync(target)) {
-    if (listLspServers(target).length > 0 || existsSync(compiledHooksPath(pluginName))) return true
+    if (listLspServers(target).length > 0) return true
     if (!initialEnabled && prevConnectors.length > 0) return true
   }
   if (!initialEnabled) return false
 
-  if (compileResolvedHooks(dir, incomingManifest, dataDir) !== null) return true
   return canRegisterAnyLsp(dir, dataDir, listLspServers(dir, incomingManifest))
 }
 

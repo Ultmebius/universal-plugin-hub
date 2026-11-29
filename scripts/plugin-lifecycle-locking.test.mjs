@@ -574,9 +574,10 @@ test('no-op unregisterConnector / unregisterPluginLsp / unregisterPluginHooks an
 
 test('togglePlugin(true) rollback removes already-synced skills even when cordis.patch.yml is malformed', async () => {
   const { pluginDir } = setupLocalSourcePlugin('rb-src', 'rb-plugin', { skills: ['rb-skill'] })
-  write(join(pluginDir, 'hooks', 'hooks.json'), {
-    hooks: {
-      SessionStart: [{ hooks: [{ type: 'command', command: 'echo hello' }] }],
+  write(join(pluginDir, '.lsp.json'), {
+    ts: {
+      command: 'node',
+      extensionToLanguage: { '.ts': 'typescript' },
     },
   })
   await install.installPlugin({ sourceId: 'rb-src', pluginName: 'rb-plugin' })

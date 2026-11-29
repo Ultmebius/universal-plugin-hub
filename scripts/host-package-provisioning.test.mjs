@@ -147,54 +147,51 @@ test('selectMatchingVersion prioritizes exact lockstep version over newer alpha 
 test('installProfilePackages extracts into profiles/node_modules when runtime is app.asar and repairs stale alpha versions', async () => {
   resetHome()
   const asarNm = 'D:\\Programs\\DeepSeek Harness\\resources\\app.asar\\dsh\\node_modules'
-  const tgzHooks = makeTarGz({
-    'package/package.json': JSON.stringify({ name: '@deepseek-ai/dsh-hooks-claude-code', version: '0.2.2-rc.5' }),
-    'package/index.js': 'export const name = "hooks-claude-code";\n',
-  })
-  const tgzProto = makeTarGz({
-    'package/package.json': JSON.stringify({ name: '@deepseek-ai/dsh-hook-protocol', version: '0.2.2-rc.5' }),
-    'package/index.js': 'export const name = "hook-protocol";\n',
-  })
+  const tarballs = new Map(install.LSP_HOST_PACKAGES.map((pkg) => [
+    pkg,
+    makeTarGz({
+      'package/package.json': JSON.stringify({ name: pkg, version: '0.2.2-rc.5' }),
+      'package/index.js': `export const name = ${JSON.stringify(pkg)};\n`,
+    }),
+  ]))
 
   let fetchCalls = 0
   const prevFetch = globalThis.fetch
   globalThis.fetch = async (url) => {
     fetchCalls += 1
     const s = String(url)
-    if (s.includes('dsh-hooks-claude-code.tgz')) {
-      return { ok: true, status: 200, arrayBuffer: async () => tgzHooks }
+    if (s.endsWith('.tgz')) {
+      const pkg = decodeURIComponent(s.split('/').slice(-1)[0].replace(/\.tgz$/, ''))
+      return { ok: true, status: 200, arrayBuffer: async () => tarballs.get(pkg) }
     }
-    if (s.includes('dsh-hook-protocol.tgz')) {
-      return { ok: true, status: 200, arrayBuffer: async () => tgzProto }
-    }
-    const pkg = s.includes('dsh-hooks-claude-code') ? 'dsh-hooks-claude-code' : 'dsh-hook-protocol'
+    const pkg = decodeURIComponent(s.split('/').pop() || '')
     return {
       ok: true,
       status: 200,
       json: async () => ({
         versions: {
-          '0.2.2-rc.5': { dist: { tarball: `https://example.test/${pkg}.tgz` } },
-          '0.2.3-alpha.2': { dist: { tarball: `https://example.test/${pkg}-alpha.tgz` } },
+          '0.2.2-rc.5': { dist: { tarball: `https://example.test/${encodeURIComponent(pkg)}.tgz` } },
+          '0.2.3-alpha.2': { dist: { tarball: `https://example.test/${encodeURIComponent(pkg)}-alpha.tgz` } },
         },
       }),
     }
   }
 
   try {
-    const res = await install.installProfilePackages(install.HOOK_HOST_PACKAGES, {
+    const res = await install.installProfilePackages(install.LSP_HOST_PACKAGES, {
       runtimeModules: asarNm,
       dshVersion: '0.2.2-rc.5',
     })
     assert.equal(res.ok, true)
-    assert.deepEqual(res.installed, install.HOOK_HOST_PACKAGES)
-    assert.equal(install.hasHostPackagesInstalled(install.HOOK_HOST_PACKAGES, asarNm), true)
+    assert.deepEqual(res.installed, install.LSP_HOST_PACKAGES)
+    assert.equal(install.hasHostPackagesInstalled(install.LSP_HOST_PACKAGES, asarNm, '0.2.2-rc.5'), true)
 
-    const hooksPkg = JSON.parse(readFileSync(join(TEST_HOME, 'profiles', 'node_modules', '@deepseek-ai', 'dsh-hooks-claude-code', 'package.json'), 'utf8'))
-    assert.equal(hooksPkg.version, '0.2.2-rc.5')
+    const lspPkg = JSON.parse(readFileSync(join(TEST_HOME, 'profiles', 'node_modules', '@deepseek-ai', 'dsh-lsp', 'package.json'), 'utf8'))
+    assert.equal(lspPkg.version, '0.2.2-rc.5')
 
     // Second run with matching version makes zero network calls.
     fetchCalls = 0
-    const res2 = await install.installProfilePackages(install.HOOK_HOST_PACKAGES, {
+    const res2 = await install.installProfilePackages(install.LSP_HOST_PACKAGES, {
       runtimeModules: asarNm,
       dshVersion: '0.2.2-rc.5',
     })
@@ -204,17 +201,17 @@ test('installProfilePackages extracts into profiles/node_modules when runtime is
 
     // Stale 0.2.3-alpha.2 is repaired back to 0.2.2-rc.5.
     writeFileSync(
-      join(TEST_HOME, 'profiles', 'node_modules', '@deepseek-ai', 'dsh-hooks-claude-code', 'package.json'),
-      JSON.stringify({ name: '@deepseek-ai/dsh-hooks-claude-code', version: '0.2.3-alpha.2' }),
+      join(TEST_HOME, 'profiles', 'node_modules', '@deepseek-ai', 'dsh-lsp', 'package.json'),
+      JSON.stringify({ name: '@deepseek-ai/dsh-lsp', version: '0.2.3-alpha.2' }),
       'utf8',
     )
-    const res3 = await install.installProfilePackages(install.HOOK_HOST_PACKAGES, {
+    const res3 = await install.installProfilePackages(install.LSP_HOST_PACKAGES, {
       runtimeModules: asarNm,
       dshVersion: '0.2.2-rc.5',
     })
     assert.equal(res3.ok, true)
-    assert.deepEqual(res3.installed, ['@deepseek-ai/dsh-hooks-claude-code'])
-    const repairedPkg = JSON.parse(readFileSync(join(TEST_HOME, 'profiles', 'node_modules', '@deepseek-ai', 'dsh-hooks-claude-code', 'package.json'), 'utf8'))
+    assert.deepEqual(res3.installed, ['@deepseek-ai/dsh-lsp'])
+    const repairedPkg = JSON.parse(readFileSync(join(TEST_HOME, 'profiles', 'node_modules', '@deepseek-ai', 'dsh-lsp', 'package.json'), 'utf8'))
     assert.equal(repairedPkg.version, '0.2.2-rc.5')
   } finally {
     globalThis.fetch = prevFetch
@@ -225,10 +222,10 @@ test('installProfilePackages skips packages already present in native runtimeMod
   resetHome()
   const nativeNm = mkdtempSync(join(tmpdir(), 'uph-native-nm-'))
   try {
-    mkdirSync(join(nativeNm, '@deepseek-ai', 'dsh-hooks-claude-code'), { recursive: true })
-    writeFileSync(join(nativeNm, '@deepseek-ai', 'dsh-hooks-claude-code', 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-hooks-claude-code', version: '0.2.2-rc.5' }))
-    mkdirSync(join(nativeNm, '@deepseek-ai', 'dsh-hook-protocol'), { recursive: true })
-    writeFileSync(join(nativeNm, '@deepseek-ai', 'dsh-hook-protocol', 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-hook-protocol', version: '0.2.2-rc.5' }))
+    for (const pkg of install.LSP_HOST_PACKAGES) {
+      mkdirSync(join(nativeNm, pkg), { recursive: true })
+      writeFileSync(join(nativeNm, pkg, 'package.json'), JSON.stringify({ name: pkg, version: '0.2.2-rc.5' }))
+    }
 
     let fetchCalled = false
     const prevFetch = globalThis.fetch
@@ -237,7 +234,7 @@ test('installProfilePackages skips packages already present in native runtimeMod
       return { ok: false, status: 500 }
     }
     try {
-      const res = await install.installProfilePackages(install.HOOK_HOST_PACKAGES, {
+      const res = await install.installProfilePackages(install.LSP_HOST_PACKAGES, {
         runtimeModules: nativeNm,
         dshVersion: '0.2.2-rc.5',
       })
@@ -255,11 +252,19 @@ test('installProfilePackages skips packages already present in native runtimeMod
 test('apply() logs warning when startup provisioning returns ok:false and routes await ensureHostPackages before reconcileProfile', async () => {
   resetHome()
 
-  const pluginDir = join(store.sourceCacheDir('local'), 'hooked-plugin')
-  mkdirSync(join(pluginDir, '.claude-plugin'), { recursive: true })
-  mkdirSync(join(pluginDir, 'hooks'), { recursive: true })
-  writeFileSync(join(pluginDir, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'hooked-plugin', version: '1.0.0' }))
-  writeFileSync(join(pluginDir, 'hooks', 'hooks.json'), JSON.stringify({ hooks: { Stop: [{ matcher: '', hooks: [{ type: 'command', command: 'echo ok' }] }] } }))
+  const hookedDir = join(store.sourceCacheDir('local'), 'hooked-plugin')
+  mkdirSync(join(hookedDir, '.claude-plugin'), { recursive: true })
+  mkdirSync(join(hookedDir, 'hooks'), { recursive: true })
+  writeFileSync(join(hookedDir, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'hooked-plugin', version: '1.0.0' }))
+  writeFileSync(join(hookedDir, 'hooks', 'hooks.json'), JSON.stringify({ hooks: { Stop: [{ matcher: '', hooks: [{ type: 'command', command: 'echo ok' }] }] } }))
+
+  const lspDir = join(store.sourceCacheDir('local'), 'lsp-plugin')
+  mkdirSync(join(lspDir, '.claude-plugin'), { recursive: true })
+  writeFileSync(join(lspDir, '.claude-plugin', 'plugin.json'), JSON.stringify({
+    name: 'lsp-plugin',
+    version: '1.0.0',
+    lspServers: { py: { command: process.execPath, extensionToLanguage: { '.py': 'python' } } },
+  }))
   store.writeState({
     sources: [{ id: 'local', name: 'Local Plugins', url: 'local://', addedAt: Date.now() }],
     plugins: [],
@@ -283,7 +288,7 @@ test('apply() logs warning when startup provisioning returns ok:false and routes
     globalThis.fetch = prevFetch
   }
 
-  // Verify mountRoutes calls ensureHostPackages BEFORE applyProfile when installing a hooked plugin
+  // Verify mountRoutes calls ensureHostPackages BEFORE applyProfile for LSP plugins and skips for hook-only plugins
   const events = []
   let mountedHandler = null
   const webServer = {
@@ -305,22 +310,32 @@ test('apply() logs warning when startup provisioning returns ok:false and routes
     },
   )
 
-  const installRes = await dispatch(mountedHandler, {
+  const hookInstallRes = await dispatch(mountedHandler, {
     method: 'POST',
     path: '/plugins/install',
     body: { sourceId: 'local', pluginName: 'hooked-plugin' },
   })
+  assert.equal(hookInstallRes.status, 200)
+  assert.deepEqual(install.requiredHostPackagesForPlugin('hooked-plugin'), [])
+  assert.deepEqual(events, ['applyProfile'])
+
+  events.length = 0
+  const installRes = await dispatch(mountedHandler, {
+    method: 'POST',
+    path: '/plugins/install',
+    body: { sourceId: 'local', pluginName: 'lsp-plugin' },
+  })
   assert.equal(installRes.status, 200)
   assert.equal(installRes.body.ok, true)
   assert.deepEqual(events, [
-    `ensureHostPackages:${install.HOOK_HOST_PACKAGES.join(',')}`,
+    `ensureHostPackages:${install.LSP_HOST_PACKAGES.join(',')}`,
     'applyProfile',
   ])
 
   events.length = 0
   const toggleOff = await dispatch(mountedHandler, {
     method: 'POST',
-    path: '/plugins/hooked-plugin/toggle',
+    path: '/plugins/lsp-plugin/toggle',
     body: { enabled: false },
   })
   assert.equal(toggleOff.status, 200)
@@ -329,17 +344,17 @@ test('apply() logs warning when startup provisioning returns ok:false and routes
   events.length = 0
   const toggleOn = await dispatch(mountedHandler, {
     method: 'POST',
-    path: '/plugins/hooked-plugin/toggle',
+    path: '/plugins/lsp-plugin/toggle',
     body: { enabled: true },
   })
   assert.equal(toggleOn.status, 200)
   assert.deepEqual(events, [
-    `ensureHostPackages:${install.HOOK_HOST_PACKAGES.join(',')}`,
+    `ensureHostPackages:${install.LSP_HOST_PACKAGES.join(',')}`,
     'applyProfile',
   ])
 })
 
-test('concurrent ensureHostPackages calls serialize and install distinct missing package sets', async () => {
+test('concurrent ensureHostPackages calls serialize and avoid duplicate package fetches', async () => {
   resetHome()
   // Isolate findDshMainNodeModules() inside TEST_HOME/profiles/node_modules
   const sharedNm = join(TEST_HOME, 'profiles', 'node_modules')
@@ -350,28 +365,24 @@ test('concurrent ensureHostPackages calls serialize and install distinct missing
     'utf8',
   )
 
-  const hookedDir = join(store.sourceCacheDir('local'), 'hooked-concurrent')
-  mkdirSync(join(hookedDir, '.claude-plugin'), { recursive: true })
-  mkdirSync(join(hookedDir, 'hooks'), { recursive: true })
-  writeFileSync(join(hookedDir, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'hooked-concurrent', version: '1.0.0' }))
-  writeFileSync(join(hookedDir, 'hooks', 'hooks.json'), JSON.stringify({ hooks: { Stop: [{ matcher: '', hooks: [{ type: 'command', command: 'echo ok' }] }] } }))
-
-  const lspDir = join(store.sourceCacheDir('local'), 'lsp-concurrent')
-  mkdirSync(join(lspDir, '.claude-plugin'), { recursive: true })
-  writeFileSync(join(lspDir, '.claude-plugin', 'plugin.json'), JSON.stringify({
-    name: 'lsp-concurrent',
-    version: '1.0.0',
-    lspServers: {
-      ts: { command: process.execPath, extensionToLanguage: { '.ts': 'typescript' } },
-    },
-  }))
+  for (const name of ['lsp-concurrent-1', 'lsp-concurrent-2']) {
+    const dir = join(store.sourceCacheDir('local'), name)
+    mkdirSync(join(dir, '.claude-plugin'), { recursive: true })
+    writeFileSync(join(dir, '.claude-plugin', 'plugin.json'), JSON.stringify({
+      name,
+      version: '1.0.0',
+      lspServers: {
+        ts: { command: process.execPath, extensionToLanguage: { '.ts': 'typescript' } },
+      },
+    }))
+  }
 
   store.writeState({
     sources: [{ id: 'local', name: 'Local Plugins', url: 'local://', addedAt: Date.now() }],
     plugins: [],
   })
 
-  const allHostPkgs = [...install.HOOK_HOST_PACKAGES, ...install.LSP_HOST_PACKAGES]
+  const allHostPkgs = [...install.LSP_HOST_PACKAGES]
   const tarballs = new Map(allHostPkgs.map((pkg) => [
     pkg,
     makeTarGz({
@@ -380,12 +391,13 @@ test('concurrent ensureHostPackages calls serialize and install distinct missing
     }),
   ]))
 
-  let holdHookFetch = true
-  let releaseHookFetch = null
-  let notifyHookFetchStarted = null
-  const hookFetchStarted = new Promise((resolve) => { notifyHookFetchStarted = resolve })
-  const hookFetchGate = new Promise((resolve) => { releaseHookFetch = resolve })
+  let holdFetch = true
+  let releaseFetch = null
+  let notifyFetchStarted = null
+  const fetchStarted = new Promise((resolve) => { notifyFetchStarted = resolve })
+  const fetchGate = new Promise((resolve) => { releaseFetch = resolve })
   let startupMode = true
+  let packumentFetchCount = 0
 
   const fake = createFakeCtx()
   const prevFetch = globalThis.fetch
@@ -398,11 +410,12 @@ test('concurrent ensureHostPackages calls serialize and install distinct missing
       if (!body) return { ok: false, status: 404 }
       return { ok: true, status: 200, arrayBuffer: async () => body }
     }
+    packumentFetchCount += 1
     const pkg = decodeURIComponent(s.split('/').pop() || '')
-    if (holdHookFetch && install.HOOK_HOST_PACKAGES.includes(pkg)) {
-      holdHookFetch = false
-      notifyHookFetchStarted()
-      await hookFetchGate
+    if (holdFetch && pkg === '@deepseek-ai/dsh-lsp') {
+      holdFetch = false
+      notifyFetchStarted()
+      await fetchGate
     }
     return {
       ok: true,
@@ -430,35 +443,555 @@ test('concurrent ensureHostPackages calls serialize and install distinct missing
       root: fake.ctx,
     })
 
-    const pHooks = dispatch(fake.getHandler(), {
+    const pFirst = dispatch(fake.getHandler(), {
       method: 'POST',
       path: '/plugins/install',
-      body: { sourceId: 'local', pluginName: 'hooked-concurrent' },
+      body: { sourceId: 'local', pluginName: 'lsp-concurrent-1' },
     })
     await Promise.race([
-      hookFetchStarted,
-      pHooks.then((r) => {
-        throw new Error('pHooks finished before hookFetchStarted: ' + JSON.stringify(r))
+      fetchStarted,
+      pFirst.then((r) => {
+        throw new Error('pFirst finished before fetchStarted: ' + JSON.stringify(r))
       }),
     ])
-    const pLsp = dispatch(fake.getHandler(), {
+    const pSecond = dispatch(fake.getHandler(), {
       method: 'POST',
       path: '/plugins/install',
-      body: { sourceId: 'local', pluginName: 'lsp-concurrent' },
+      body: { sourceId: 'local', pluginName: 'lsp-concurrent-2' },
     })
     await new Promise((r) => setTimeout(r, 25))
-    releaseHookFetch()
+    releaseFetch()
 
-    const [resHooks, resLsp] = await Promise.all([pHooks, pLsp])
-    assert.equal(resHooks.status, 200)
-    assert.equal(resHooks.body.ok, true)
-    assert.equal(resLsp.status, 200)
-    assert.equal(resLsp.body.ok, true)
+    const [resFirst, resSecond] = await Promise.all([pFirst, pSecond])
+    assert.equal(resFirst.status, 200)
+    assert.equal(resFirst.body.ok, true)
+    assert.equal(resSecond.status, 200)
+    assert.equal(resSecond.body.ok, true)
 
-    assert.equal(install.hasHostPackagesInstalled(install.HOOK_HOST_PACKAGES), true, 'HOOK_HOST_PACKAGES must be installed')
-    assert.equal(install.hasHostPackagesInstalled(install.LSP_HOST_PACKAGES), true, 'LSP_HOST_PACKAGES must not be skipped when overlapping HOOK_HOST_PACKAGES')
+    assert.equal(install.hasHostPackagesInstalled(install.LSP_HOST_PACKAGES), true, 'LSP_HOST_PACKAGES must be installed')
+    assert.equal(packumentFetchCount, install.LSP_HOST_PACKAGES.length, 'serialized installs must fetch each packument once')
   } finally {
-    releaseHookFetch?.()
+    releaseFetch?.()
+    globalThis.fetch = prevFetch
+  }
+})
+
+test('evaluateHostPackageCompatibility mirrors dsh-app-boot engines.dsh, peerDependencies, workspace tokens, and fallback', () => {
+  assert.deepEqual(
+    install.evaluateHostPackageCompatibility(
+      {
+        name: '@deepseek-ai/dsh-lsp',
+        version: '0.2.2-rc.3',
+        peerDependencies: { '@deepseek-ai/dsh-agent': '0.2.2-rc.3', '@deepseek-ai/cordis': '~4.1.0' },
+      },
+      '0.2.2-rc.5',
+    ),
+    { compatible: false, explicit: true },
+  )
+
+  assert.deepEqual(
+    install.evaluateHostPackageCompatibility(
+      {
+        name: '@deepseek-ai/dsh-lsp',
+        version: '0.2.2-rc.5',
+        peerDependencies: { '@deepseek-ai/dsh-agent': '0.2.2-rc.5', '@deepseek-ai/cordis': '~4.1.0' },
+      },
+      '0.2.2-rc.5',
+    ),
+    { compatible: true, explicit: true },
+  )
+
+  assert.deepEqual(
+    install.evaluateHostPackageCompatibility(
+      {
+        name: '@deepseek-ai/dsh-lsp',
+        version: '0.2.2-rc.5',
+        peerDependencies: { '@deepseek-ai/dsh-agent': '0.2.2-rc.5' },
+      },
+      '0.2.2',
+    ),
+    { compatible: false, explicit: true },
+  )
+
+  assert.deepEqual(
+    install.evaluateHostPackageCompatibility(
+      {
+        name: '@deepseek-ai/dsh-lsp',
+        version: '0.3.0',
+        peerDependencies: { '@deepseek-ai/dsh-agent': '^0.3.0' },
+      },
+      '0.3.2',
+    ),
+    { compatible: true, explicit: true },
+  )
+
+  assert.deepEqual(
+    install.evaluateHostPackageCompatibility(
+      {
+        name: '@deepseek-ai/dsh-lsp',
+        version: '1.0.0',
+        engines: { dsh: '>=0.4.0' },
+        peerDependencies: { '@deepseek-ai/dsh-agent': '0.1.0' },
+      },
+      '0.4.5',
+    ),
+    { compatible: true, explicit: true },
+  )
+  assert.deepEqual(
+    install.evaluateHostPackageCompatibility(
+      {
+        name: '@deepseek-ai/dsh-lsp',
+        version: '1.0.0',
+        engines: { dsh: '>=0.5.0' },
+      },
+      '0.4.5',
+    ),
+    { compatible: false, explicit: true },
+  )
+  assert.deepEqual(
+    install.evaluateHostPackageCompatibility(
+      {
+        name: '@deepseek-ai/dsh-lsp',
+        version: '1.0.0',
+        engines: { dsh: 'not-a-valid-range' },
+      },
+      '0.4.5',
+    ),
+    { compatible: false, explicit: true },
+  )
+
+  for (const token of ['workspace:^', 'workspace:~', 'workspace:*']) {
+    assert.deepEqual(
+      install.evaluateHostPackageCompatibility(
+        {
+          name: '@deepseek-ai/dsh-lsp',
+          version: '0.3.0',
+          peerDependencies: { '@deepseek-ai/dsh-agent': token },
+        },
+        '0.3.0-rc.1',
+      ),
+      { compatible: true, explicit: true },
+    )
+  }
+  assert.deepEqual(
+    install.evaluateHostPackageCompatibility(
+      {
+        name: '@deepseek-ai/dsh-lsp',
+        version: '0.3.0',
+        engines: { dsh: 'workspace:*' },
+      },
+      '0.3.0-rc.1',
+    ),
+    { compatible: false, explicit: true },
+  )
+
+  assert.deepEqual(
+    install.evaluateHostPackageCompatibility(
+      { name: '@deepseek-ai/dsh-lsp', version: '0.2.2-rc.3' },
+      '0.2.2-rc.5',
+    ),
+    { compatible: false, explicit: false },
+  )
+  assert.deepEqual(
+    install.evaluateHostPackageCompatibility(
+      { name: '@deepseek-ai/dsh-lsp', version: '0.2.2-rc.3' },
+      '0.2.2-rc.3',
+    ),
+    { compatible: true, explicit: false },
+  )
+})
+
+test('selectMatchingVersion supports contract-compatible packument maps and SemVer 2.0 prerelease order', () => {
+  assert.equal(
+    install.selectMatchingVersion(
+      {
+        '0.2.2-rc.3': { peerDependencies: { '@deepseek-ai/dsh-agent': '0.2.2-rc.3' } },
+        '0.2.2-rc.5': { peerDependencies: { '@deepseek-ai/dsh-agent': '0.2.2-rc.5' } },
+        '0.2.3-alpha.2': { peerDependencies: { '@deepseek-ai/dsh-agent': '0.2.3-alpha.2' } },
+      },
+      '0.2.2-rc.5',
+    ),
+    '0.2.2-rc.5',
+  )
+
+  assert.equal(
+    install.selectMatchingVersion(
+      {
+        '1.0.0': { engines: { dsh: '^0.3.0' } },
+        '2.1.0': { engines: { dsh: '>=0.4.0 <0.5.0' } },
+        '3.0.0': { engines: { dsh: '>=0.5.0' } },
+      },
+      '0.4.5',
+    ),
+    '2.1.0',
+  )
+
+  assert.equal(
+    install.selectMatchingVersion(
+      {
+        '0.3.0': { peerDependencies: { '@deepseek-ai/dsh-agent': '^0.3.0' } },
+        '0.3.1': { peerDependencies: { '@deepseek-ai/dsh-agent': '^0.3.0' } },
+        '0.4.0-alpha.1': { peerDependencies: { '@deepseek-ai/dsh-agent': '0.4.0-alpha.1' } },
+      },
+      '0.3.2',
+    ),
+    '0.3.1',
+  )
+
+  assert.equal(
+    install.selectMatchingVersion(['0.2.2-rc.9', '0.2.2-rc.10'], '0.2.2-rc.11'),
+    '0.2.2-rc.10',
+  )
+})
+
+test('installProfilePackages upgrades same-patch rc.3 -> rc.5 and rc.5 -> stable, respects range contracts, and avoids loops', async () => {
+  resetHome()
+  const asarNm = 'D:\\Programs\\DeepSeek Harness\\resources\\app.asar\\dsh\\node_modules'
+  const pkgRoot = join(TEST_HOME, 'profiles', 'node_modules', '@deepseek-ai', 'dsh-lsp')
+  mkdirSync(pkgRoot, { recursive: true })
+  writeFileSync(
+    join(pkgRoot, 'package.json'),
+    JSON.stringify({
+      name: '@deepseek-ai/dsh-lsp',
+      version: '0.2.2-rc.3',
+      peerDependencies: { '@deepseek-ai/dsh-agent': '0.2.2-rc.3' },
+    }),
+    'utf8',
+  )
+
+  const makeLspTgz = (manifest) => makeTarGz({
+    'package/package.json': JSON.stringify(manifest),
+    'package/index.js': `export const version = ${JSON.stringify(manifest.version)};\n`,
+  })
+
+  const stableEntry = {
+    version: '0.2.2',
+    peerDependencies: { '@deepseek-ai/dsh-agent': '0.2.2' },
+    dist: { tarball: 'https://example.test/lsp-0.2.2.tgz' },
+  }
+  const packument = {
+    '0.2.2-rc.3': {
+      version: '0.2.2-rc.3',
+      peerDependencies: { '@deepseek-ai/dsh-agent': '0.2.2-rc.3' },
+      dist: { tarball: 'https://example.test/lsp-0.2.2-rc.3.tgz' },
+    },
+    '0.2.2-rc.5': {
+      version: '0.2.2-rc.5',
+      peerDependencies: { '@deepseek-ai/dsh-agent': '0.2.2-rc.5' },
+      dist: { tarball: 'https://example.test/lsp-0.2.2-rc.5.tgz' },
+    },
+    '0.2.3-alpha.2': {
+      version: '0.2.3-alpha.2',
+      peerDependencies: { '@deepseek-ai/dsh-agent': '0.2.3-alpha.2' },
+      dist: { tarball: 'https://example.test/lsp-0.2.3-alpha.2.tgz' },
+    },
+    '0.3.0': {
+      version: '0.3.0',
+      engines: { dsh: '^0.3.0' },
+      dist: { tarball: 'https://example.test/lsp-0.3.0.tgz' },
+    },
+  }
+
+  let includeStable = false
+  let metadataFetches = 0
+  let totalFetches = 0
+  const prevFetch = globalThis.fetch
+  globalThis.fetch = async (url) => {
+    totalFetches += 1
+    const s = String(url)
+    const activePackument = includeStable ? { ...packument, '0.2.2': stableEntry } : packument
+    for (const [, manifest] of Object.entries(activePackument)) {
+      if (s === manifest.dist.tarball) {
+        return { ok: true, status: 200, arrayBuffer: async () => makeLspTgz({ name: '@deepseek-ai/dsh-lsp', ...manifest }) }
+      }
+    }
+    metadataFetches += 1
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ versions: activePackument }),
+    }
+  }
+
+  try {
+    // 1. Issue #4 core repro: 0.2.2-rc.3 -> 0.2.2-rc.5 with a single packument fetch
+    const r1 = await install.installProfilePackages(['@deepseek-ai/dsh-lsp'], {
+      runtimeModules: asarNm,
+      dshVersion: '0.2.2-rc.5',
+    })
+    assert.equal(r1.ok, true)
+    assert.deepEqual(r1.installed, ['@deepseek-ai/dsh-lsp'])
+    assert.equal(metadataFetches, 1, 'should fetch packument only once per package')
+    assert.equal(JSON.parse(readFileSync(join(pkgRoot, 'package.json'), 'utf8')).version, '0.2.2-rc.5')
+
+    // Idempotent second run: zero fetches
+    totalFetches = 0
+    const r1Again = await install.installProfilePackages(['@deepseek-ai/dsh-lsp'], {
+      runtimeModules: asarNm,
+      dshVersion: '0.2.2-rc.5',
+    })
+    assert.deepEqual(r1Again, { ok: true, installed: [] })
+    assert.equal(totalFetches, 0)
+
+    // 2. Unpublished canary 0.2.2-rc.9 when 0.2.2-rc.5 is installed and best match is 0.2.2-rc.5: no reinstall loop
+    const rCanary = await install.installProfilePackages(['@deepseek-ai/dsh-lsp'], {
+      runtimeModules: asarNm,
+      dshVersion: '0.2.2-rc.9',
+    })
+    assert.deepEqual(rCanary, { ok: true, installed: [] })
+    assert.equal(JSON.parse(readFileSync(join(pkgRoot, 'package.json'), 'utf8')).version, '0.2.2-rc.5')
+
+    // 3. Prerelease 0.2.2-rc.5 -> stable 0.2.2 upgrades properly once 0.2.2 is published
+    includeStable = true
+    metadataFetches = 0
+    const rStable = await install.installProfilePackages(['@deepseek-ai/dsh-lsp'], {
+      runtimeModules: asarNm,
+      dshVersion: '0.2.2',
+    })
+    assert.equal(rStable.ok, true)
+    assert.deepEqual(rStable.installed, ['@deepseek-ai/dsh-lsp'])
+    assert.equal(metadataFetches, 1)
+    assert.equal(JSON.parse(readFileSync(join(pkgRoot, 'package.json'), 'utf8')).version, '0.2.2')
+
+    // 4. Range-compatible 0.3.0 against 0.3.2 stays untouched with zero network calls
+    writeFileSync(
+      join(pkgRoot, 'package.json'),
+      JSON.stringify({ name: '@deepseek-ai/dsh-lsp', version: '0.3.0', engines: { dsh: '^0.3.0' } }),
+      'utf8',
+    )
+    totalFetches = 0
+    const rRange = await install.installProfilePackages(['@deepseek-ai/dsh-lsp'], {
+      runtimeModules: asarNm,
+      dshVersion: '0.3.2',
+    })
+    assert.deepEqual(rRange, { ok: true, installed: [] })
+    assert.equal(totalFetches, 0)
+  } finally {
+    globalThis.fetch = prevFetch
+  }
+})
+
+test('hasHostPackagesInstalled and ensureHostPackages reject stale host packages and repair before applyProfile', async () => {
+  resetHome()
+  const sharedNm = join(TEST_HOME, 'profiles', 'node_modules')
+  mkdirSync(join(sharedNm, '@deepseek-ai', 'dsh-app-boot'), { recursive: true })
+  writeFileSync(
+    join(sharedNm, '@deepseek-ai', 'dsh-app-boot', 'package.json'),
+    JSON.stringify({ name: '@deepseek-ai/dsh-app-boot', version: '0.2.2-rc.5' }),
+    'utf8',
+  )
+  for (const pkg of install.LSP_HOST_PACKAGES) {
+    mkdirSync(join(sharedNm, pkg), { recursive: true })
+    writeFileSync(
+      join(sharedNm, pkg, 'package.json'),
+      JSON.stringify({ name: pkg, version: '0.2.2-rc.3', peerDependencies: { '@deepseek-ai/dsh-agent': '0.2.2-rc.3' } }),
+      'utf8',
+    )
+  }
+
+  assert.equal(install.hasHostPackagesInstalled(install.LSP_HOST_PACKAGES, sharedNm, '0.2.2-rc.5'), false)
+
+  const lspDir = join(store.sourceCacheDir('local'), 'lsp-repair')
+  mkdirSync(join(lspDir, '.claude-plugin'), { recursive: true })
+  writeFileSync(join(lspDir, '.claude-plugin', 'plugin.json'), JSON.stringify({
+    name: 'lsp-repair',
+    version: '1.0.0',
+    lspServers: { py: { command: process.execPath, extensionToLanguage: { '.py': 'python' } } },
+  }))
+  store.writeState({
+    sources: [{ id: 'local', name: 'Local Plugins', url: 'local://', addedAt: Date.now() }],
+    plugins: [],
+  })
+
+  const tarballs = new Map(install.LSP_HOST_PACKAGES.map((pkg) => [
+    pkg,
+    makeTarGz({
+      'package/package.json': JSON.stringify({ name: pkg, version: '0.2.2-rc.5', peerDependencies: { '@deepseek-ai/dsh-agent': '0.2.2-rc.5' } }),
+      'package/index.js': 'export default {};\n',
+    }),
+  ]))
+
+  let startupPhase = true
+  const fake = createFakeCtx()
+  let versionSeenByReconcile = null
+  const origGet = fake.ctx.get.bind(fake.ctx)
+  fake.ctx.get = (name) => {
+    if (name === 'hmr') {
+      return {
+        async reconcileProfile() {
+          versionSeenByReconcile = JSON.parse(
+            readFileSync(join(sharedNm, '@deepseek-ai', 'dsh-lsp', 'package.json'), 'utf8'),
+          ).version
+          return { ok: true }
+        },
+      }
+    }
+    return origGet(name)
+  }
+
+  const prevFetch = globalThis.fetch
+  globalThis.fetch = async (url) => {
+    if (startupPhase) return { ok: false, status: 503 }
+    const s = String(url)
+    if (s.endsWith('.tgz')) {
+      const pkg = decodeURIComponent(s.split('/').slice(-1)[0].replace(/\.tgz$/, ''))
+      return { ok: true, status: 200, arrayBuffer: async () => tarballs.get(pkg) }
+    }
+    const pkg = decodeURIComponent(s.split('/').pop() || '')
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        versions: {
+          '0.2.2-rc.5': {
+            version: '0.2.2-rc.5',
+            peerDependencies: { '@deepseek-ai/dsh-agent': '0.2.2-rc.5' },
+            dist: { tarball: `https://example.test/${encodeURIComponent(pkg)}.tgz` },
+          },
+        },
+      }),
+    }
+  }
+
+  try {
+    apply(fake.ctx)
+    await fake.listeners.get('profileContext')({ profileContext: { name: 'desktop' } })
+    await apply.provisioned()
+    startupPhase = false
+
+    fake.listeners.get('webServer')({
+      webServer: fake.webServer,
+      effect: fake.ctx.effect,
+      on: fake.ctx.on,
+      root: fake.ctx,
+    })
+
+    const res = await dispatch(fake.getHandler(), {
+      method: 'POST',
+      path: '/plugins/install',
+      body: { sourceId: 'local', pluginName: 'lsp-repair' },
+    })
+    assert.equal(res.status, 200)
+    assert.equal(res.body.ok, true)
+    await new Promise((r) => setTimeout(r, 30))
+
+    assert.equal(versionSeenByReconcile, '0.2.2-rc.5')
+    assert.equal(install.hasHostPackagesInstalled(install.LSP_HOST_PACKAGES, sharedNm, '0.2.2-rc.5'), true)
+  } finally {
+    globalThis.fetch = prevFetch
+  }
+})
+
+test('installProfilePackages removes stale profiles/node_modules shadow when native runtimeModules has compatible copy', async () => {
+  resetHome()
+  const nativeNm = mkdtempSync(join(tmpdir(), 'uph-native-compat-'))
+  const sharedNm = join(TEST_HOME, 'profiles', 'node_modules')
+  const pkg = '@deepseek-ai/dsh-lsp'
+  mkdirSync(join(nativeNm, pkg), { recursive: true })
+  writeFileSync(
+    join(nativeNm, pkg, 'package.json'),
+    JSON.stringify({ name: pkg, version: '0.3.0', peerDependencies: { '@deepseek-ai/dsh-agent': '0.3.0' } }),
+    'utf8',
+  )
+  mkdirSync(join(sharedNm, pkg), { recursive: true })
+  writeFileSync(
+    join(sharedNm, pkg, 'package.json'),
+    JSON.stringify({ name: pkg, version: '0.2.2-rc.3', peerDependencies: { '@deepseek-ai/dsh-agent': '0.2.2-rc.3' } }),
+    'utf8',
+  )
+
+  let fetchCalled = false
+  const prevFetch = globalThis.fetch
+  globalThis.fetch = async () => {
+    fetchCalled = true
+    return { ok: false, status: 500 }
+  }
+
+  try {
+    assert.equal(install.hasHostPackagesInstalled([pkg], nativeNm, '0.3.0'), false)
+    const res = await install.installProfilePackages([pkg], { runtimeModules: nativeNm, dshVersion: '0.3.0' })
+    assert.deepEqual(res, { ok: true, installed: [] })
+    assert.equal(fetchCalled, false)
+    assert.equal(existsSync(join(sharedNm, pkg)), false)
+    assert.equal(install.hasHostPackagesInstalled([pkg], nativeNm, '0.3.0'), true)
+  } finally {
+    globalThis.fetch = prevFetch
+    rmSync(nativeNm, { recursive: true, force: true })
+  }
+})
+
+test('apply() reads live DSH version from pluginPackages service to upgrade stale host packages', async () => {
+  resetHome()
+  const sharedNm = join(TEST_HOME, 'profiles', 'node_modules')
+  for (const pkg of install.LSP_HOST_PACKAGES) {
+    mkdirSync(join(sharedNm, pkg), { recursive: true })
+    writeFileSync(
+      join(sharedNm, pkg, 'package.json'),
+      JSON.stringify({ name: pkg, version: '0.2.2-rc.3', peerDependencies: { '@deepseek-ai/dsh-agent': '0.2.2-rc.3' } }),
+      'utf8',
+    )
+  }
+
+  const allHostPkgs = [...install.LSP_HOST_PACKAGES]
+  const tarballs = new Map(allHostPkgs.map((pkg) => [
+    pkg,
+    makeTarGz({
+      'package/package.json': JSON.stringify({ name: pkg, version: '0.2.2-rc.5', peerDependencies: { '@deepseek-ai/dsh-agent': '0.2.2-rc.5' } }),
+      'package/index.js': 'export default {};\n',
+    }),
+  ]))
+
+  const fake = createFakeCtx()
+  const queried = []
+  const pluginPackages = {
+    packageOf(specifier, parentURL) {
+      queried.push({ specifier, parentURL })
+      if (specifier === '@deepseek-ai/dsh-app-boot') return { version: '0.2.2-rc.5' }
+      return undefined
+    },
+  }
+  const origGet = fake.ctx.get.bind(fake.ctx)
+  fake.ctx.get = (name) => (name === 'pluginPackages' ? pluginPackages : origGet(name))
+
+  const prevFetch = globalThis.fetch
+  globalThis.fetch = async (url) => {
+    const s = String(url)
+    if (s.endsWith('.tgz')) {
+      const pkg = decodeURIComponent(s.split('/').slice(-1)[0].replace(/\.tgz$/, ''))
+      return { ok: true, status: 200, arrayBuffer: async () => tarballs.get(pkg) }
+    }
+    const pkg = decodeURIComponent(s.split('/').pop() || '')
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        versions: {
+          '0.2.2-rc.5': {
+            version: '0.2.2-rc.5',
+            peerDependencies: { '@deepseek-ai/dsh-agent': '0.2.2-rc.5' },
+            dist: { tarball: `https://example.test/${encodeURIComponent(pkg)}.tgz` },
+          },
+        },
+      }),
+    }
+  }
+
+  try {
+    apply(fake.ctx)
+    const installAnchor = join(TEST_HOME, 'profiles', 'desktop', 'package.json')
+    await fake.listeners.get('profileContext')({
+      profileContext: { name: 'desktop', installAnchor },
+      get: fake.ctx.get,
+    })
+    const res = await apply.provisioned()
+    assert.equal(res.ok, true)
+    assert.equal(res.installed.length, allHostPkgs.length)
+    assert.equal(queried.some((q) => q.specifier === '@deepseek-ai/dsh-app-boot'), true)
+    for (const pkg of allHostPkgs) {
+      const m = JSON.parse(readFileSync(join(sharedNm, pkg, 'package.json'), 'utf8'))
+      assert.equal(m.version, '0.2.2-rc.5')
+    }
+  } finally {
     globalThis.fetch = prevFetch
   }
 })

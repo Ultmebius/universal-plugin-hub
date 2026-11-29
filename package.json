@@ -36,7 +36,8 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.1",
     "js-yaml": "^5.3.0",
-    "pngjs": "7.0.0"
+    "pngjs": "7.0.0",
+    "semver": "^7.8.6"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": ">=4.0.1 <5.0.0"
@@ -84,8 +85,8 @@
     "assets/fluent-3d"
   ],
   "devDependencies": {
+    "acorn": "^8.18.0",
     "react": "^19.2.0",
-    "react-test-renderer": "^19.2.0",
-    "acorn": "^8.18.0"
+    "react-test-renderer": "^19.2.0"
   }
 }

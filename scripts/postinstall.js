@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 /**
  * Hub postinstall: pre-provision host packages that DSH's LSP provider
- * and Claude hooks bridge need at runtime, into DSH's node_modules tree.
+ * needs at runtime, into DSH's node_modules tree.
  * Non-fatal: if provisioning is skipped or fails, warn and exit 0 so hub
  * installation always succeeds.
  */
-import { installProfilePackages, LSP_HOST_PACKAGES, HOOK_HOST_PACKAGES } from '../src/install.js'
+import { installProfilePackages, LSP_HOST_PACKAGES } from '../src/install.js'
 
-const ALL_HOST_PACKAGES = [...LSP_HOST_PACKAGES, ...HOOK_HOST_PACKAGES]
+const ALL_HOST_PACKAGES = [...LSP_HOST_PACKAGES]
 
 try {
   const result = await installProfilePackages(ALL_HOST_PACKAGES)
