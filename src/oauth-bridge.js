@@ -14,8 +14,8 @@ import {
   ToolListChangedNotificationSchema, ResourceListChangedNotificationSchema,
   PromptListChangedNotificationSchema,
 } from '@modelcontextprotocol/sdk/types.js'
-import { decodeOAuthConfig } from './oauth-config.js'
-import { openOAuthRecordWriter, readOAuthRecord } from './oauth-store.js'
+import { decodeOAuthConfig, isOAuthExpiredError, OAUTH_EXPIRED_MESSAGE } from './oauth-config.js'
+import { expireOAuthTokens, openOAuthRecordWriter, readOAuthRecord } from './oauth-store.js'
 
 const interactive = process.env.UPH_MCP_INTERACTIVE === '1'
 const verifying = process.env.UPH_MCP_VERIFY === '1'
@@ -30,6 +30,61 @@ let callbackState
 let callbackResolve
 let callbackReject
 let pendingCallback
+
+const callbackPage = `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>授权成功 · DeepSeek Harness</title>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+    body {
+      box-sizing: border-box;
+      margin: 0;
+      min-block-size: 100vh;
+      min-block-size: 100dvb;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      background: Canvas;
+      color: CanvasText;
+    }
+    main { max-inline-size: 32rem; text-align: center; overflow-wrap: anywhere; }
+    .check {
+      display: grid;
+      place-items: center;
+      inline-size: 48px;
+      block-size: 48px;
+      margin-inline: auto;
+      border-radius: 50%;
+      background: #d1fae5;
+      color: #047857;
+    }
+    .check::before {
+      content: "";
+      inline-size: 16px;
+      block-size: 8px;
+      border: solid currentColor;
+      border-width: 0 0 3px 3px;
+      transform: translateY(-2px) rotate(-45deg);
+    }
+    h1 { margin: 16px 0 8px; font-size: 1.5rem; line-height: 1.35; }
+    p { margin: 0; color: #52525b; line-height: 1.6; }
+    @media (prefers-color-scheme: dark) {
+      .check { background: #064e3b; color: #a7f3d0; }
+      p { color: #a1a1aa; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="check" aria-hidden="true"></div>
+    <h1>授权成功</h1>
+    <p>可以关闭此页面，返回 DeepSeek Harness。</p>
+  </main>
+</body>
+</html>`
 
 function emit(event) {
   process.stderr.write(`UPH_OAUTH_EVENT ${JSON.stringify(event)}\n`)
@@ -78,7 +133,7 @@ async function startCallbackListener() {
       return
     }
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' })
-    res.end('<!doctype html><html><body style="font-family:system-ui;padding:48px"><h2>授权成功</h2><p>可以关闭此页面，返回 DeepSeek Harness。</p></body></html>')
+    res.end(callbackPage)
     callbackResolve?.(code)
   })
   callbackServer.on('error', (error) => callbackReject?.(error))
@@ -105,7 +160,11 @@ function provider() {
   const writer = openOAuthRecordWriter(config.credentialKey)
   if (!writer) throw new Error('OAuth 授权已移除，请重新登录。')
   process.once('exit', () => { try { writer.close() } catch {} })
-  const record = readOAuthRecord(config.credentialKey)
+  const record = { ...readOAuthRecord(config.credentialKey) }
+  if (!interactive && !(record.tokens?.access_token || record.tokens?.refresh_token)) {
+    throw new Error(OAUTH_EXPIRED_MESSAGE)
+  }
+  const expireTokens = () => expireOAuthTokens(config.credentialKey, record.tokens, writer)
   const persist = () => {
     if (!writer.write(record)) throw new Error('OAuth 授权已移除，请重新登录。')
   }
@@ -139,6 +198,7 @@ function provider() {
       persist()
     },
     tokens() { return record.tokens },
+    expireTokens,
     saveTokens(tokens) {
       record.tokens = tokens
       persist()
@@ -148,6 +208,7 @@ function provider() {
       return callbackState
     },
     saveCodeVerifier(verifier) {
+      if (!interactive) return
       record.codeVerifier = verifier
       persist()
     },
@@ -161,6 +222,11 @@ function provider() {
     },
     discoveryState() { return record.discovery },
     invalidateCredentials(scope) {
+      if (!interactive && scope === 'tokens') {
+        expireTokens()
+        delete record.tokens
+        return
+      }
       if (scope === 'all' || scope === 'client') {
         delete record.clientInformation
         delete record.discovery
@@ -171,7 +237,11 @@ function provider() {
       persist()
     },
     async redirectToAuthorization(url) {
-      if (!interactive) throw new Error('OAuth 授权已失效，请重新登录。')
+      if (!interactive) {
+        if (record.tokens?.refresh_token) throw new Error('OAuth 凭证刷新失败，请稍后重试。')
+        expireTokens()
+        throw new Error(OAUTH_EXPIRED_MESSAGE)
+      }
       emit({ status: 'waiting', authorizationUrl: String(url) })
       await openBrowser(url)
     },
@@ -192,7 +262,11 @@ async function connectRemote() {
     await activeClient.connect(activeTransport)
     return activeClient
   } catch (error) {
-    if (!interactive || !(error instanceof UnauthorizedError)) throw error
+    if (!interactive) {
+      if (error instanceof UnauthorizedError || isOAuthExpiredError(error)) oauthProvider.expireTokens()
+      throw error
+    }
+    if (!(error instanceof UnauthorizedError)) throw error
     const code = await waitForCallback()
     await activeClient.close().catch(() => {})
     activeTransport = new StreamableHTTPClientTransport(new URL(config.url), transportOptions)

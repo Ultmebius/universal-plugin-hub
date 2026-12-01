@@ -29,8 +29,8 @@ import { parseAgentDefinition, compileSubagentsHubSkill, cleanupLegacyPresets } 
 import { isUploadedSkillTarget } from './skill-uploads.js'
 import { buildPluginIcons } from './icons.js'
 import { beginOAuthVerification, completeOAuthVerification, cancelPluginOAuthVerifications, standaloneOAuthConnectorNames, saveCustomOAuthClient, readSavedOAuthClient } from './oauth.js'
-import { bridgeRuntimeEnv, encodeOAuthConfig, isOAuthMode, oauthCredentialKey, oauthRuntimeConfig, remoteConfigFromEntry } from './oauth-config.js'
-import { oauthStoreDir, readOAuthRecord, writeOAuthRecord, deleteOAuthRecord, openOAuthRecordWriter } from './oauth-store.js'
+import { bridgeRuntimeEnv, encodeOAuthConfig, isOAuthExpiredError, isOAuthMode, oauthCredentialKey, oauthRuntimeConfig, OAUTH_EXPIRED_MESSAGE, remoteConfigFromEntry } from './oauth-config.js'
+import { oauthStoreDir, readOAuthRecord, writeOAuthRecord, deleteOAuthRecord, expireOAuthTokens, openOAuthRecordWriter } from './oauth-store.js'
 import { invalidateHooksCache } from './hooks.js'
 
 const OAUTH_BRIDGE_PATH = fileURLToPath(new URL('./oauth-bridge.js', import.meta.url))
@@ -362,17 +362,18 @@ function setRemoteVerification(pluginName, connectorName, payload, verified) {
   writeMcpToolsState(state)
 }
 
-export function isOAuthConnectorAuthenticated(pluginName, connectorName, remote, toolsState) {
-  if (!remote || !isOAuthMode(remote.oauth) || !remote.credentialKey) return false
+export function oauthConnectorStatus(pluginName, connectorName, remote, toolsState) {
+  if (!remote || !isOAuthMode(remote.oauth) || !remote.credentialKey) return { oauthAuthenticated: false, authExpired: false }
   const record = readOAuthRecord(remote.credentialKey)
-  if (!record?.tokens) return false
-  if (remote.oauth === 'custom' && record.customClient?.client_id !== remote.oauthClientId) return false
+  const authExpired = !(record.tokens?.access_token || record.tokens?.refresh_token)
+    || (remote.oauth === 'custom' && record.customClient?.client_id !== remote.oauthClientId)
   const stateEntry = (toolsState || readMcpToolsState())[`${pluginName}::${connectorName}`]
-  return stateEntry?.verifiedRemoteConfig === remoteConfigFingerprint(remote)
+  return { oauthAuthenticated: !authExpired && stateEntry?.verifiedRemoteConfig === remoteConfigFingerprint(remote), authExpired }
 }
 
 export function isConnectorActive(pluginName, connectorName) {
   const entry = getConnectorEntry(pluginName, connectorName)
+  if (oauthConnectorStatus(pluginName, connectorName, remoteConfigFromEntry(entry?.config)).authExpired) return false
   return connectorActive(entry, () => isConnectorAuthenticated(pluginName, connectorName),
     () => readMcpToolsState()[`${pluginName}::${connectorName}`])
 }
@@ -1725,10 +1726,6 @@ function connectorEnvironment(found, payload) {
     typeof value !== 'string' || !hasUnresolvedVarPlaceholder(value)))
 }
 
-function isOAuthExpiredError(err) {
-  return /OAuth 授权已(?:失效|移除)|Unauthorized|HTTP 401|\b401\b|invalid_token|invalid_grant|Invalid OAuth/i.test(String(err || ''))
-}
-
 function cleanOAuthProbeError(err) {
   const raw = String(err || '').trim()
   const marker = /MCP error -32000:\s*Connection closed[：:]\s*/i
@@ -1774,12 +1771,12 @@ export async function verifyConnectorAuth(pluginName, connectorName, payload, { 
       oauthRecord.customClient.client_id !== definition.oauthClientId ||
       (payload?.oauthClientSecret && oauthRecord.customClient.client_secret !== payload.oauthClientSecret)
     )
-    if (!oauthRecord?.tokens || missingClient) {
+    if (!(oauthRecord.tokens?.access_token || oauthRecord.tokens?.refresh_token) || missingClient) {
       return {
         ok: false,
         mode: 'probe',
         authExpired: true,
-        message: 'OAuth 授权已失效，请点击「登录并连接」重新授权。',
+        message: OAUTH_EXPIRED_MESSAGE,
         server: connectorName,
         transport: 'http',
         endpoint: url,
@@ -1792,7 +1789,7 @@ export async function verifyConnectorAuth(pluginName, connectorName, payload, { 
 
   const probe = await probeConnectorDefinition(pluginName, connectorName, definition, MCP_AUTH_TIMEOUT_MS)
   const errorMessage = probe.error ? (isOAuthRemote ? cleanOAuthProbeError(probe.error) : probe.error) : null
-  const authExpired = isOAuthRemote && !!errorMessage && isOAuthExpiredError(errorMessage)
+  const authExpired = isOAuthRemote && probe.authExpired === true
   if (!probeOnly && transport !== 'stdio') {
     setRemoteVerification(pluginName, connectorName, definition, !probe.error)
   }
@@ -1995,7 +1992,7 @@ export async function enableConnector(pluginName, connectorName, payload, option
       if (definition.transport === 'http' && (probe.status === 401 || probe.status === 403 || isOAuthExpiredError(probe.error))) {
         setRemoteVerification(pluginName, connectorName, definition, false)
       }
-      return { ok: false, error: probe.error }
+      return { ok: false, error: probe.error, ...(probe.authExpired ? { authExpired: true } : {}) }
     }
     return saveConnectorAuth(pluginName, connectorName, input, { ...options, probe })
   } finally {
@@ -2264,16 +2261,17 @@ async function connectHttpAndFetchTools(
     return { tools, error: null, status: 200 }
   } catch (error) {
     const status = Number.isInteger(error?.code) && error.code >= 400 && error.code <= 599 ? error.code : undefined
+    const authExpired = !!authProvider && !signal.aborted && (error?.oauthAuthRequired === true || isOAuthExpiredError(error))
     const message = externalSignal?.aborted
       ? 'MCP 探测已取消'
       : timeoutSignal.aborted || error?.code === ErrorCode.RequestTimeout || error?.name === 'TimeoutError'
         ? `连接或解析 MCP 工具超时（${timeout / 1000} 秒）`
-        : error?.oauthAuthRequired
-          ? error.message
+        : authExpired
+          ? OAUTH_EXPIRED_MESSAGE
           : status === 401 || status === 403 ? `MCP 服务返回 HTTP ${status}，请检查 Headers 或 OAuth 授权`
             : status ? `MCP 服务返回 HTTP ${status}`
             : `连接或解析 MCP 工具失败：${error.message}`
-    return { tools: [], error: message, status }
+    return { tools: [], error: message, status, ...(authExpired ? { authExpired: true } : {}) }
   } finally {
     if (transport?.sessionId && !signal.aborted) await transport.terminateSession().catch(() => {})
     await transport?.close().catch(() => {})
@@ -2303,7 +2301,7 @@ function createNonInteractiveOAuthProvider(remote, recordState) {
     token_endpoint_auth_method: hasSecret ? 'client_secret_post' : 'none',
     ...(remote.oauth?.scope ? { scope: remote.oauth.scope } : {}),
   }
-  const authError = () => Object.assign(new Error('OAuth 授权已失效或尚未完成，请重新进行 OAuth 授权'), { oauthAuthRequired: true })
+  const authError = () => Object.assign(new Error(OAUTH_EXPIRED_MESSAGE), { oauthAuthRequired: true })
   return {
     get redirectUrl() { return callback },
     get clientMetadata() { return clientMetadata },
@@ -2328,18 +2326,21 @@ function createNonInteractiveOAuthProvider(remote, recordState) {
       persist((next) => { next.tokens = tokens; return true })
     },
     codeVerifier() { return recordState.record?.codeVerifier || '' },
-    saveCodeVerifier(codeVerifier) {
-      persist((next) => { next.codeVerifier = codeVerifier; return true })
-    },
+    saveCodeVerifier() {},
     discoveryState() { return recordState.record?.discovery },
     saveDiscoveryState(discovery) {
       if (JSON.stringify(recordState.record?.discovery) === JSON.stringify(discovery)) return
       persist((next) => { next.discovery = discovery; return true })
     },
     invalidateCredentials(scope) {
+      if (scope === 'tokens') {
+        expireOAuthTokens(remote.credentialKey, recordState.record.tokens, recordState.writer)
+        recordState.record = { ...recordState.record, tokens: undefined }
+        return
+      }
       persist((next) => {
         let changed = false
-        if ((scope === 'all' || scope === 'tokens') && 'tokens' in next) { delete next.tokens; changed = true }
+        if (scope === 'all' && 'tokens' in next) { delete next.tokens; changed = true }
         if ((scope === 'all' || scope === 'client') && 'clientInformation' in next) { delete next.clientInformation; changed = true }
         if ((scope === 'all' || scope === 'client' || scope === 'discovery') && 'discovery' in next) { delete next.discovery; changed = true }
         if ((scope === 'all' || scope === 'verifier') && 'codeVerifier' in next) { delete next.codeVerifier; changed = true }
@@ -2347,6 +2348,9 @@ function createNonInteractiveOAuthProvider(remote, recordState) {
       })
     },
     redirectToAuthorization() {
+      // The SDK can fall back to interactive authorization after a temporary
+      // failure at the token endpoint, even when the refresh token is valid.
+      if (recordState.record.tokens?.refresh_token) throw new Error('OAuth 凭证刷新失败，请稍后重试。')
       throw authError()
     },
   }
@@ -2364,16 +2368,22 @@ async function queryOAuthHttpToolsList(pluginName, connectorName, definition, ti
   const initial = readOAuthRecord(remote.credentialKey)
   if (!writer || (!initial?.tokens?.access_token && !initial?.tokens?.refresh_token)) {
     writer?.close()
-    return { tools: [], error: 'OAuth 授权已失效或尚未完成，请重新进行 OAuth 授权', status: undefined }
+    return { tools: [], error: OAUTH_EXPIRED_MESSAGE, authExpired: true }
   }
   const recordState = { record: { ...initial }, writer }
   try {
-    return await connectHttpAndFetchTools(
+    const result = await connectHttpAndFetchTools(
       remote.url,
       { headers: remote.headers, authProvider: createNonInteractiveOAuthProvider(remote, recordState) },
       timeout,
       externalSignal,
     )
+    if (result.authExpired) {
+      expireOAuthTokens(remote.credentialKey, recordState.record.tokens, writer)
+      const { tokens } = readOAuthRecord(remote.credentialKey)
+      if (tokens?.access_token || tokens?.refresh_token) return { tools: [], error: 'OAuth 凭证已更新，请重试连接。' }
+    }
+    return result
   } finally {
     writer.close()
   }
@@ -2409,13 +2419,17 @@ async function discoverConnectorTools(pluginName, connectorName, forceFresh, isC
   const key = `${pluginName}::${connectorName}`
   const state = readMcpToolsState()
   const disabledTools = Array.isArray(state[key]?.disabledTools) ? state[key].disabledTools : []
+  const entry = getConnectorEntry(pluginName, connectorName)
+  const remote = remoteConfigFromEntry(entry?.config) || (!entry ? state[key]?.savedOAuthRemoteConfig : null)
+  if (oauthConnectorStatus(pluginName, connectorName, remote, state).authExpired) {
+    return { ok: false, authExpired: true, tools: [], disabledTools, message: OAUTH_EXPIRED_MESSAGE }
+  }
 
   if (!forceFresh && MEMORY_TOOLS_CACHE.has(key)) {
     const mem = MEMORY_TOOLS_CACHE.get(key)
     return { ok: mem.ok !== false, cached: true, tools: mem.tools || [], disabledTools, ...(mem.message ? { message: mem.message } : {}) }
   }
 
-  const entry = getConnectorEntry(pluginName, connectorName)
   const cached = state[key]?.cachedTools || []
   const hasCachedTools = cached.length > 0 || state[key]?.cachedToolsResolved === true
   const inactiveStandalone = pluginName === 'user-mcp' && !entry
@@ -2439,6 +2453,9 @@ async function discoverConnectorTools(pluginName, connectorName, forceFresh, isC
     || isOAuthExpiredError(probe.error) || /\bHTTP 403\b/i.test(String(probe.error || ''))
   if (entry && definition.transport === 'http' && sameRegistration && authFailure) {
     setRemoteVerification(pluginName, connectorName, definition, false)
+  }
+  if (probe.authExpired && sameRegistration) {
+    return { ok: false, authExpired: true, tools: [], disabledTools, message: OAUTH_EXPIRED_MESSAGE }
   }
 
   // A probe that never reached the server is an error, not an empty tool list;
@@ -3893,7 +3910,7 @@ function buildInstalledPluginDetail(rec, shared = {}) {
       editableCmd,
     )
     const savedClient = remote?.oauth === 'custom' ? readSavedOAuthClient(rec.name, c.name, editableUrl, remote.oauth) : null
-    const oauthAuthenticated = isOAuthConnectorAuthenticated(rec.name, c.name, remote, getToolsState())
+    const oauthStatus = oauthConnectorStatus(rec.name, c.name, remote, getToolsState())
     const disp = resolveConnectorDisplay({
       url: editableUrl,
       command: editableCmd,
@@ -3919,9 +3936,9 @@ function buildInstalledPluginDetail(rec, shared = {}) {
       configured: !!(savedEntry || storedDefinition || storedTemplate || remote),
       needsAuth,
       authenticated,
-      oauthAuthenticated,
-      enabled: !!savedEntry,
-      connected,
+      ...oauthStatus,
+      enabled: !!savedEntry && !oauthStatus.authExpired,
+      connected: connected && !oauthStatus.authExpired,
       pending: MCP_ACTIVATIONS.has(toolsKey) || (!connected && MCP_TOOLS_INFLIGHT.get(toolsKey)?.forceFresh === true),
     }
   }) : []

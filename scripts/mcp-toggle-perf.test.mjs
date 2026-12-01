@@ -375,7 +375,8 @@ test('in-process OAuth probe refreshes rotated tokens, detects expired auth, and
   fixture.state.refreshTokens.clear()
   const expired = await install.enableConnector(pluginName, 'remote', undefined, { pluginOwned: true })
   assert.equal(expired.ok, false)
-  assert.match(expired.error || '', /授权已失效/)
+  assert.equal(expired.authExpired, true)
+  assert.match(expired.error || '', /凭证已过期，请重新登录/)
 
   oauthStore.deleteOAuthRecord(key, { required: true })
   const probedAfterRevoke = await install.probeConnectorAuth(pluginName, 'remote', { transport: 'http', url: fixture.url, oauth: 'auto_register' }, { pluginOwned: true })
@@ -1189,6 +1190,7 @@ test('OAuth credentials survive toggle, blank-secret edits, cancelled re-auth, t
 
   // Part B: OAuth cancel preservation, transient 503 vs 401 invalidation, and non-interactive provider discoveryState + localhost
   let forceMcpStatus = 200
+  let refreshUnavailable = false
   const fixtureState = { tokens: new Set(['exp-token']), refreshTokens: new Set(['ref-1']), refreshes: 0 }
   let serverPort = 0
   const oauthSrv = createServer(async (req, res) => {
@@ -1212,6 +1214,7 @@ test('OAuth credentials survive toggle, blank-secret edits, cancelled re-auth, t
     if (u.pathname === '/token' && req.method === 'POST') {
       const params = new URLSearchParams(await readBody(req))
       if (params.get('grant_type') === 'refresh_token') {
+        if (refreshUnavailable) return sendJson(res, 503, { error: 'server_error' })
         const oldR = params.get('refresh_token')
         if (!fixtureState.refreshTokens.has(oldR)) return sendJson(res, 400, { error: 'invalid_grant' })
         fixtureState.refreshTokens.delete(oldR)
@@ -1315,13 +1318,24 @@ test('OAuth credentials survive toggle, blank-secret edits, cancelled re-auth, t
   assert.equal(install.isConnectorActive(oauthPlug, 'remote'), true, 'transient 503 must not wipe verifiedRemoteConfig')
   assert.equal(install.installedPluginDetail(oauthPlug)?.connectors?.[0]?.oauthAuthenticated, true)
 
-  // Explicit 401 (with refresh token exhausted) MUST invalidate verifiedRemoteConfig / active
   forceMcpStatus = 401
+  refreshUnavailable = true
+  const temporaryRefreshFailure = await install.fetchConnectorTools(oauthPlug, 'remote', true)
+  assert.equal(temporaryRefreshFailure.stale, true)
+  assert.equal(install.installedPluginDetail(oauthPlug)?.connectors?.[0]?.enabled, true)
+  refreshUnavailable = false
+
+  // Explicit 401 (with refresh token exhausted) MUST invalidate verifiedRemoteConfig / active
   fixtureState.refreshTokens.clear()
   fixtureState.tokens.clear()
   const unauthorizedRes = await install.fetchConnectorTools(oauthPlug, 'remote', true)
-  assert.equal(unauthorizedRes.stale, true)
+  assert.equal(unauthorizedRes.authExpired, true)
+  assert.equal(unauthorizedRes.ok, false)
+  assert.deepEqual(unauthorizedRes.tools, [])
   assert.equal(install.isConnectorActive(oauthPlug, 'remote'), false, 'explicit 401 failure must clear verifiedRemoteConfig')
+  const expired = install.installedPluginDetail(oauthPlug)?.connectors?.[0]
+  assert.equal(expired?.enabled, false)
+  assert.equal(expired?.authExpired, true)
 })
 
 test('togglePlugin reports pendingConnectors and connector routes preserve rememberDefinition & plugin detail', { timeout: 20000 }, async (t) => {

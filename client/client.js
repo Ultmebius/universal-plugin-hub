@@ -166,12 +166,15 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		);
 	}
 
-	function McpConnectionStatus({ status, statusMessage, lastResult, serverName, transport, url, command, args }) {
+	function McpConnectionStatus({ status, statusMessage, lastResult, authExpired, serverName, transport, url, command, args }) {
 		const [diagHover, setDiagHover] = useState(false);
 		const activeStatus = status || "untested";
 		useEffect(() => {
 			if (activeStatus !== "success" && activeStatus !== "error" && diagHover) setDiagHover(false);
 		}, [activeStatus, diagHover]);
+		if (transport === "http" && authExpired && activeStatus === "untested") {
+			return h("span", { className: "cpm-mcp-auth-expired", role: "status" }, "凭证已过期，请重新登录");
+		}
 		if (activeStatus === "untested") return null;
 		const httpStatus = typeof lastResult?.statusCode === "number"
 			? lastResult.statusCode
@@ -3707,6 +3710,29 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 .cpm-mcp-footer .cpm-btn {
 	transition: opacity 0.15s ease, background 0.15s ease, color 0.15s ease;
 }
+.cpm-mcp-auth-expired {
+	display: inline-flex;
+	align-items: baseline;
+	gap: 6px;
+	color: #92400e;
+	font-size: 11.5px;
+	font-weight: 500;
+	line-height: 1.5;
+	overflow-wrap: anywhere;
+}
+.cpm-dark .cpm-mcp-auth-expired { color: #fbbf24; }
+.cpm-mcp-auth-expired::before {
+	content: "";
+	flex: 0 0 5px;
+	block-size: 5px;
+	border-radius: 50%;
+	corner-shape: round;
+	background: currentColor;
+}
+.cpm-mcp-footer-main { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+.cpm-mcp-footer:has(.cpm-mcp-auth-expired) { flex-wrap: wrap; gap: 8px; }
+.cpm-mcp-footer:has(.cpm-mcp-auth-expired) > .cpm-mcp-footer-main { flex: 1 0 max-content; max-inline-size: 100%; }
+.cpm-mcp-footer:has(.cpm-mcp-auth-expired) > :last-child { margin-inline-start: auto; }
 /* Destructive icon control at the far left of the footer.
    Shape: corner-shape: squircle continues the corner past the arc into the
    straight edge, so the outline has no curvature seam where a circular corner
@@ -4607,7 +4633,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 .cpm-mcp-retry:focus-visible, .cpm-mcp-expand:focus-visible { outline: 2px solid #3b82f6; outline-offset: 3px; }
 @media (prefers-reduced-motion: reduce) {
 	.cpm-toast { animation: none !important; }
-	.cpm-mcp-discovery .cpm-spin-ring { animation: none; }
+	.cpm-root .cpm-spin-ring { animation-duration: 6s; }
 	.cpm-mcp-retry { transition: none; }
 	.cpm-mcp-retry:active { transform: none; }
 }
@@ -4656,11 +4682,20 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	display: inline-block;
 	width: 13px;
 	height: 13px;
+	box-sizing: border-box;
+	flex: none;
 	border: 2px solid rgba(59, 130, 246, 0.25);
 	border-top-color: #3b82f6;
 	border-radius: 50%;
+	corner-shape: round;
 	vertical-align: middle;
 	animation: cpm-spin-anim 0.75s linear infinite;
+}
+progress.cpm-spin-ring { appearance: none; background: transparent; }
+progress.cpm-spin-ring::-webkit-progress-bar { display: none; }
+progress.cpm-spin-ring::-moz-progress-bar { display: none; }
+@media (forced-colors: active) {
+	.cpm-spin-ring { forced-color-adjust: none; border-color: GrayText; border-top-color: CanvasText; }
 }
 @keyframes cpm-spin-anim {
 	to { transform: rotate(360deg); }
@@ -8328,16 +8363,18 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		const renderMcpServerRow = (opts) => {
 			const { owner, name, transport, connected, canEdit, record, first, conn, plugin: ownerPlugin } = opts;
 			const key = `${owner}::${name}`;
+			const info = globalToolData[key];
+			const authExpired = (canEdit ? opts.row?.authExpired : conn?.authExpired) || info?.authExpired === true;
 			const serverEnabled = canEdit ? connected : conn?.enabled === true;
-			const enabled = Object.prototype.hasOwnProperty.call(optimisticMcp, key) ? optimisticMcp[key] : serverEnabled;
+			const enabled = !authExpired && (Object.prototype.hasOwnProperty.call(optimisticMcp, key) ? optimisticMcp[key] : serverEnabled);
 			const toggling = pendingMcpToggles[key] === true;
 			const isExpanded = globalExpanded.has(key);
-			const info = globalToolData[key];
 			const toolsList = info?.tools || [];
 			const disabledTools = info?.disabledTools || [];
 
 			const onToggleServer = async () => {
 				if (toggling) return;
+				if (authExpired) return onGear(true);
 				const nextEnabled = !serverEnabled;
 				setOptimisticMcp(prev => ({ ...prev, [key]: nextEnabled }));
 				setPendingMcpToggles(prev => ({ ...prev, [key]: true }));
@@ -8349,6 +8386,11 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 					const res = await api(url, { method: "POST", body: JSON.stringify(payload) });
 					if (res && res.ok === false) {
 						setOptimisticMcp(prev => { const n = { ...prev }; delete n[key]; return n; });
+						if (res.authExpired) {
+							onGear(true);
+							await (canEdit ? refreshMcps() : refreshState());
+							return;
+						}
 						showToast("操作失败", res.error || "请稍后重试", { restart: false });
 						return;
 					}
@@ -8380,12 +8422,13 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 
 			// Both kinds open the editor directly; plugin-owned connectors save
 			// through the connector auth route instead of the user-MCP route.
-			const onGear = () => {
+			const onGear = (expired = authExpired) => {
+				const auth = expired ? { authExpired: true, oauthAuthenticated: false } : {};
 				if (canEdit) {
-					setEditMcp(opts.row);
+					setEditMcp({ ...opts.row, ...auth });
 					setEditMcpOwner(null);
 				} else {
-					setEditMcp({ ...(conn || {}), name, transport: transport || "stdio" });
+					setEditMcp({ ...conn, ...auth, name, transport: transport || "stdio" });
 					setEditMcpOwner(owner);
 				}
 				setMcpDialog(true);
@@ -8428,6 +8471,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 						// inline-flex so the pill's text baseline is the one that aligns,
 						// instead of the padded box being pushed around as a block.
 						h("span", { style: { display: "inline-flex", alignItems: "center", fontSize: 11, lineHeight: "16px", padding: "2px 8px", borderRadius: 6, background: "var(--cpm-pill-bg)", color: "var(--cpm-text)", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", flexShrink: 0 } }, transport === "stdio" ? "stdio" : "http"),
+						authExpired && h("span", { className: "cpm-mcp-auth-expired" }, "凭证已过期"),
 							enabled && h(McpDiscoveryStatus, { info, expanded: isExpanded,
 								onExpand: () => toggleGlobalExpand(owner, name), onRetry: () => loadGlobalTools(owner, name, true) }),
 					),
@@ -8436,12 +8480,13 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 						className: "cpm-icon-btn",
 						title: "编辑 MCP 配置",
 						style: { width: 30, height: 30, borderRadius: 10 },
-						onClick: onGear,
+						onClick: () => onGear(),
 					}, h(IconSettings, { size: 15 })),
 					h("button", {
 						type: "button",
 						className: "cpm-toggle" + (enabled ? " on" : ""),
-						"aria-label": enabled ? "停用" : "启用",
+						"aria-label": authExpired ? `重新登录 ${name}` : (enabled ? "停用" : "启用"),
+						"aria-haspopup": authExpired ? "dialog" : undefined,
 						"aria-busy": toggling,
 						disabled: toggling,
 						onClick: onToggleServer,
@@ -10361,11 +10406,13 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			mcpDialog && h(AddMcpDialog, {
 				initial: editMcp,
 				owner: editMcpOwner,
+				onAuthExpired: () => editMcpOwner ? refreshState() : refreshMcps(),
 				onCancel: () => { setMcpDialog(false); setEditMcp(null); setEditMcpOwner(null); },
-				onSaved: async () => {
+				onSaved: async (savedName) => {
 					await refreshMcps();
 					await refreshState();
 					if (browseUnmountedRef.current) return;
+					if (savedName) void loadGlobalTools(editMcpOwner || "user-mcp", savedName);
 					if (SESSION_STORE.view === view) setView(SESSION_STORE.mcpView);
 					setMcpDialog(false);
 					setEditMcp(null);
@@ -11801,7 +11848,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	}
 
 	// ────────────────────────────── Add MCP Dialog ──────────────────────────────
-	function AddMcpDialog({ onCancel, onSaved, showToast, initial, owner }) {
+	function AddMcpDialog({ onCancel, onSaved, onAuthExpired, showToast, initial, owner }) {
 		const [form, setForm] = useState(() => initial ? {
 			name: initial.name || "",
 			transport: isRemoteTransport(initial.transport) ? "http" : "stdio",
@@ -11828,9 +11875,17 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			oauthClientId: initial.oauthClientId || "",
 			oauthCallbackPort: initial.oauthCallbackPort ?? "",
 			oauthScope: initial.oauthScope || "",
-			oauthAuthenticated: initial.oauthAuthenticated === true,
+			oauthAuthenticated: initial.oauthAuthenticated === true && !initial.authExpired,
+			authExpired: initial.authExpired === true,
 		} : null);
 		const [connState, setConnState] = useState({ status: "untested", statusMessage: "", lastResult: null });
+		const authExpired = oauthBaseline?.authExpired === true;
+		const isLogin = needsOAuthLogin(form, oauthBaseline, form.name);
+		const markAuthExpired = () => {
+			setOauthBaseline((prev) => ({ ...prev, oauthAuthenticated: false, authExpired: true }));
+			setConnState({ status: "untested", statusMessage: "", lastResult: null });
+			void onAuthExpired?.();
+		};
 		const [testing, setTesting] = useState(false);
 		const [saving, setSaving] = useState(false);
 		const [confirmDelete, setConfirmDelete] = useState(false);
@@ -11937,10 +11992,8 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 				}
 			},
 			onError: (err) => {
-				setConnState(toProbeErrorState(err));
-				if (err?.authExpired) {
-					setOauthBaseline((prev) => prev ? { ...prev, oauthAuthenticated: false } : prev);
-				}
+				if (err?.authExpired) markAuthExpired();
+				else setConnState(toProbeErrorState(err));
 			},
 			onAbort: () => {
 				setTesting(false);
@@ -11988,7 +12041,6 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 				showToast("请输入名称", "为这个 MCP 服务起一个名字，如 github、notion", { restart: false });
 				return;
 			}
-			const isLogin = needsOAuthLogin(form, oauthBaseline, form.name);
 			const payload = buildPayload();
 			verifiedPayloadRef.current = payload;
 			setTesting(true);
@@ -12026,7 +12078,8 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 					: (initial ? "/mcps/update" : "/mcps");
 				const res = await api(saveUrl, { method: "POST", body: JSON.stringify(data) });
 				if (res && res.ok === false) {
-					showToast("保存失败", res.error || "配置校验未通过，请检查填写内容", { restart: false });
+					if (res.authExpired) markAuthExpired();
+					else showToast("保存失败", res.error || "配置校验未通过，请检查填写内容", { restart: false });
 					return;
 				}
 				clearMcpToolsCache(owner ? `${owner}::${data.name}` : `user-mcp::${data.name}`);
@@ -12036,7 +12089,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 				} else {
 					void showApplicationToast(showToast, res, initial ? "MCP 已更新" : "MCP 已添加", `「${data.name}」已${initial ? "更新" : "注册为可用 MCP 服务"}`);
 				}
-				await onSaved();
+				await onSaved(data.name);
 			} catch (err) {
 				showToast("保存失败", cleanMcpError(err), { restart: false });
 			} finally {
@@ -12189,7 +12242,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 					// from a misclick. Only user-added servers can be deleted — a
 					// plugin's connector belongs to the plugin, which re-registers it
 					// on every enable, so deleting it here would come straight back.
-					h("div", { style: { display: "flex", alignItems: "center", gap: 8, minWidth: 0, flex: 1 } },
+					h("div", { className: "cpm-mcp-footer-main" },
 						initial && !owner && h("button", {
 							type: "button",
 							className: "cpm-mcp-footer-del",
@@ -12202,6 +12255,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 							status: connState.status,
 							statusMessage: connState.statusMessage,
 							lastResult: connState.lastResult,
+							authExpired: authExpired && isLogin,
 							serverName: form.name.trim() || initial?.name || "",
 							transport: form.transport,
 							url: form.url,
@@ -12215,11 +12269,11 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 							disabled: testing || saving || !!oauthFlow.pending || (form.transport === "stdio" && !!argsError),
 							onClick: test,
 						}, oauthFlow.pending ? "等待授权…" : (testing ? "测试中…" : (
-							needsOAuthLogin(form, oauthBaseline, form.name) ? "登录并连接" : "测试连接"
+							isLogin ? "登录并连接" : "测试连接"
 						))),
 						h("button", {
 							className: "cpm-btn cpm-btn-primary",
-							disabled: testing || saving || !!oauthFlow.pending || (form.transport === "stdio" && !!argsError),
+							disabled: testing || saving || !!oauthFlow.pending || (authExpired && isLogin) || (form.transport === "stdio" && !!argsError),
 							onClick: () => save(),
 						}, saving ? "保存中…" : "保存并启用"),
 					),
@@ -12866,6 +12920,11 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			const tools = Array.isArray(res.tools) ? res.tools : [];
 			const disabledTools = Array.isArray(res.disabledTools) ? res.disabledTools : [];
 			const fromCache = res.cached === true;
+			if (res.authExpired === true) {
+				clearMcpToolsCache(key);
+				setData((prev) => ({ ...prev, [slotKey]: { loading: false, authExpired: true, tools: [], disabledTools } }));
+				return { ok: false, stale: false, authExpired: true, error: res.message, tools: [], disabledTools };
+			}
 			if (res.ok && !res.stale) {
 				const prevTools = cached?.tools;
 				saveMcpToolsCache(key, { tools, disabledTools });
@@ -12994,9 +13053,9 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		}
 
 		function McpDiscoveryStatus({ info, expanded, onExpand, onRetry }) {
-			if (!info || info.loading) return h("span", { className: "cpm-mcp-discovery", role: "status", "aria-live": "polite" },
-				h("span", { className: "cpm-spin-ring", "aria-hidden": "true" }),
-				h("span", null, "正在解析工具…"));
+			if (!info || info.loading) return h("span", { className: "cpm-mcp-discovery" },
+				h("progress", { className: "cpm-spin-ring", "aria-label": "正在解析工具" }),
+				h("span", { "aria-hidden": "true" }, "正在解析工具…"));
 			const retryNotice = message => h("span", { className: "cpm-mcp-discovery is-error", role: "status", "aria-live": "polite" },
 				h("span", { className: "cpm-mcp-discovery-message" }, message),
 				h("button", { type: "button", className: "cpm-mcp-retry", onClick: event => { event.stopPropagation(); onRetry(); } }, "重新解析"));
@@ -13238,6 +13297,13 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		const updateAuthDialog = (patch) => setAuthDialog((prev) => prev
 			? { ...prev, ...patch, status: "untested", statusMessage: "", lastResult: null }
 			: null);
+		const markAuthExpired = () => {
+			setAuthDialog((prev) => prev ? {
+				...prev, authExpired: true, testing: false, saving: false, status: "untested", statusMessage: "", lastResult: null,
+				oauthBaseline: { ...prev.oauthBaseline, oauthAuthenticated: false },
+			} : null);
+			void refreshState();
+		};
 		const buildAuthPayload = () => {
 			const headers = {};
 			for (const item of authDialog?.headersList || []) {
@@ -13306,32 +13372,32 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 					}
 					: prev.oauthBaseline,
 			} : null),
-			onError: (err) => setAuthDialog((prev) => {
-				if (!prev) return null;
-				const rawMsg = err?.message || err;
-				const msg = typeof cleanMcpErrorText === "function" ? cleanMcpErrorText(rawMsg) : String(rawMsg || "操作失败");
-				const httpStatus = typeof err?.statusCode === "number"
-					? err.statusCode
-					: (typeof err?.status === "number" ? err.status : undefined);
-				return {
-					...prev,
-					testing: false,
-					status: "error",
-					statusMessage: msg,
-					lastResult: {
-						ok: false,
-						message: msg,
-						status: httpStatus,
-						server: err?.server || prev.connectorName,
-						transport: prev.transport,
-						endpoint: prev.url || prev.command || "",
-						errorDetails: err?.message || err?.errorDetails || msg,
-					},
-					oauthBaseline: err?.authExpired && prev.oauthBaseline
-						? { ...prev.oauthBaseline, oauthAuthenticated: false }
-						: prev.oauthBaseline,
-				};
-			}),
+			onError: (err) => {
+				if (err?.authExpired) return markAuthExpired();
+				setAuthDialog((prev) => {
+					if (!prev) return null;
+					const rawMsg = err?.message || err;
+					const msg = typeof cleanMcpErrorText === "function" ? cleanMcpErrorText(rawMsg) : String(rawMsg || "操作失败");
+					const httpStatus = typeof err?.statusCode === "number"
+						? err.statusCode
+						: (typeof err?.status === "number" ? err.status : undefined);
+					return {
+						...prev,
+						testing: false,
+						status: "error",
+						statusMessage: msg,
+						lastResult: {
+							ok: false,
+							message: msg,
+							status: httpStatus,
+							server: err?.server || prev.connectorName,
+							transport: prev.transport,
+							endpoint: prev.url || prev.command || "",
+							errorDetails: err?.message || err?.errorDetails || msg,
+						},
+					};
+				});
+			},
 			onAbort: () => setAuthDialog((prev) => prev && prev.testing ? { ...prev, testing: false, status: "untested", statusMessage: "", lastResult: null } : prev),
 		});
 		const oauthFlow = useOauthVerification({
@@ -13342,6 +13408,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 				const autoSave = !!(res.ok && verified?.transport === "http" && verified.oauth !== "none");
 				setAuthDialog((prev) => prev ? {
 					...prev,
+					authExpired: !res.ok && prev.authExpired,
 					testing: false,
 					saving: autoSave ? true : prev.saving,
 					status: res.ok ? "success" : "error",
@@ -13366,6 +13433,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 					try {
 						const saved = await persistAuthDialog(verified);
 						if (saved?.ok === false) {
+							if (saved.authExpired) return markAuthExpired();
 							setAuthDialog((prev) => prev ? { ...prev, saving: false } : null);
 							if (typeof showToast === "function") showToast("保存失败", saved.error || "配置校验未通过，请检查填写内容", { restart: false });
 							return;
@@ -13693,7 +13761,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			}
 		};
 
-		const toggleConn = async (connectorName, currentConnected) => {
+		const toggleConn = async (connectorName, currentConnected, connector) => {
 			if (toggling || updating || busy || togglingConn) return;
 			const nextConnected = !currentConnected;
 			setOptimisticConn((prev) => ({ ...prev, [connectorName]: nextConnected }));
@@ -13705,6 +13773,11 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 				});
 				if (result?.ok === false) {
 					setOptimisticConn((prev) => { const n = { ...prev }; delete n[connectorName]; return n; });
+					if (result.authExpired) {
+						openAuthDialog(connectorName, connector, true);
+						await refreshState();
+						return;
+					}
 					await refreshState();
 					showToast("操作失败", result.error || "请检查 MCP 配置后重试", { restart: false });
 					return;
@@ -13820,7 +13893,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			if (typeof c === "string") return c;
 			return `${c.name || ""} ${c.type || ""} ${c.displayUrl || c.url || ""} ${c.displayCommand || c.command || ""} ${((c.displayArgs || c.args) || []).join(" ")}`;
 		});
-		const openAuthDialog = (connectorName, connObj) => {
+		const openAuthDialog = (connectorName, connObj, authExpired = connObj?.authExpired === true) => {
 			const existingHeaders = (connObj && typeof connObj === "object" && connObj.headers) ? connObj.headers : {};
 			const headerEntries = Object.entries(existingHeaders)
 				.filter(([_, v]) => typeof v === "string" && !hasUnresolvedVarPlaceholder(v) && v.trim().length > 0)
@@ -13867,6 +13940,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 				oauthHasClientSecret: (connObj && connObj.oauthHasClientSecret) === true,
 				oauthCallbackPort: initCallbackPort,
 				oauthScope: initScope,
+				authExpired,
 				oauthBaseline: {
 					name: connectorName,
 					url: initUrl,
@@ -13874,7 +13948,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 					oauthClientId: initClientId,
 					oauthCallbackPort: initCallbackPort,
 					oauthScope: initScope,
-					oauthAuthenticated: (connObj && connObj.oauthAuthenticated) === true,
+					oauthAuthenticated: !authExpired && connObj?.oauthAuthenticated === true,
 				},
 				testing: false,
 				saving: false,
@@ -14176,11 +14250,13 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 				visibleConnectors.length === 0 && h("div", { className: "cpm-empty" }, tabQuery ? "未找到匹配的 connectors" : "没有 connectors"),
 				visibleConnectors.map((c) => {
 					const cName = typeof c === "string" ? c : c.name;
+					const toolsInfo = connectorToolsData[cName];
+					const authExpired = c.authExpired === true || toolsInfo?.authExpired === true;
 					const needsAuth = typeof c === "object" ? (c.needsAuth === true) : false;
 					const isAuthenticated = typeof c === "object" ? (c.authenticated === true) : true;
-					const isConnected = typeof c === "object" ? (c.connected === true) : false;
+					const isConnected = !authExpired && c.connected === true;
 					const serverConnEnabled = typeof c === "object" ? (c.enabled === true) : isConnected;
-					const isEnabled = Object.prototype.hasOwnProperty.call(optimisticConn, cName) ? optimisticConn[cName] : serverConnEnabled;
+					const isEnabled = !authExpired && (Object.prototype.hasOwnProperty.call(optimisticConn, cName) ? optimisticConn[cName] : serverConnEnabled);
 					const transport = typeof c === "object" ? (c.type || (c.url ? "HTTP" : "stdio")) : "MCP";
 					const dispUrl = typeof c === "object" ? (c.displayUrl || c.url) : "";
 					const dispCmd = typeof c === "object" ? (c.displayCommand || c.command) : "";
@@ -14189,7 +14265,6 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 					const isRemote = transport !== "stdio";
 					const isPendingVerify = isRemote ? !isConnected : (needsAuth && !isAuthenticated);
 					const isExpanded = !!expandedConnectors[cName];
-					const toolsInfo = connectorToolsData[cName];
 					const toolsList = toolsInfo?.tools || [];
 					const disabledTools = toolsInfo?.disabledTools || [];
 
@@ -14220,8 +14295,8 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 											outline: "none",
 											transition: "all 0.15s ease",
 										},
-										onClick: isPendingVerify ? () => openAuthDialog(cName, c) : undefined,
-									}, isConnected ? "● 已连接" : (isPendingVerify ? "○ 待验证" : "○ 未连接")),
+										onClick: isPendingVerify ? () => openAuthDialog(cName, c, authExpired) : undefined,
+									}, authExpired ? "○ 凭证已过期" : (isConnected ? "● 已连接" : (isPendingVerify ? "○ 待验证" : "○ 未连接"))),
 
 									isEnabled && h(McpDiscoveryStatus, {
 										info: toolsInfo, expanded: isExpanded,
@@ -14237,17 +14312,18 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 									className: "cpm-icon-btn",
 									style: { width: 28, height: 28, padding: 0, borderRadius: 6 },
 									disabled: busy || updating || toggling || Boolean(togglingConn),
-									onClick: () => openAuthDialog(cName, c),
+									onClick: () => openAuthDialog(cName, c, authExpired),
 								}, h(IconSettings, { size: 14 })),
 								h("button", {
 									className: "cpm-toggle" + (isEnabled ? " on" : ""),
-									"aria-label": isEnabled ? "停用" : "启用",
+									"aria-label": authExpired ? `重新登录 ${cName}` : (isEnabled ? "停用" : "启用"),
+									"aria-haspopup": authExpired ? "dialog" : undefined,
 									disabled: busy || updating || toggling || Boolean(togglingConn),
 									onClick: () => {
-										if (!isEnabled && !c.configured && ((isRemote && !isConnected) || (needsAuth && !isAuthenticated))) {
-											openAuthDialog(cName, c);
+										if (authExpired || (!isEnabled && !c.configured && ((isRemote && !isConnected) || (needsAuth && !isAuthenticated)))) {
+											openAuthDialog(cName, c, authExpired);
 										} else {
-											toggleConn(cName, isEnabled);
+											toggleConn(cName, isEnabled, c);
 										}
 									},
 								}),
@@ -14400,13 +14476,12 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 					),
 
 					h("div", { className: "cpm-mcp-footer" },
-						h("div", {
-							style: { display: "flex", alignItems: "center", minWidth: 0, flex: 1 },
-						},
+						h("div", { className: "cpm-mcp-footer-main" },
 							h(McpConnectionStatus, {
 								status: authDialog.status,
 								statusMessage: authDialog.statusMessage,
 								lastResult: authDialog.lastResult,
+								authExpired: authDialog.authExpired && authDialog.oauth !== "none",
 								serverName: authDialog.connectorName,
 								transport: authDialog.transport,
 								url: authDialog.url,
@@ -14426,13 +14501,14 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 
 							h("button", {
 								className: "cpm-btn cpm-btn-primary",
-								disabled: authDialog.saving || authDialog.testing || !!oauthFlow.pending || (authDialog.transport === "stdio" && !!getArgsJsonError(authDialog.args)),
+								disabled: authDialog.saving || authDialog.testing || !!oauthFlow.pending || (authDialog.authExpired && needsOAuthLogin(authDialog, authDialog.oauthBaseline, authDialog.connectorName)) || (authDialog.transport === "stdio" && !!getArgsJsonError(authDialog.args)),
 								onClick: async () => {
 									setAuthDialog((prev) => prev ? { ...prev, saving: true } : null);
 									try {
 										const connName = authDialog.connectorName;
 										const res = await persistAuthDialog();
 										if (res && res.ok === false) {
+											if (res.authExpired) return markAuthExpired();
 											showToast("保存失败", res.error || "配置校验未通过，请检查填写内容", { restart: false });
 											setAuthDialog((prev) => prev ? { ...prev, saving: false } : null);
 											return;

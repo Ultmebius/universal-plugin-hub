@@ -52,7 +52,7 @@ export function readOAuthRecord(key) {
   }
 }
 
-function writeRecord(file, record, stagingDir) {
+function writeRecord(file, record, stagingDir, expectedRaw) {
   const plainText = JSON.stringify(record)
   const stored = process.platform === 'win32'
     ? { version: 1, dpapi: true, data: protectDpapi(plainText) }
@@ -60,6 +60,7 @@ function writeRecord(file, record, stagingDir) {
   const tmp = join(stagingDir, `.${process.pid}.${randomBytes(8).toString('hex')}.tmp`)
   try {
     writeFileSync(tmp, JSON.stringify(stored), { mode: 0o600 })
+    if (expectedRaw !== undefined && (!existsSync(file) || readFileSync(file, 'utf8') !== expectedRaw)) return false
     renameSync(tmp, file)
   } finally {
     rmSync(tmp, { force: true })
@@ -67,6 +68,7 @@ function writeRecord(file, record, stagingDir) {
   // Seed the read cache with what was just written: no pwsh round trip, and a
   // concurrent reader can never see the previous version.
   RECORD_CACHE.set(file, { raw: JSON.stringify(stored), record })
+  return true
 }
 
 export function allowOAuthRecordWrites(key) {
@@ -94,11 +96,10 @@ export function openOAuthRecordWriter(key) {
     return null
   }
   return {
-    write(record) {
+    write(record, expectedRaw) {
       if (!existsSync(directory) || existsSync(revoked)) return false
       try {
-        writeRecord(file, record, directory)
-        return true
+        return writeRecord(file, record, directory, expectedRaw)
       } catch (error) {
         if (error.code === 'ENOENT' && !existsSync(directory)) return false
         throw error
@@ -106,6 +107,16 @@ export function openOAuthRecordWriter(key) {
     },
     close,
   }
+}
+
+export function expireOAuthTokens(key, rejectedTokens, writer) {
+  if (!rejectedTokens) return
+  const current = readOAuthRecord(key)
+  // An older bridge or probe must not discard credentials from a newer login.
+  if (JSON.stringify(current.tokens) !== JSON.stringify(rejectedTokens)) return
+  const expectedRaw = RECORD_CACHE.get(oauthCredentialPath(key))?.raw
+  const { tokens, ...record } = current
+  writer.write(record, expectedRaw)
 }
 
 /**

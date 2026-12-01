@@ -198,6 +198,55 @@ test('McpDiscoveryStatus excludes deleted/renamed tools from disabled count whil
   assert.match(textMixed, /\(1 disabled\)/)
 })
 
+test('expired OAuth turns the MCP off and both row controls show the sign-in prompt', async (t) => {
+  const connector = { name: 'exa', type: 'http', url: 'https://fixture.test/mcp', oauth: 'auto_register', enabled: true, connected: true, oauthAuthenticated: true }
+  const toggleRequests = []
+  const response = (body) => ({ ok: true, status: 200, json: async () => body })
+  const h = setupClientHarness(t, {
+    initialCache: { 'exa::exa': { tools: [{ name: 'old_search' }], disabledTools: [] } },
+    fetchHandler: async (url) => {
+      const path = new URL(String(url), 'http://localhost').pathname
+      if (path.endsWith('/state')) return response({
+        sources: [{ id: 'official', name: 'Official', builtin: true }],
+        plugins: [{ name: 'exa', sourceId: 'official', installed: true, enabled: true, connectors: [connector] }],
+      })
+      if (path.endsWith('/mcps')) return response({ mcps: [{ ...connector, name: 'personal', transport: 'http', enabled: false, oauthAuthenticated: false, authExpired: true }] })
+      if (path.endsWith('/tools')) return response({ ok: false, authExpired: true, tools: [], disabledTools: [] })
+      if (path.endsWith('/toggle')) toggleRequests.push(path)
+      return response({ ok: true, groups: [], plugins: [] })
+    },
+  })
+  let renderer
+  await h.act(async () => {
+    renderer = h.TestRenderer.create(ReactCreate(h, h.MainSection, { ctx: h.mockCtx }), { createNodeMock: h.mockEl })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+  })
+  try {
+    const findButton = (predicate) => renderer.root.findAll(node => node.type === 'button' && predicate(node))[0]
+    const mcpTab = findButton(node => node.findAll(child => child.children?.includes?.('MCP')).length > 0)
+    await h.act(async () => { mcpTab.props.onClick(); await new Promise((resolve) => setTimeout(resolve, 30)) })
+
+    const exaToggle = findButton(node => node.props['aria-label'] === '重新登录 exa')
+    const personalToggle = findButton(node => node.props['aria-label'] === '重新登录 personal')
+    assert.equal(exaToggle?.props.className, 'cpm-toggle')
+    assert.equal(personalToggle?.props.className, 'cpm-toggle')
+    assert.equal(findButton(node => node.props.className === 'cpm-mcp-expand'), undefined)
+
+    const exaGear = exaToggle.parent.findAll(node => node.type === 'button' && node.props.title === '编辑 MCP 配置')[0]
+    for (const trigger of [exaToggle, exaGear, personalToggle]) {
+      await h.act(async () => { await trigger.props.onClick() })
+      const footer = renderer.root.findByProps({ className: 'cpm-mcp-footer-main' })
+      assert.ok(footer.findAll(node => node.type === 'span' && node.props.role === 'status' && node.children.includes('凭证已过期，请重新登录')).length)
+      assert.equal(findButton(node => node.children.includes('登录并连接'))?.props.disabled, false)
+      assert.equal(findButton(node => node.children.includes('保存并启用'))?.props.disabled, true)
+      await h.act(async () => { findButton(node => node.props.className === 'cpm-mcp-close-top').props.onClick() })
+    }
+    assert.deepEqual(toggleRequests, [])
+  } finally {
+    await h.act(async () => renderer.unmount())
+  }
+})
+
 test('runWithConcurrency and createMcpRefreshQueue bound concurrency, deduplicate keys, and cancel pending work', async () => {
   const runnerSrc = clientFns.get('runWithConcurrency')
   const queueSrc = clientFns.get('createMcpRefreshQueue')

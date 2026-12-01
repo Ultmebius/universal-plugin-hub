@@ -4,6 +4,14 @@ export function isOAuthMode(mode) {
   return mode === 'auto_register' || mode === 'custom'
 }
 
+export const OAUTH_EXPIRED_MESSAGE = 'OAuth 凭证已过期，请重新登录。'
+
+export function isOAuthExpiredError(error) {
+  return error?.code === 401 || error?.name === 'UnauthorizedError'
+    || error?.errorCode === 'invalid_token' || error?.errorCode === 'invalid_grant'
+    || /OAuth (?:凭证已过期|授权已(?:失效|移除))|\bUnauthorized\b|\bHTTP 401\b|\binvalid_(?:token|grant)\b/i.test(String(error?.message || error || ''))
+}
+
 export function oauthCredentialKey(pluginName, connectorName, serverUrl, mode = 'auto_register') {
   return createHash('sha256').update(`${pluginName}::${connectorName}\n${serverUrl}\n${isOAuthMode(mode) ? mode : 'auto_register'}`).digest('hex')
 }

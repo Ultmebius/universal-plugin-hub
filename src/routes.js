@@ -15,7 +15,7 @@ import { readMarketplace, readMarketplaceName, pluginDetail, invalidateMarketpla
 import { getOrFetchIcon, readLocalIconCached, invalidateLocalIconCache } from './icons.js'
 import {
   installPlugin, uninstallPlugin, togglePlugin, updatePlugin, installedDetails, installedPluginDetail, isScanDirRegistered, toolCallIconGroups,
-  toggleConnector, isConnectorActive, isOAuthConnectorAuthenticated, verifyConnectorAuth, saveConnectorAuth, enableConnector, probeConnectorAuth, probeUserMcpUpdate,
+  toggleConnector, isConnectorActive, oauthConnectorStatus, verifyConnectorAuth, saveConnectorAuth, enableConnector, probeConnectorAuth, probeUserMcpUpdate,
   fetchConnectorTools, setToolDisabled, isLspActive, readCordisPatch, unregisterConnector, removeUserMcp, renameUserMcp, getConnectorEntry, getConnectorId, readMcpToolsState, userMcpConfig,
   withPluginLock, withSourceLock, removeManagedDirAsync, cancelActivePluginProbes, requiredHostPackagesForPlugin,
 } from './install.js'
@@ -728,9 +728,9 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
         .filter((x) => x && x.name)
         .map((x) => {
           const entry = getConnectorEntry('user-mcp', x.name)
-          const remote = remoteConfigFromEntry(entry?.config) || toolsState[`user-mcp::${x.name}`]?.savedOAuthRemoteConfig
+          const remote = remoteConfigFromEntry(entry?.config) || (!entry ? toolsState[`user-mcp::${x.name}`]?.savedOAuthRemoteConfig : null)
           const client = remote?.oauth === 'custom' ? readSavedOAuthClient('user-mcp', x.name, remote.url, remote.oauth) : null
-          const oauthAuthenticated = isOAuthConnectorAuthenticated('user-mcp', x.name, remote, toolsState)
+          const oauthStatus = oauthConnectorStatus('user-mcp', x.name, remote, toolsState)
           // The live registration says what is *running*; the saved definition
           // says what the editor should show. The client id comes from the
           // credential record, since the definition never stores the secret.
@@ -746,8 +746,8 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
               oauthCallbackPort: x.oauthCallbackPort ?? remote.oauthCallbackPort ?? null,
               oauthScope: x.oauthScope ?? remote.oauthScope ?? '',
             } : entry?.config?.headers ? { headers: entry.config.headers } : {}),
-            oauthAuthenticated,
-            enabled: enabledIds.has(getConnectorId('user-mcp', x.name)),
+            ...oauthStatus,
+            enabled: enabledIds.has(getConnectorId('user-mcp', x.name)) && !oauthStatus.authExpired,
           }
         })
       return sendJson(res, 200, { ok: true, mcps })
@@ -773,7 +773,7 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
       const body = await readJsonBody(req)
       const name = safeSegment(normalizeMcpName(body.name), 'MCP 名称')
       const probe = await probeConnectorAuth('user-mcp', name, body)
-      if (!probe.ok) return sendJson(res, 200, { ok: false, error: probe.error })
+      if (!probe.ok) return sendJson(res, 200, { ok: false, error: probe.error, ...(probe.authExpired ? { authExpired: true } : {}) })
       const result = saveConnectorAuth('user-mcp', name, body, { probe })
       if (result && result.ok) {
         const state = readState()
@@ -811,7 +811,7 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
       let probe
       if (enable) {
         probe = await probeUserMcpUpdate(oldName, name, cfg)
-        if (!probe.ok) return sendJson(res, 200, { ok: false, error: probe.error })
+        if (!probe.ok) return sendJson(res, 200, { ok: false, error: probe.error, ...(probe.authExpired ? { authExpired: true } : {}) })
         state = readState()
         idx = state.userMcps?.findIndex(x => x?.name === oldName) ?? -1
         if (idx < 0 || JSON.stringify(state.userMcps[idx]) !== JSON.stringify(saved)

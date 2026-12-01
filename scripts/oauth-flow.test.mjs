@@ -74,7 +74,7 @@ const credentialRoot = join(root, 'credentials')
 process.env.UPH_OAUTH_STORE_DIR = credentialRoot
 process.env.DSH_HOME = join(root, 'dsh')
 const { installedDir, readState, writeState } = await import('../src/store.js')
-const { saveConnectorAuth, isConnectorActive, toggleConnector, getConnectorEntry, readMcpToolsState, queryStdioToolsList, verifyConnectorAuth, installedDetails, uninstallPlugin, writeMcpToolsState } = await import('../src/install.js')
+const { saveConnectorAuth, isConnectorActive, toggleConnector, getConnectorEntry, fetchConnectorTools, readMcpToolsState, queryStdioToolsList, verifyConnectorAuth, installedDetails, uninstallPlugin, writeMcpToolsState } = await import('../src/install.js')
 
 async function body(req) {
   const chunks = []
@@ -216,7 +216,9 @@ test('OAuth bridge performs discovery, PKCE, real MCP calls and token rotation',
 
   const retry = beginOAuthVerification('test-plugin', 'remote', { url: fixture.url, oauth: 'auto_register' }, { noBrowser: true, callbackTimeout: 10000 })
   const authorization = await waitFor(() => getOAuthVerification(retry.id).authorizationUrl)
-  assert.equal((await approve(authorization)).callback.status, 200)
+  const { callback } = await approve(authorization)
+  assert.equal(callback.status, 200)
+  assert.match(await callback.text(), /<main>\s*<div class="check" aria-hidden="true"><\/div>\s*<h1>授权成功<\/h1>/)
   const result = await completeOAuthVerification(retry)
   assert.equal(result.ok, true, result.message)
   assert.equal(result.tools[0].name, 'echo')
@@ -248,14 +250,26 @@ test('OAuth bridge performs discovery, PKCE, real MCP calls and token rotation',
   assert.equal((await completeOAuthVerification(reuse)).ok, true)
   assert.equal(getOAuthVerification(reuse.id).authorizationUrl, undefined)
 
+  const payload = { transport: 'http', url: fixture.url, oauth: 'auto_register' }
+  t.after(() => toggleConnector('test-plugin', 'remote', false))
+  assert.equal(saveConnectorAuth('test-plugin', 'remote', payload, { probe: { ok: true, tools: result.tools } }).ok, true)
+  assert.equal(isConnectorActive('test-plugin', 'remote'), true)
   fixture.state.tokens.delete(readOAuthRecord(remote.credentialKey).tokens.access_token)
   fixture.state.tokens.delete(readOAuthRecord(remote.credentialKey).tokens.refresh_token)
-  await assert.rejects(bridgeClient(remote), /授权已失效/)
+  await assert.rejects(bridgeClient(remote), /凭证已过期，请重新登录/)
   assert.equal(fixture.state.refreshes, 2)
+  assert.equal(isConnectorActive('test-plugin', 'remote'), false)
+  const expiredTools = await fetchConnectorTools('test-plugin', 'remote')
+  assert.equal(expiredTools.authExpired, true)
+  assert.deepEqual(expiredTools.tools, [])
   const recovered = beginOAuthVerification('test-plugin', 'remote', { url: fixture.url, oauth: 'auto_register' }, { noBrowser: true, callbackTimeout: 10000 })
   const recoveryUrl = await waitFor(() => getOAuthVerification(recovered.id).authorizationUrl)
   assert.equal((await approve(recoveryUrl)).callback.status, 200)
-  assert.equal((await completeOAuthVerification(recovered)).ok, true)
+  const recovery = await completeOAuthVerification(recovered)
+  assert.equal(recovery.ok, true)
+  assert.equal(saveConnectorAuth('test-plugin', 'remote', payload, { probe: recovery }).ok, true)
+  assert.equal(isConnectorActive('test-plugin', 'remote'), true)
+  assert.equal((await fetchConnectorTools('test-plugin', 'remote')).tools[0].name, 'echo')
 
   const timeoutSession = beginOAuthVerification('test-plugin', 'timeout', { url: fixture.url, oauth: 'auto_register' }, { noBrowser: true, callbackTimeout: 300 })
   const timeoutResult = await completeOAuthVerification(timeoutSession)
