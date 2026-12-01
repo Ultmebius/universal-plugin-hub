@@ -1,0 +1,434 @@
+	// ────────────────────────────── Root App ──────────────────────────────
+	function MarketApp({ ctx }) {
+		const rootRef = useRef(null);
+		usePanelHorizontalInsets(rootRef);
+		const getEffectiveTheme = useCallback(() => {
+			return isDarkMode(ctx, rootRef.current);
+		}, [ctx]);
+
+		const [isDark, setIsDark] = useState(getEffectiveTheme);
+		const [view, setViewRaw] = useState(() => SESSION_STORE.view);
+
+		// Persistent browse state across views and sidebar tab switching
+		const [query, setQueryRaw] = useState(() => SESSION_STORE.query);
+		const [sortBy, setSortByRaw] = useState(() => SESSION_STORE.sortBy);
+		const [activeSourceId, setActiveSourceIdRaw] = useState(() => SESSION_STORE.activeSourceId);
+		const [rows, setRowsRaw] = useState(() => SESSION_STORE.rows || loadCachedRows());
+		const [state, setStateRaw] = useState(() => SESSION_STORE.state || loadCachedState());
+		const scrollTopRef = useRef(SESSION_STORE.scrollTop);
+
+		const setView = useCallback((v) => {
+			SESSION_STORE.view = v;
+			if (v.type !== "mcp" && v.returnView?.type !== "mcp") {
+				const sourceId = v.sourceId || SESSION_STORE.activeSourceId;
+				if (sourceId) SESSION_STORE.sourceViews[sourceId] = v;
+			}
+			setViewRaw(v);
+		}, []);
+
+		const setActiveSourceId = useCallback((newSourceId) => {
+			SESSION_STORE.activeSourceId = newSourceId;
+			setActiveSourceIdRaw(newSourceId);
+			const targetView = SESSION_STORE.sourceViews[newSourceId] || { type: "browse", sourceId: newSourceId };
+			setView(targetView);
+		}, [setView]);
+
+		const setQuery = useCallback((q) => {
+			SESSION_STORE.query = q;
+			setQueryRaw(q);
+		}, []);
+
+		const setSortBy = useCallback((s) => {
+			SESSION_STORE.sortBy = s;
+			setSortByRaw(s);
+		}, []);
+
+		const setRows = useCallback((r) => {
+			setRowsRaw((prev) => {
+				const next = typeof r === "function" ? r(prev) : r;
+				if (next === prev) return prev;
+				SESSION_STORE.rows = next || {};
+				try {
+					localStorage.setItem(STORAGE_KEY_ROWS, JSON.stringify(SESSION_STORE.rows));
+				} catch {}
+				return next;
+			});
+		}, []);
+
+		const setState = useCallback((s) => {
+			setStateRaw((prev) => {
+				const next = typeof s === "function" ? s(prev) : s;
+				SESSION_STORE.state = next || { sources: [], plugins: [] };
+				try {
+					localStorage.setItem(STORAGE_KEY_STATE, JSON.stringify(SESSION_STORE.state));
+				} catch {}
+				return next;
+			});
+		}, []);
+
+		useEffect(() => {
+			const update = () => setIsDark(getEffectiveTheme());
+			update();
+			const raf = requestAnimationFrame(update);
+
+			if (ctx && typeof ctx.on === "function") {
+				const off = ctx.on("theme/change", update);
+				return () => {
+					cancelAnimationFrame(raf);
+					if (typeof off === "function") off();
+				};
+			}
+			return () => cancelAnimationFrame(raf);
+		}, [ctx, getEffectiveTheme]);
+
+		useEffect(() => {
+			const update = () => setIsDark(getEffectiveTheme());
+			const observer = new MutationObserver(update);
+			observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-theme", "style"] });
+			observer.observe(document.body, { attributes: true, attributeFilter: ["class", "data-theme", "style"] });
+			if (rootRef.current && rootRef.current.parentElement) {
+				observer.observe(rootRef.current.parentElement, { attributes: true, attributeFilter: ["class", "data-theme", "style"] });
+			}
+			return () => observer.disconnect();
+		}, [getEffectiveTheme]);
+
+		const [toast, setToast] = useState(null);
+		const toastTimerRef = useRef(null);
+
+		const showToast = useCallback((title, body, options = {}) => {
+			if (toastTimerRef.current) {
+				clearTimeout(toastTimerRef.current);
+				toastTimerRef.current = null;
+			}
+			setToast({
+				title,
+				body,
+				...options,
+			});
+			const duration = options.duration || 3200;
+			toastTimerRef.current = setTimeout(() => {
+				setToast(null);
+			}, duration);
+		}, []);
+
+		const [tipMounted, setTipMounted] = useState(false);
+		const [activeTooltip, setActiveTooltip] = useState(null);
+		const activeTipTargetRef = useRef(null);
+		activeTipTargetRef.current = activeTooltip ? activeTooltip.target : null;
+		const tipTimerRef = useRef(null);
+		const pendingTipTargetRef = useRef(null);
+		const tipPointerTypeRef = useRef("");
+
+		const dismissTooltip = useCallback(() => {
+			pendingTipTargetRef.current = null;
+			if (tipTimerRef.current) {
+				clearTimeout(tipTimerRef.current);
+				tipTimerRef.current = null;
+			}
+			setActiveTooltip(null);
+		}, []);
+
+		const scheduleTooltip = useCallback((target, delayMs, source) => {
+			if (delayMs > 0 && tipTimerRef.current && pendingTipTargetRef.current === target) {
+				return;
+			}
+			pendingTipTargetRef.current = null;
+			if (tipTimerRef.current) {
+				clearTimeout(tipTimerRef.current);
+				tipTimerRef.current = null;
+			}
+			const text = target && typeof target.getAttribute === "function" ? target.getAttribute("data-cpm-tip") : "";
+			if (!target || !text) {
+				setActiveTooltip(null);
+				return;
+			}
+			setTipMounted(true);
+			if (delayMs <= 0) {
+				setActiveTooltip((prev) => (prev && prev.target === target && prev.text === text && prev.source === source ? prev : { target, text, source }));
+				return;
+			}
+			pendingTipTargetRef.current = target;
+			tipTimerRef.current = setTimeout(() => {
+				tipTimerRef.current = null;
+				pendingTipTargetRef.current = null;
+				if (target.isConnected === false) return;
+				const latestText = target.getAttribute("data-cpm-tip");
+				if (!latestText) {
+					setActiveTooltip(null);
+					return;
+				}
+				setActiveTooltip((prev) => (prev && prev.target === target && prev.text === latestText && prev.source === source ? prev : { target, text: latestText, source }));
+			}, delayMs);
+		}, []);
+
+		const handleRootPointerOverCapture = useCallback((e) => {
+			tipPointerTypeRef.current = e.pointerType || "";
+		}, []);
+
+		const handleRootPointerDownCapture = useCallback((e) => {
+			if (e.pointerType) tipPointerTypeRef.current = e.pointerType;
+			if (e.pointerType === "touch") dismissTooltip();
+		}, [dismissTooltip]);
+
+		const handleRootScrollCapture = useCallback(() => {
+			if (tipTimerRef.current || activeTipTargetRef.current) dismissTooltip();
+		}, [dismissTooltip]);
+
+		const handleRootMouseOver = useCallback((e) => {
+			if (tipPointerTypeRef.current === "touch") return;
+			const target = e.target && e.target.closest && e.target.closest("[data-cpm-tip]");
+			if (!target) {
+				dismissTooltip();
+				return;
+			}
+			if (activeTipTargetRef.current === target) return;
+			scheduleTooltip(target, 45, "pointer");
+		}, [dismissTooltip, scheduleTooltip]);
+
+		const handleRootMouseOut = useCallback((e) => {
+			const leaving = e.target && e.target.closest && e.target.closest("[data-cpm-tip]");
+			const related = e.relatedTarget;
+			const entering = related && related.closest && related.closest("[data-cpm-tip]");
+			if (entering && (!leaving || entering === leaving)) return;
+			dismissTooltip();
+		}, [dismissTooltip]);
+
+		const handleRootFocus = useCallback((e) => {
+			const target = e.target && e.target.closest && e.target.closest("[data-cpm-tip]");
+			if (!target) return;
+			let isFocusVisible = true;
+			try {
+				isFocusVisible = typeof target.matches === "function" ? target.matches(":focus-visible") : true;
+			} catch {
+				// Fallback to showing on focus when :focus-visible is unsupported.
+			}
+			if (!isFocusVisible) return;
+			scheduleTooltip(target, 0, "focus");
+		}, [scheduleTooltip]);
+
+		const handleRootBlur = useCallback((e) => {
+			const related = e.relatedTarget;
+			if (related && related.closest && related.closest("[data-cpm-tip]")) return;
+			dismissTooltip();
+		}, [dismissTooltip]);
+
+		useEffect(() => {
+			const target = activeTooltip && activeTooltip.target;
+			if (!target) return undefined;
+			const rootEl = rootRef.current;
+
+			const handleScroll = () => dismissTooltip();
+			const handleWindowBlur = () => dismissTooltip();
+			const handleKeyDown = (e) => {
+				if (e.key === "Escape") dismissTooltip();
+			};
+
+			let attrObs = null;
+			let treeObs = null;
+			if (typeof window !== "undefined" && typeof window.MutationObserver === "function") {
+				attrObs = new window.MutationObserver(() => {
+					if (target.isConnected === false) {
+						dismissTooltip();
+						return;
+					}
+					const nextText = target.getAttribute("data-cpm-tip");
+					if (!nextText) {
+						dismissTooltip();
+						return;
+					}
+					setActiveTooltip((prev) => (prev && prev.target === target && prev.text !== nextText ? { ...prev, text: nextText } : prev));
+				});
+				if (typeof target.nodeType === "number") {
+					attrObs.observe(target, { attributes: true, attributeFilter: ["data-cpm-tip"] });
+				}
+				if (rootEl && typeof rootEl.nodeType === "number") {
+					treeObs = new window.MutationObserver(() => {
+						if (target.isConnected === false) dismissTooltip();
+					});
+					treeObs.observe(rootEl, { childList: true, subtree: true });
+				}
+			}
+
+			if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+				window.addEventListener("scroll", handleScroll, { passive: true });
+				window.addEventListener("blur", handleWindowBlur);
+				window.addEventListener("keydown", handleKeyDown, true);
+			}
+
+			return () => {
+				if (attrObs) attrObs.disconnect();
+				if (treeObs) treeObs.disconnect();
+				if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+					window.removeEventListener("scroll", handleScroll);
+					window.removeEventListener("blur", handleWindowBlur);
+					window.removeEventListener("keydown", handleKeyDown, true);
+				}
+			};
+		}, [activeTooltip && activeTooltip.target, dismissTooltip]);
+
+		useEffect(() => () => {
+			if (tipTimerRef.current) clearTimeout(tipTimerRef.current);
+		}, []);
+
+		const stateSeqRef = useRef(0);
+		const mountedRef = useRef(true);
+		useEffect(() => {
+			mountedRef.current = true;
+			return () => {
+				mountedRef.current = false;
+			};
+		}, []);
+
+		const refreshState = useCallback(async ({ quiet = false, signal } = {}) => {
+			const seq = ++stateSeqRef.current;
+			try {
+				const res = await api("/state", signal ? { signal } : undefined);
+				if (mountedRef.current && !signal?.aborted && seq === stateSeqRef.current) {
+					setState(res);
+					if (typeof document !== "undefined") document.dispatchEvent(new Event("uph-at-plugins-changed"));
+				}
+				return res;
+			} catch (e) {
+				if (!quiet && mountedRef.current) showToast("加载状态失败", e.message, { restart: false });
+				return null;
+			}
+		}, [showToast]);
+
+		const patchPluginInState = useCallback((updatedPlugin) => {
+			if (!updatedPlugin || !updatedPlugin.name) return;
+			const pluginName = updatedPlugin.name;
+			stateSeqRef.current += 1;
+			setState((prev) => ({
+				...prev,
+				plugins: Array.isArray(prev.plugins)
+					? prev.plugins.map((p) => (p.name === pluginName ? updatedPlugin : p))
+					: prev.plugins,
+			}));
+			if (typeof document !== "undefined") document.dispatchEvent(new Event("uph-at-plugins-changed"));
+		}, []);
+
+		const hasPendingConnectors = (state.plugins || []).some(plugin =>
+			plugin.enabled !== false && plugin.connectors?.some(connector => connector.pending));
+		useEffect(() => {
+			if (!hasPendingConnectors) return;
+			const controller = new AbortController();
+			let delay = 250;
+			const refreshPending = async () => {
+				await refreshState({ quiet: true, signal: controller.signal });
+				if (controller.signal.aborted) return;
+				delay = Math.min(delay * 2, 3000);
+				timer = setTimeout(refreshPending, delay);
+			};
+			let timer = setTimeout(refreshPending, delay);
+			return () => {
+				controller.abort();
+				clearTimeout(timer);
+			};
+		}, [hasPendingConnectors, refreshState]);
+
+		useEffect(() => {
+			refreshState();
+		}, [refreshState]);
+
+		// Read cached catalogs immediately, then update Git sources in the background.
+		const addedGitSourceIds = useRef(new Set());
+		// Markets added in this panel already returned their catalog. Keep them
+		// out of the startup refresh, which also pulls Git.
+		const sourcesToWarm = (state.sources || []).filter((source) => !source.virtual && !addedGitSourceIds.current.has(source.id));
+		const sourceIdsKey = sourcesToWarm.map((s) => s.id).sort().join(",");
+		useEffect(() => {
+			if (sourcesToWarm.length === 0) return;
+			let isMounted = true;
+			(async () => {
+				await Promise.allSettled(sourcesToWarm.map(async (s) => {
+					try {
+						const res = await api("/market?sourceId=" + encodeURIComponent(s.id));
+						if (isMounted && Array.isArray(res?.plugins)) setRows((prev) => ({ ...(prev || {}), [s.id]: res.plugins }));
+					} catch {}
+				}));
+				for (const s of sourcesToWarm) {
+					if (!isMounted) break;
+					if (s.id === "local") continue;
+					try {
+						const res = await api("/market/refresh", {
+							method: "POST",
+							body: JSON.stringify({ sourceId: s.id }),
+						});
+						if (isMounted && res && Array.isArray(res.plugins)) {
+							setRows((prev) => ({ ...(prev || {}), [s.id]: res.plugins }));
+						}
+					} catch {}
+				}
+			})();
+			return () => { isMounted = false; };
+		}, [sourceIdsKey]);
+
+		const onInstalled = useCallback(() => {
+			refreshState();
+		}, [refreshState]);
+
+		// Marketplace lists and the tab strip start fresh on panel reopen.
+		// The current view and its own scroll positions survive the unmount.
+		useEffect(() => {
+			SESSION_STORE.panelUnmounting = false;
+			return () => {
+				SESSION_STORE.panelUnmounting = true;
+				if (SESSION_STORE.scrollTops) SESSION_STORE.scrollTops = {};
+				SESSION_STORE.tabsScrollLeft = null;
+			};
+		}, []);
+
+		const openManage = useCallback((record, fromView, tab, connector) => {
+			if (!record) return;
+			setView({ type: "manage", sourceId: activeSourceId, pluginName: record.name,
+				initialTab: tab || null, initialConnector: connector || null,
+				returnView: fromView?.type === "mcp" || fromView?.type === "detail" ? fromView : undefined });
+		}, [activeSourceId, setView]);
+
+		return h("div", {
+			ref: rootRef,
+			className: "cpm-root" + (isDark ? " cpm-dark" : ""),
+			onPointerOverCapture: handleRootPointerOverCapture,
+			onPointerDownCapture: handleRootPointerDownCapture,
+			onScrollCapture: handleRootScrollCapture,
+			onMouseOver: handleRootMouseOver,
+			onMouseOut: handleRootMouseOut,
+			onFocus: handleRootFocus,
+			onBlur: handleRootBlur,
+		},
+			h(BrowseView, {
+				view,
+				setView,
+				state,
+				setState,
+				refreshState,
+				patchPluginInState,
+				showToast,
+				openManage,
+				onInstalled,
+				isDark,
+				query,
+				setQuery,
+				sortBy,
+				setSortBy,
+				activeSourceId,
+				setActiveSourceId,
+				rows,
+				setRows,
+				addedGitSourceIds,
+				scrollTopRef,
+			}),
+			toast && h("div", {
+				className: "cpm-toast", role: "status", "aria-live": "polite", "aria-atomic": "true",
+			},
+				h("div", { className: "cpm-toast-content" },
+					h("div", { className: "cpm-toast-title" },
+						toast.restarting && h("span", { className: "cpm-spin-ring", style: { marginRight: 8 } }),
+						toast.title,
+					),
+					toast.body && h("div", { className: "cpm-toast-body" }, toast.body),
+				),
+			),
+			(tipMounted || activeTooltip) && h(CustomTooltip, { tooltip: activeTooltip, isDark }),
+		);
+	}

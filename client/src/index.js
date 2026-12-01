@@ -1,0 +1,155 @@
+window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) => {
+
+	var module = { exports: {} };
+	var exports = module.exports;
+	Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
+
+	const React = require("react");
+	const { createElement: h, useState, useEffect, useCallback, useMemo, useRef, useLayoutEffect } = React;
+		const SKILL_MARKDOWN_LABELS = { code: { copyLabel: "复制", copiedLabel: "已复制", toolbarLabels: { codeLabel: "代码", wrapLabel: "自动换行", unwrapLabel: "不换行" } }, footnotes: "注释" };
+		// The host's own Markdown and path primitives are the preferred renderer
+		// for a skill body, but they are an internal DSH package with no
+		// compatibility promise: requiring it unguarded would take the whole
+		// panel down on a host that renames or drops it. Fall back to this
+		// plugin's own Markdown renderer and a plain path label instead.
+		const NativeUI = (() => {
+			try { return require("@deepseek-ai/dsh-client-ui-primitives") || {}; } catch { return {}; }
+		})();
+		const NativeMarkdownText = NativeUI.MarkdownText || (({ text }) => h("div", { className: "cpm-skill-content-native" }, h(SmartMarkdown, { text: String(text ?? "") })));
+		const NativePathLabel = NativeUI.PathLabel || (({ path }) => h("span", { "data-path-label": true }, path));
+	// @include mcp/connection-form.js
+
+	// @include ui/application-toast.js
+
+	// @include mcp/oauth.js
+	const useSafeLayoutEffect = typeof useLayoutEffect === "function" ? useLayoutEffect : useEffect;
+
+	// ────────────────────────────── Styles ──────────────────────────────
+	const ICON_SHAPE_CSS = `
+:root {
+	--cpm-icon-corner-shape: squircle;
+	--cpm-card-icon-radius: 12px;
+	--cpm-connector-icon-radius: calc(100% / 3);
+}
+`;
+
+	const CSS = `${ICON_SHAPE_CSS}
+/* @include styles/theme-and-navigation.css */
+
+/* @include styles/market-cards.css */
+
+/* @include styles/detail.css */
+
+/* @include styles/manage.css */
+
+/* @include styles/dialogs.css */
+
+/* @include styles/upload-and-install.css */
+
+/* @include styles/connector-forms.css */
+
+/* @include styles/mcp-tools.css */
+/* @include styles/markdown-and-skills.css */
+/* @include styles/mcp-discovery.css */
+
+/* @include styles/toast-and-tooltip.css */
+`;
+
+	// @include ui/theme.js
+
+	// @include api.js
+
+	// @include market/search.js
+
+	// @include icons/brand-data.js
+
+	// @include icons/plugin-icons.js
+
+	// @include market/plugin-card.js
+
+	// @include skills/skill-detail.js
+
+	// @include icons/controls.js
+
+	// @include ui/select.js
+
+	// @include ui/tooltip.js
+
+	// @include ui/scroll.js
+
+	// @include market/version.js
+
+	// @include app/session.js
+
+	// @include app/market-app.js
+
+	// @include ui/markdown.js
+
+	// @include ui/hover-preview.js
+
+	// @include ui/clear-button.js
+
+	// @include mcp/overview.js
+
+	// @include skills/catalog.js
+
+	// @include market/browse-view.js
+
+	// @include dialogs/confirm-and-install.js
+
+	// @include dialogs/add-source.js
+
+	// @include dialogs/add-mcp.js
+
+	// @include market/detail-view.js
+
+	// @include mcp/tools.js
+
+	// @include manage/manage-page.js
+
+	// @include manage/agent-card.js
+
+	// @include ui/error-boundary.js
+
+	// @include host/tool-call-icons.js
+
+	// @include host/sidebar.js
+
+	// @include chat/mention-config.js
+
+	// @include chat/mention-text.js
+
+	// @include chat/mention-store.js
+
+	// @include chat/install-mentions.js
+
+	const name = "universal-plugin-hub";
+	const inject = ["slots", "theme"];
+
+	function apply(ctx) {
+		let iconsReady;
+		ctx.effect?.(() => {
+			const dispose = installToolCallIcons(ctx);
+			iconsReady = dispose.ready;
+			return dispose;
+		}, "universal-plugin-hub: tool call icons");
+		ctx.effect?.(() => installAtPlugins(ctx), "universal-plugin-hub: @ plugins");
+		ctx.slots.inject("sidebar.panellist", () => ctx.slots.register({
+			name: "sidebar.panellist",
+			id: "universal-plugin-hub",
+			order: 5,
+			label: () => "Plugin Hub",
+		}, SidebarIcon));
+
+		ctx.slots.inject("main", () => ctx.slots.register({
+			name: "main",
+			key: "universal-plugin-hub",
+		}, () => h(Section, { ctx })));
+		return iconsReady;
+	}
+
+	exports.name = name;
+	exports.inject = inject;
+	exports.apply = apply;
+	return module.exports;
+}});

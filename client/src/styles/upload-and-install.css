@@ -1,0 +1,437 @@
+/* ── upload preview: one frame for every kind ─────────────────────────── */
+.cpm-detect-header {
+	margin-bottom: 14px;
+}
+.cpm-detect-hint {
+	margin-top: 5px;
+	font-size: 12px;
+	line-height: 1.5;
+	color: var(--cpm-muted);
+}
+/* The well is the scroll container, so a 40-plugin market keeps the dialog
+   inside the viewport and the confirm buttons always in reach. */
+.cpm-detect-well {
+	border: 1px solid var(--cpm-border);
+	border-radius: 12px;
+	background: var(--cpm-modal-bg);
+	overflow: hidden;
+	margin: 0 0 18px;
+}
+/* In dark mode the dialog surface is lifted off the page; the list sits on the
+   page colour instead so it reads as a well, not a card on a card. */
+.cpm-dark .cpm-detect-well {
+	background: #151517;
+}
+.cpm-detect-summary {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 9px 12px;
+	border-bottom: 1px solid var(--cpm-border);
+	font-size: 12px;
+	color: var(--cpm-muted);
+}
+.cpm-detect-count {
+	font-weight: 650;
+	color: var(--cpm-text);
+	font-variant-numeric: tabular-nums;
+}
+.cpm-detect-sep {
+	width: 3px;
+	height: 3px;
+	border-radius: 50%;
+	background: currentColor;
+	opacity: 0.4;
+}
+.cpm-detect-source {
+	opacity: 0.85;
+}
+.cpm-detect-list {
+	list-style: none;
+	margin: 0;
+	padding: 4px;
+	max-height: 208px;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	scrollbar-width: thin;
+	scrollbar-color: var(--cpm-scroll-thumb) transparent;
+}
+/* Same three-step fade the popover body already uses, so one scroll affordance
+   looks and behaves the same everywhere in the panel. */
+.cpm-detect-list.mask-bottom {
+	mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 24px), rgba(0,0,0,0.76) calc(100% - 14px), rgba(0,0,0,0.28) calc(100% - 6px), transparent 100%);
+	-webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 24px), rgba(0,0,0,0.76) calc(100% - 14px), rgba(0,0,0,0.28) calc(100% - 6px), transparent 100%);
+}
+.cpm-detect-list.mask-top {
+	mask-image: linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.28) 6px, rgba(0,0,0,0.76) 14px, #000 24px, #000 100%);
+	-webkit-mask-image: linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.28) 6px, rgba(0,0,0,0.76) 14px, #000 24px, #000 100%);
+}
+.cpm-detect-list.mask-both {
+	mask-image: linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.28) 6px, rgba(0,0,0,0.76) 14px, #000 24px, #000 calc(100% - 24px), rgba(0,0,0,0.76) calc(100% - 14px), rgba(0,0,0,0.28) calc(100% - 6px), transparent 100%);
+	-webkit-mask-image: linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.28) 6px, rgba(0,0,0,0.76) 14px, #000 24px, #000 calc(100% - 24px), rgba(0,0,0,0.76) calc(100% - 14px), rgba(0,0,0,0.28) calc(100% - 6px), transparent 100%);
+}
+.cpm-detect-list::-webkit-scrollbar {
+	width: 10px;
+}
+.cpm-detect-list::-webkit-scrollbar-track {
+	background: transparent;
+}
+.cpm-detect-list::-webkit-scrollbar-thumb {
+	border: 3px solid transparent;
+	border-radius: 999px;
+	background-clip: content-box;
+	background-color: var(--cpm-scroll-thumb);
+}
+.cpm-detect-list::-webkit-scrollbar-thumb:hover {
+	background-color: var(--cpm-scroll-thumb-hover);
+}
+.cpm-detect-list:focus-visible {
+	outline: 2px solid var(--cpm-accent);
+	outline-offset: -2px;
+}
+.cpm-detect-single {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	padding: 13px 14px;
+	margin: 0 0 18px;
+	border: 1px solid var(--cpm-border);
+	border-radius: 12px;
+	background: var(--cpm-modal-bg);
+}
+.cpm-dark .cpm-detect-single {
+	background: #151517;
+}
+.cpm-detect-single .cpm-card-icon {
+	width: 34px;
+	height: 34px;
+	flex: 0 0 34px;
+	border-radius: 9px;
+}
+.cpm-detect-row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 8px;
+	border-radius: 9px;
+}
+.cpm-detect-row + .cpm-detect-row {
+	margin-top: 2px;
+}
+.cpm-detect-row .cpm-card-icon {
+	width: 30px;
+	height: 30px;
+	flex: 0 0 30px;
+	border-radius: 8px;
+}
+.cpm-detect-body {
+	flex: 1;
+	min-width: 0;
+}
+.cpm-detect-name-row {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	min-width: 0;
+}
+.cpm-detect-name {
+	font-size: 13px;
+	font-weight: 620;
+	color: var(--cpm-text);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	min-width: 0;
+}
+.cpm-detect-single .cpm-detect-name {
+	flex: 0 1 auto;
+}
+.cpm-detect-desc {
+	font-size: 11.5px;
+	line-height: 1.45;
+	color: var(--cpm-muted);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	margin-top: 1px;
+}
+.cpm-detect-empty {
+	padding: 22px 12px;
+	text-align: center;
+	font-size: 12px;
+	color: var(--cpm-muted);
+}
+.cpm-detect-meta {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin-top: 6px;
+	font-size: 11px;
+	color: var(--cpm-muted);
+}
+.cpm-detect-meta > span + span::before {
+	content: "· ";
+	opacity: 0.5;
+}
+.cpm-detect-flag {
+	flex-shrink: 0;
+	display: inline-flex;
+	align-items: center;
+	font-size: 10.5px;
+	font-weight: 600;
+	line-height: 1.25;
+	padding: 2px 7.5px;
+	border-radius: 999px;
+	background: rgba(217, 119, 6, 0.12);
+	border: 1px solid rgba(217, 119, 6, 0.35);
+	color: #b45309;
+	letter-spacing: 0.01em;
+}
+.cpm-detect-row .cpm-detect-flag {
+	margin-left: auto;
+}
+.cpm-dark .cpm-detect-flag {
+	color: #fbbf24;
+}
+.cpm-detect-flag-muted {
+	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+	background: rgba(15, 23, 42, 0.045);
+	border-color: rgba(15, 23, 42, 0.11);
+	color: var(--cpm-muted);
+	font-variant-numeric: tabular-nums;
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65);
+}
+.cpm-dark .cpm-detect-flag-muted {
+	background: rgba(255, 255, 255, 0.065);
+	border-color: rgba(255, 255, 255, 0.13);
+	color: #a1a1aa;
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+.cpm-sr-only {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	padding: 0;
+	margin: -1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+	border: 0;
+}
+.cpm-radio-fieldset {
+	border: 0;
+	padding: 0;
+	margin: 0 0 18px;
+	min-width: 0;
+}
+.cpm-radio-fieldset > legend {
+	padding: 0;
+	width: 100%;
+}
+.cpm-radio-group {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	margin-bottom: 18px;
+}
+.cpm-radio-fieldset .cpm-radio-group {
+	margin-bottom: 0;
+}
+.cpm-radio-card {
+	display: flex;
+	align-items: flex-start;
+	gap: 11px;
+	padding: 12px 14px;
+	border-radius: 11px;
+	background: var(--cpm-search-bg);
+	border: 1.5px solid var(--cpm-border);
+	cursor: pointer;
+	transition: background-color 0.18s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.18s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+	user-select: none;
+	position: relative;
+}
+.cpm-radio-card:hover {
+	background: var(--cpm-tab-hover);
+	border-color: rgba(59, 130, 246, 0.42);
+}
+.cpm-radio-card:is(.is-selected, :has(> input:checked)) {
+	background: linear-gradient(180deg, rgba(59, 130, 246, 0.065) 0%, rgba(59, 130, 246, 0.025) 100%);
+	border-color: var(--cpm-accent, #3b82f6);
+	box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.28), 0 6px 16px -4px rgba(59, 130, 246, 0.14);
+}
+.cpm-dark .cpm-radio-card:is(.is-selected, :has(> input:checked)) {
+	background: linear-gradient(180deg, rgba(59, 130, 246, 0.13) 0%, rgba(59, 130, 246, 0.06) 100%);
+	box-shadow: 0 0 0 1px rgba(96, 165, 250, 0.34), 0 8px 20px -6px rgba(0, 0, 0, 0.45);
+}
+.cpm-radio-card:has(> input:focus-visible) {
+	outline: 2px solid var(--cpm-accent, #3b82f6);
+	outline-offset: 2px;
+}
+.cpm-radio-card > .cpm-custom-radio,
+.cpm-custom-radio > .cpm-custom-radio-inner {
+	border-radius: 50%;
+	corner-shape: initial;
+}
+.cpm-custom-radio {
+	width: 17px;
+	height: 17px;
+	border: 1.5px solid var(--cpm-border);
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	flex-shrink: 0;
+	margin-top: 2px;
+	transition: border-color 0.15s ease, background-color 0.15s ease;
+	background: transparent;
+}
+.cpm-custom-radio.checked,
+.cpm-radio-card:has(> input:checked) .cpm-custom-radio {
+	border-color: var(--cpm-accent, #3b82f6);
+	background: var(--cpm-accent, #3b82f6);
+}
+.cpm-custom-radio-inner {
+	width: 5px;
+	height: 5px;
+	background: #ffffff;
+	transform: scale(0);
+	transition: transform 0.15s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.cpm-custom-radio.checked .cpm-custom-radio-inner,
+.cpm-radio-card:has(> input:checked) .cpm-custom-radio-inner {
+	transform: scale(1);
+}
+.cpm-radio-card-content {
+	flex: 1;
+	min-width: 0;
+}
+.cpm-radio-card-header {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+}
+.cpm-radio-card-title {
+	font-size: 13px;
+	font-weight: 600;
+	color: var(--cpm-text);
+	line-height: 1.4;
+}
+.cpm-conflict-pill {
+	margin-left: auto;
+	flex-shrink: 0;
+	font-size: 10.5px;
+	font-weight: 600;
+	line-height: 1.25;
+	padding: 2px 7px;
+	border-radius: 999px;
+	background: rgba(245, 158, 11, 0.12);
+	border: 1px solid rgba(245, 158, 11, 0.32);
+	color: #b45309;
+	font-variant-numeric: tabular-nums;
+}
+.cpm-dark .cpm-conflict-pill {
+	background: rgba(245, 158, 11, 0.16);
+	border-color: rgba(251, 191, 36, 0.32);
+	color: #fbbf24;
+}
+.cpm-radio-rec-badge {
+	font-size: 10px;
+	font-weight: 700;
+	padding: 1px 5px;
+	border-radius: 4px;
+	background: rgba(59, 130, 246, 0.12);
+	color: #3b82f6;
+	letter-spacing: 0.3px;
+}
+.cpm-radio-card-desc {
+	font-size: 12px;
+	color: var(--cpm-muted);
+	margin-top: 3px;
+	line-height: 1.45;
+}
+.cpm-tag-preview {
+	display: inline-flex;
+	align-items: center;
+	padding: 1px 8px;
+	border-radius: 6px;
+	background: var(--cpm-pill-bg);
+	border: 1px solid var(--cpm-pill-border);
+	font-weight: 600;
+	color: var(--cpm-text);
+	margin-left: 5px;
+	font-size: 11.5px;
+	line-height: 1.45;
+}
+.cpm-source-custom-input {
+	margin-top: 8px;
+	border-radius: 8px;
+	padding: 7px 11px;
+	background: var(--cpm-bg);
+	font-size: 13px;
+	transition: border-color .15s ease, box-shadow .15s ease;
+}
+.cpm-source-custom-input:focus {
+	border-color: var(--cpm-accent, #3b82f6);
+	outline: none;
+	box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.15);
+}
+.cpm-radio {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	padding: 8px 10px;
+	border: 1px solid var(--cpm-border);
+	border-radius: 8px;
+	cursor: pointer;
+	font-size: 13px;
+	color: var(--cpm-text);
+	transition: border-color .15s ease, background .15s ease;
+}
+.cpm-radio.selected {
+	border-color: var(--cpm-accent);
+	background: var(--cpm-tab-hover);
+}
+
+/* Install Dialog */
+.cpm-install-dialog {
+	width: 440px;
+	padding: 22px 24px;
+	border-radius: var(--dsw-radius-lg, 16px);
+}
+.cpm-install-dialog-header {
+	display: flex;
+	align-items: center;
+	gap: 14px;
+	margin-bottom: 12px;
+}
+.cpm-install-dialog-header .cpm-card-icon {
+	width: 44px;
+	height: 44px;
+	flex: 0 0 44px;
+	border-radius: 12px;
+}
+.cpm-install-dialog-header-info {
+	flex: 1;
+	min-width: 0;
+}
+.cpm-install-dialog-title {
+	font-size: 16px;
+	font-weight: 700;
+	color: var(--cpm-text);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	line-height: 1.3;
+}
+.cpm-install-dialog-sub {
+	font-size: 12px;
+	color: var(--cpm-muted);
+	margin-top: 2px;
+}
+.cpm-install-desc {
+	font-size: 13px;
+	line-height: 1.55;
+	color: var(--cpm-text-sub);
+	margin-bottom: 6px;
+	word-break: break-word;
+}

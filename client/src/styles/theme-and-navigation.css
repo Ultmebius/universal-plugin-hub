@@ -1,0 +1,469 @@
+/* ────────────────────────────── Light Theme (Default) ────────────────────────────── */
+.cpm-root {
+	/* A damped spring (damping 0.62, ~8.4% overshoot) sampled into linear().
+	   cubic-bezier() is structurally monotonic and cannot reproduce a settle,
+	   so the knob would just ease across and stop dead. */
+	--cpm-spring: linear(0 0%, 0.049 2.9%, 0.1685 5.9%, 0.3235 8.8%, 0.4877 11.8%, 0.6428 14.7%, 0.7778 17.6%, 0.8871 20.6%, 0.9694 23.5%, 1.0265 26.5%, 1.0617 29.4%, 1.0792 32.4%, 1.0835 35.3%, 1.0787 38.2%, 1.0683 41.2%, 1.0551 44.1%, 1.0414 47.1%, 1.0286 50%, 1.0176 52.9%, 1.0086 55.9%, 1.002 58.8%, 0.9974 61.8%, 0.9946 64.7%, 0.9933 67.6%, 0.993 70.6%, 0.9935 73.5%, 0.9944 76.5%, 0.9955 79.4%, 0.9966 82.4%, 0.9977 85.3%, 0.9986 88.2%, 0.9993 91.2%, 0.9999 94.1%, 1 100%);
+	/* One width baseline for the whole list area: two equal columns and the
+	   gutter between them. 2 × 464 + 72 = 1000. The column size derives from
+	   the pair, so widening the gutter narrows both sides by exactly the same
+	   amount and the bar, the rule and the columns stay on one span. */
+	--cpm-grid-width: 1000px;
+	--cpm-grid-gap: 72px;
+	--cpm-grid-col: calc((var(--cpm-grid-width) - var(--cpm-grid-gap)) / 2);
+	--cpm-bg: transparent;
+	--cpm-main-bg: transparent;
+	--cpm-card-bg: transparent;
+	--cpm-card-hover: rgba(0, 0, 0, 0.045);
+	--cpm-card-border: transparent;
+	--cpm-border: rgba(0, 0, 0, 0.08);
+	--cpm-text: #18181b;
+	--cpm-text-sub: #3f3f46;
+	--cpm-muted: #71717a;
+	--cpm-search-bg: rgba(0, 0, 0, 0.035);
+	--cpm-search-border: rgba(0, 0, 0, 0.09);
+	--cpm-tab-bg: transparent;
+	--cpm-tab-text: #71717a;
+	--cpm-tab-active-bg: rgba(0, 0, 0, 0.07);
+	--cpm-tab-active-text: #18181b;
+	--cpm-tab-hover: rgba(0, 0, 0, 0.045);
+	--cpm-btn-primary-bg: #18181b;
+	--cpm-btn-primary-text: #ffffff;
+	--cpm-btn-primary-hover: #27272a;
+	--cpm-btn-secondary-bg: rgba(0, 0, 0, 0.05);
+	--cpm-btn-secondary-text: #18181b;
+	--cpm-btn-secondary-hover: rgba(0, 0, 0, 0.09);
+	--cpm-btn-danger-bg: rgba(220, 38, 38, 0.1);
+	--cpm-btn-danger-text: #dc2626;
+	--cpm-pill-bg: rgba(0, 0, 0, 0.04);
+	--cpm-pill-border: rgba(0, 0, 0, 0.08);
+	--cpm-pill-text: #18181b;
+	--cpm-icon-btn-bg: #ffffff;
+	--cpm-icon-btn-border: rgba(0, 0, 0, 0.12);
+	--cpm-icon-btn-hover: rgba(0, 0, 0, 0.05);
+	--cpm-accent: #2563eb;
+	--cpm-toggle-off: rgba(0, 0, 0, 0.06);
+	--cpm-toggle-off-border: rgba(0, 0, 0, 0.14);
+	--cpm-toggle-knob: #ffffff;
+	/* Two stops: a tight contact shadow plus a soft one, which is what makes
+	   the knob read as lifted off the track rather than pasted onto it. */
+	--cpm-toggle-knob-shadow: 0 1px 4px rgba(0, 0, 0, 0.28), 0 1px 1px rgba(0, 0, 0, 0.18);
+	--cpm-toggle-on: #2563eb;
+	--cpm-toggle-on-border: #2563eb;
+	--cpm-modal-bg: #ffffff;
+	--cpm-modal-border: rgba(0, 0, 0, 0.12);
+	--cpm-shadow: 0 10px 30px rgba(0, 0, 0, 0.12), 0 2px 8px rgba(0, 0, 0, 0.06);
+	--cpm-toast-bg: #ffffff;
+	--cpm-toast-text: #18181b;
+	--cpm-toast-border: rgba(0, 0, 0, 0.12);
+	--cpm-toast-shadow: 0 8px 30px rgba(0, 0, 0, 0.12), 0 2px 8px rgba(0, 0, 0, 0.06);
+	--cpm-scroll-thumb: rgba(0, 0, 0, 0.18);
+	--cpm-scroll-thumb-hover: rgba(0, 0, 0, 0.3);
+	--cpm-dup-surface: rgba(15, 23, 42, 0.032);
+	--cpm-dup-border: rgba(15, 23, 42, 0.08);
+	--cpm-dup-new-text: #1d4ed8;
+
+	width: 100%;
+	height: 100%;
+	min-height: 520px;
+	display: flex;
+	flex-direction: column;
+	position: relative;
+	background: transparent !important;
+	color: var(--cpm-text);
+	font-family: inherit;
+	box-sizing: border-box;
+	overflow: hidden;
+	border-radius: 0;
+}
+
+/* ────────────────────────────── Dark Theme Overrides ────────────────────────────── */
+.cpm-root.cpm-dark {
+	--cpm-card-bg: transparent;
+	--cpm-card-hover: rgba(255, 255, 255, 0.07);
+	--cpm-card-border: transparent;
+	--cpm-border: rgba(255, 255, 255, 0.1);
+	--cpm-text: #f4f4f5;
+	--cpm-text-sub: #d4d4d8;
+	--cpm-muted: #a1a1aa;
+	--cpm-search-bg: rgba(255, 255, 255, 0.05);
+	--cpm-search-border: rgba(255, 255, 255, 0.12);
+	--cpm-tab-bg: transparent;
+	--cpm-tab-text: #a1a1aa;
+	--cpm-tab-active-bg: rgba(255, 255, 255, 0.15);
+	--cpm-tab-active-text: #ffffff;
+	--cpm-tab-hover: rgba(255, 255, 255, 0.08);
+	--cpm-btn-primary-bg: #f4f4f5;
+	--cpm-btn-primary-text: #09090b;
+	--cpm-btn-primary-hover: #ffffff;
+	--cpm-btn-secondary-bg: rgba(255, 255, 255, 0.08);
+	--cpm-btn-secondary-text: #f4f4f5;
+	--cpm-btn-secondary-hover: rgba(255, 255, 255, 0.14);
+	--cpm-btn-danger-bg: rgba(239, 68, 68, 0.15);
+	--cpm-btn-danger-text: #f87171;
+	--cpm-pill-bg: rgba(255, 255, 255, 0.08);
+	--cpm-pill-border: rgba(255, 255, 255, 0.12);
+	--cpm-pill-text: #f4f4f5;
+	--cpm-icon-btn-bg: #202023;
+	--cpm-icon-btn-border: rgba(255, 255, 255, 0.14);
+	--cpm-icon-btn-hover: rgba(255, 255, 255, 0.12);
+	--cpm-accent: #3b82f6;
+	--cpm-toggle-off: rgba(255, 255, 255, 0.08);
+	--cpm-toggle-off-border: rgba(255, 255, 255, 0.16);
+	--cpm-toggle-knob: #f4f4f5;
+	/* Measured off the mockup: the knob sits on a ~3px soft falloff plus a
+	   tight contact line. Without it the knob reads as a flat sticker. */
+	--cpm-toggle-knob-shadow: 0 1px 4px rgba(0, 0, 0, 0.45), 0 1px 1px rgba(0, 0, 0, 0.35);
+	--cpm-toggle-on: #2563eb;
+	--cpm-toggle-on-border: #2563eb;
+	--cpm-modal-bg: #202023;
+	--cpm-modal-border: rgba(255, 255, 255, 0.14);
+	--cpm-shadow: 0 12px 36px rgba(0, 0, 0, 0.6);
+	--cpm-toast-bg: #202023;
+	--cpm-toast-text: #f4f4f5;
+	--cpm-toast-border: rgba(255, 255, 255, 0.14);
+	--cpm-toast-shadow: 0 8px 30px rgba(0, 0, 0, 0.6);
+	--cpm-scroll-thumb: rgba(255, 255, 255, 0.22);
+	--cpm-scroll-thumb-hover: rgba(255, 255, 255, 0.36);
+	--cpm-dup-surface: rgba(255, 255, 255, 0.038);
+	--cpm-dup-border: rgba(255, 255, 255, 0.085);
+	--cpm-dup-new-text: #60a5fa;
+}
+
+.cpm-root,
+.cpm-root *,
+.cpm-root *::before,
+.cpm-root *::after {
+	box-sizing: border-box;
+}
+
+/* Main Panel */
+.cpm-main {
+	flex: 1;
+	display: flex;
+	flex-direction: column;
+	width: 100%;
+	height: 100%;
+	min-width: 0;
+	background: transparent !important;
+	overflow: hidden;
+	position: relative;
+}
+
+/* Top bar with clean 2-row layout matching Claude official */
+.cpm-topbar {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 12px;
+	/* 24px inset, matching the list's own padding. The bar is not a scroll
+	   container, so it carries no scrollbar reserve of its own; the list's
+	   symmetric gutter below keeps the two on one axis instead. */
+	padding: 14px 24px 0;
+	background: var(--cpm-bg);
+	width: 100%;
+	box-sizing: border-box;
+}
+.cpm-topbar::after {
+	content: "";
+	display: block;
+	width: 100%;
+	/* The rule runs 10px past the content span, 5px on each side, as before. */
+	max-width: calc(var(--cpm-grid-width) + 10px);
+	border-bottom: 1px solid var(--cpm-border);
+	margin-top: 2px;
+}
+.cpm-topbar-row1 {
+	display: flex;
+	align-items: center;
+	width: 100%;
+	/* The same span the columns occupy below, read from the one baseline. */
+	max-width: var(--cpm-grid-width);
+}
+.cpm-search {
+	flex: 1;
+	width: 100%;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	background: var(--cpm-search-bg);
+	border: 1px solid var(--cpm-search-border);
+	border-radius: var(--dsw-radius-md, 12px);
+	padding: 7px 12px;
+	transition: border-color .15s ease, box-shadow .15s ease;
+}
+.cpm-search:focus-within {
+	border-color: var(--cpm-accent, #2563eb);
+	box-shadow: 0 0 0 1px var(--cpm-accent, #2563eb);
+}
+.cpm-dark .cpm-search:focus-within {
+	border-color: var(--cpm-accent, #2563eb);
+	box-shadow: 0 0 0 1px var(--cpm-accent, #2563eb);
+}
+.cpm-search input {
+	flex: 1;
+	background: transparent;
+	border: none;
+	outline: none;
+	color: var(--cpm-text);
+	font-size: 13px;
+}
+.cpm-search input::placeholder { color: var(--cpm-muted); }
+
+.cpm-topbar-row2 {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	width: 100%;
+	max-width: var(--cpm-grid-width);
+	position: relative;
+	z-index: 10;
+}
+.cpm-topbar-left {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	overflow-x: auto;
+	overflow-y: hidden;
+	flex: 1;
+	min-width: 0;
+	scrollbar-width: none;
+	-ms-overflow-style: none;
+	scroll-padding-inline: 28px;
+	padding: 4px 0;
+}
+.cpm-topbar-left::-webkit-scrollbar {
+	display: none;
+}
+.cpm-topbar-left.mask-right {
+	mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 24px), transparent 100%);
+	-webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 24px), transparent 100%);
+}
+.cpm-topbar-left.mask-both {
+	mask-image: linear-gradient(to right, transparent 0, #000 20px, #000 calc(100% - 24px), transparent 100%);
+	-webkit-mask-image: linear-gradient(to right, transparent 0, #000 20px, #000 calc(100% - 24px), transparent 100%);
+}
+.cpm-topbar-left.mask-left {
+	mask-image: linear-gradient(to right, transparent 0, #000 20px, #000 100%);
+	-webkit-mask-image: linear-gradient(to right, transparent 0, #000 20px, #000 100%);
+}
+.cpm-topbar-right {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex-shrink: 0;
+	margin-left: auto;
+}
+
+.cpm-icon-btn, .cpm-add-btn {
+	width: 30px;
+	height: 30px;
+	border-radius: var(--dsw-radius-md, 12px);
+	border: 1px solid var(--cpm-icon-btn-border);
+	background: var(--cpm-icon-btn-bg);
+	color: var(--cpm-text);
+	cursor: pointer;
+	font-size: 13px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	transition: background .15s ease, border-color .15s ease;
+	flex-shrink: 0;
+	margin: 0 !important;
+	padding: 0;
+	box-sizing: border-box;
+	line-height: 1;
+}
+.cpm-icon-btn svg, .cpm-add-btn svg {
+	display: block;
+	margin: auto;
+}
+.cpm-icon-btn:hover, .cpm-add-btn:hover { background: var(--cpm-icon-btn-hover); }
+
+.cpm-filter, .cpm-sort {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 5px;
+	height: 30px;
+	padding: 0 9px;
+	border-radius: var(--dsw-radius-md, 12px);
+	border: 1px solid var(--cpm-icon-btn-border);
+	background: var(--cpm-icon-btn-bg);
+	color: var(--cpm-text);
+	font-size: 12.5px;
+	font-weight: 500;
+	cursor: pointer;
+	flex-shrink: 0;
+	margin: 0 !important;
+	box-sizing: border-box;
+	line-height: 1;
+	transition: background .15s ease, border-color .15s ease;
+}
+.cpm-filter span, .cpm-sort span {
+	display: inline-flex;
+	align-items: center;
+	line-height: 1;
+}
+.cpm-filter:hover, .cpm-sort:hover, .cpm-filter.open, .cpm-sort.open {
+	background: var(--cpm-icon-btn-hover);
+}
+.cpm-filter-chevron {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	line-height: 1;
+	color: var(--cpm-muted);
+	transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+	transform-origin: center center;
+}
+.cpm-filter-chevron svg {
+	display: block;
+	margin: auto;
+}
+.cpm-filter.open .cpm-filter-chevron,
+.cpm-sort.open .cpm-filter-chevron,
+.cpm-add-btn.open .cpm-filter-chevron {
+	transform: rotate(180deg);
+}
+
+/* Tabs Row: Sources from state.sources + Add button */
+.cpm-tab {
+	position: relative;
+	height: 30px;
+	padding: 0 10px;
+	border-radius: var(--dsw-radius-md, 12px);
+	font-size: 12.5px;
+	color: var(--cpm-tab-text);
+	cursor: pointer;
+	border: 1px solid transparent;
+	background: var(--cpm-tab-bg);
+	transition: background .15s ease, color .15s ease, border-color .15s ease;
+	font-weight: 500;
+	white-space: nowrap;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	box-sizing: border-box;
+	line-height: 1;
+	user-select: none;
+	-webkit-user-select: none;
+	touch-action: pan-x;
+	flex-shrink: 0;
+	will-change: transform;
+}
+.cpm-tab.is-placeholder {
+	opacity: 0 !important;
+	pointer-events: none !important;
+}
+.cpm-tab.is-shifting {
+	transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1), background .15s ease, color .15s ease !important;
+	will-change: transform;
+}
+.cpm-tab-drag-overlay {
+	position: fixed !important;
+	left: 0;
+	top: 0;
+	z-index: 9999999 !important;
+	pointer-events: none !important;
+	box-sizing: border-box !important;
+	display: inline-flex !important;
+	align-items: center !important;
+	justify-content: center !important;
+	height: 30px !important;
+	padding: 0 10px !important;
+	border-radius: 8px !important;
+	font-size: 12.5px !important;
+	font-weight: 600 !important;
+	white-space: nowrap !important;
+	user-select: none !important;
+	transform-origin: center center;
+	background: rgba(255, 255, 255, 0.98) !important;
+	color: #18181b !important;
+	border: 1.5px solid #2563eb !important;
+	box-shadow: 0 16px 36px -4px rgba(0, 0, 0, 0.32), 0 8px 16px -2px rgba(37, 99, 235, 0.25), 0 0 0 1px rgba(37, 99, 235, 0.4) !important;
+	backdrop-filter: blur(8px);
+	-webkit-backdrop-filter: blur(8px);
+	will-change: transform;
+}
+.cpm-dark .cpm-tab-drag-overlay,
+.cpm-tab-drag-overlay.cpm-dark {
+	background: rgba(36, 36, 39, 0.98) !important;
+	color: #f4f4f5 !important;
+	border: 1.5px solid #3b82f6 !important;
+	box-shadow: 0 20px 42px -4px rgba(0, 0, 0, 0.75), 0 10px 22px -2px rgba(59, 130, 246, 0.4), 0 0 0 1px rgba(59, 130, 246, 0.5) !important;
+	backdrop-filter: blur(8px);
+	-webkit-backdrop-filter: blur(8px);
+}
+.cpm-topbar-left.is-dragging-mode {
+	cursor: grabbing !important;
+	user-select: none !important;
+}
+.cpm-topbar-left.is-dragging-mode .cpm-tab-del-zone {
+	pointer-events: none !important;
+}
+.cpm-tab:hover {
+	color: var(--cpm-text);
+	background: var(--cpm-tab-hover);
+}
+.cpm-tab.active {
+	background: var(--cpm-tab-active-bg);
+	color: var(--cpm-tab-active-text);
+}
+.cpm-tab-del-zone {
+	position: absolute;
+	right: 0;
+	top: 0;
+	bottom: 0;
+	width: 18px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	cursor: pointer;
+	z-index: 10;
+	background: transparent;
+}
+.cpm-root .cpm-tab-close {
+	border-radius: 50%;
+	corner-shape: initial;
+}
+.cpm-tab-close {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 14px;
+	height: 14px;
+	flex-shrink: 0;
+	border: 1px solid var(--cpm-border);
+	background: var(--cpm-card-bg, #fff);
+	color: var(--cpm-muted);
+	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15);
+	padding: 0;
+	margin: 0;
+	opacity: 0;
+	transform: scale(0.6);
+	transform-origin: center center;
+	pointer-events: none;
+	transition: opacity 0.16s cubic-bezier(0.16, 1, 0.3, 1), transform 0.16s cubic-bezier(0.16, 1, 0.3, 1), background 0.15s ease, color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.cpm-tab-close svg {
+	display: block;
+	flex-shrink: 0;
+	transform-origin: center center;
+}
+.cpm-dark .cpm-tab-close {
+	background: #27272a;
+	border-color: rgba(255, 255, 255, 0.2);
+	box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+}
+.cpm-tab-del-zone:hover .cpm-tab-close {
+	opacity: 1;
+	transform: scale(1);
+	pointer-events: auto;
+	background: #ef4444 !important;
+	color: #ffffff !important;
+	border-color: #dc2626 !important;
+	box-shadow: 0 2px 6px rgba(239, 68, 68, 0.35) !important;
+}

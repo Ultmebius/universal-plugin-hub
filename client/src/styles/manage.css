@@ -1,0 +1,450 @@
+/* Manage Page */
+.cpm-manage {
+	flex: 1;
+	overflow-y: auto;
+	padding: 21px 24px 28px;
+	width: 100%;
+	background: var(--cpm-bg);
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	box-sizing: border-box;
+	scrollbar-gutter: stable both-edges;
+}
+.cpm-manage > * {
+	width: 100%;
+	max-width: var(--cpm-grid-width);
+}
+.cpm-manage.mask-bottom {
+	mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 60px), rgba(0,0,0,0.98) calc(100% - 50px), rgba(0,0,0,0.92) calc(100% - 40px), rgba(0,0,0,0.76) calc(100% - 30px), rgba(0,0,0,0.52) calc(100% - 20px), rgba(0,0,0,0.28) calc(100% - 12px), rgba(0,0,0,0.12) calc(100% - 6px), rgba(0,0,0,0.03) calc(100% - 2px), transparent 100%);
+	-webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 60px), rgba(0,0,0,0.98) calc(100% - 50px), rgba(0,0,0,0.92) calc(100% - 40px), rgba(0,0,0,0.76) calc(100% - 30px), rgba(0,0,0,0.52) calc(100% - 20px), rgba(0,0,0,0.28) calc(100% - 12px), rgba(0,0,0,0.12) calc(100% - 6px), rgba(0,0,0,0.03) calc(100% - 2px), transparent 100%);
+}
+.cpm-manage.mask-top {
+	mask-image: linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.03) 2px, rgba(0,0,0,0.12) 6px, rgba(0,0,0,0.28) 12px, rgba(0,0,0,0.52) 20px, rgba(0,0,0,0.76) 30px, rgba(0,0,0,0.92) 40px, rgba(0,0,0,0.98) 50px, #000 60px, #000 100%);
+	-webkit-mask-image: linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.03) 2px, rgba(0,0,0,0.12) 6px, rgba(0,0,0,0.28) 12px, rgba(0,0,0,0.52) 20px, rgba(0,0,0,0.76) 30px, rgba(0,0,0,0.92) 40px, rgba(0,0,0,0.98) 50px, #000 60px, #000 100%);
+}
+.cpm-manage.mask-both {
+	mask-image: linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.03) 2px, rgba(0,0,0,0.12) 6px, rgba(0,0,0,0.28) 12px, rgba(0,0,0,0.52) 20px, rgba(0,0,0,0.76) 30px, rgba(0,0,0,0.92) 40px, rgba(0,0,0,0.98) 50px, #000 60px, #000 calc(100% - 60px), rgba(0,0,0,0.98) calc(100% - 50px), rgba(0,0,0,0.92) calc(100% - 40px), rgba(0,0,0,0.76) calc(100% - 30px), rgba(0,0,0,0.52) calc(100% - 20px), rgba(0,0,0,0.28) calc(100% - 12px), rgba(0,0,0,0.12) calc(100% - 6px), rgba(0,0,0,0.03) calc(100% - 2px), transparent 100%);
+	-webkit-mask-image: linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.03) 2px, rgba(0,0,0,0.12) 6px, rgba(0,0,0,0.28) 12px, rgba(0,0,0,0.52) 20px, rgba(0,0,0,0.76) 30px, rgba(0,0,0,0.92) 40px, rgba(0,0,0,0.98) 50px, #000 60px, #000 calc(100% - 60px), rgba(0,0,0,0.98) calc(100% - 50px), rgba(0,0,0,0.92) calc(100% - 40px), rgba(0,0,0,0.76) calc(100% - 30px), rgba(0,0,0,0.52) calc(100% - 20px), rgba(0,0,0,0.28) calc(100% - 12px), rgba(0,0,0,0.12) calc(100% - 6px), rgba(0,0,0,0.03) calc(100% - 2px), transparent 100%);
+}
+.cpm-manage-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	margin-bottom: 21px;
+}
+.cpm-meta {
+	display: flex;
+	gap: 12px 32px;
+	margin-block: 14px 0;
+	padding-block-end: 14px;
+	border-block-end: 1px solid var(--cpm-border);
+	flex-wrap: wrap;
+}
+.cpm-meta > div { font-size: 13px; min-inline-size: 0; }
+.cpm-meta .k {
+	color: var(--cpm-muted);
+	display: block;
+	font-size: 11.5px;
+	margin-block-end: 2px;
+}
+.cpm-meta .v {
+	margin-inline-start: 0;
+	color: var(--cpm-text);
+	font-weight: 500;
+	overflow-wrap: anywhere;
+}
+.cpm-meta .v a { color: var(--cpm-accent); text-decoration: none; }
+.cpm-skill-warning { color: #c26a24; font-size: 13px; }
+.cpm-card-open { border: 0; padding: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+/* The switch geometry and motion come from one place. Track 40x22 with a 16px
+   knob at 2px inset; the row variant below re-states the same ratios at the
+   pill's size.
+
+   Motion is a damped spring sampled into linear(): a cubic-bezier is
+   structurally monotonic, so it can overshoot once but cannot settle the way
+   real spring physics does. The knob travels on the translate property rather
+   than animating left, so the browser keeps the whole move on the compositor
+   instead of re-laying-out the track on every frame. */
+.cpm-toggle {
+	/* Geometry, expressed as the mockup's ratios rather than loose numbers:
+	   a 36px track, a 25px knob and a 5.5px inset -> the knob is 69% of the
+	   track with the gap split evenly. An 18/24 knob (75%) with a 3px inset
+	   read cramped next to it, which is most of what made the panel version
+	   look like a cut-down copy. */
+	--sw-w: 40px;
+	--sw-h: 22px;
+	--cap-radius: calc(var(--sw-h) / 2);
+	--sw-knob: calc(var(--sw-h) * 0.7);
+	--sw-inset: calc((var(--sw-h) - var(--sw-knob)) / 2);
+	position: relative;
+	width: var(--sw-w);
+	flex: 0 0 var(--sw-w);
+	min-width: var(--sw-w);
+	max-width: var(--sw-w);
+	/* Pinned on both axes: as a grid/flex child, auto sizing let the host's
+	   font metrics stretch the box (one surface rendered it 81px tall in a
+	   66px track). */
+	height: var(--sw-h);
+	max-height: var(--sw-h);
+	align-self: center;
+	padding: 0;
+	box-sizing: border-box;
+	background: var(--cpm-toggle-off);
+	/* The hairline is an inset box-shadow, not a border and not an outline.
+	   A border pushes the box unless border-box survives a host reset; an
+	   outline renders with visibly worse corner antialiasing than a shadow
+	   and cannot sit inside a rounded edge cleanly. An inset shadow paints
+	   inside the element's own box, follows border-radius, and costs the
+	   layout nothing. */
+	border: none;
+	box-shadow: inset 0 0 0 1px var(--cpm-toggle-off-border);
+	appearance: none;
+	-webkit-appearance: none;
+	cursor: pointer;
+	transition: background-color .28s ease, box-shadow .28s ease;
+}
+.cpm-toggle.on {
+	background: var(--cpm-toggle-on);
+	box-shadow: inset 0 0 0 1px var(--cpm-toggle-on-border);
+}
+.cpm-toggle:focus-visible {
+	box-shadow: inset 0 0 0 1px var(--cpm-toggle-off-border), 0 0 0 2px var(--cpm-toggle-on);
+}
+.cpm-root .cpm-toggle::after {
+	border-radius: 50%;
+	corner-shape: initial;
+}
+.cpm-toggle::after {
+	content: "";
+	position: absolute;
+	/* Centred on the track's own axis. A bare top:50% would put the knob's TOP
+	   edge on the axis; the half-knob correction has to live in the same
+	   property. */
+	top: calc(50% - var(--sw-knob) / 2);
+	left: var(--sw-inset);
+	width: var(--sw-knob);
+	height: var(--sw-knob);
+	background: var(--cpm-toggle-knob);
+	/* Two stops, the same construction as the mockup: a tight contact shadow
+	   under the knob plus a soft ambient one. This is the detail that reads
+	   as "lifted", and it is why the knob must not be clipped. */
+	box-shadow: var(--cpm-toggle-knob-shadow);
+	translate: 0 0;
+	transition-property: translate;
+	transition-duration: .44s;
+	transition-timing-function: var(--cpm-spring);
+}
+/* Travel is pixels against the track's declared width.
+ *
+ * Never a percentage: in the translate property a percentage resolves against
+ * the element's OWN width, not the containing block, so calc(100% - ...)
+ * collapsed to a negative number and threw the knob out of the track. */
+.cpm-toggle.on::after {
+	translate: calc(var(--sw-w) - var(--sw-knob) - var(--sw-inset) * 2) 0;
+}
+/* Restoring a saved Skill state is not a toggle interaction. Keep both the
+   track and its generated knob still until this control is used. */
+.cpm-skill-toggle:not(.is-interactive),
+.cpm-skill-toggle:not(.is-interactive)::after {
+	transition: none;
+}
+/* A list row's switch restates the mockup's ratios at the pill's size: the
+   pill is 24px tall, so the track is 24 and the knob 70% of it. The same
+   trade at every size is what makes it read as one family with the
+   manage/install button instead of a heavier block beside it. */
+.cpm-card > .cpm-toggle {
+	--sw-w: 48px;
+	--sw-h: 24px;
+	width: var(--sw-w);
+	flex: 0 0 var(--sw-w);
+	min-width: 0;
+	height: var(--sw-h);
+	margin-left: auto;
+}
+.cpm-menu { position: relative; }
+.cpm-menu-pop {
+	position: absolute;
+	right: 0;
+	top: 34px;
+	z-index: 100;
+	min-width: 120px;
+	transform-origin: top right;
+}
+.cpm-menu-pop,
+.cpm-select-menu {
+	background: rgba(255, 255, 255, 0.72);
+	backdrop-filter: blur(20px) saturate(180%);
+	-webkit-backdrop-filter: blur(20px) saturate(180%);
+	border: 1px solid rgba(0, 0, 0, 0.08);
+	border-radius: var(--dsw-radius-lg, 16px);
+	corner-shape: squircle;
+	padding: 5px;
+	box-shadow: 0 16px 36px -4px rgba(0, 0, 0, 0.10), 0 2px 8px rgba(0, 0, 0, 0.04);
+	animation: cpmPopIn 0.15s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+.cpm-dark :is(.cpm-menu-pop, .cpm-select-menu) {
+	background: rgba(32, 32, 35, 0.75);
+	backdrop-filter: blur(22px) saturate(180%);
+	-webkit-backdrop-filter: blur(22px) saturate(180%);
+	border: 1px solid var(--cpm-modal-border);
+	box-shadow: var(--cpm-shadow);
+}
+.cpm-menu-item,
+.cpm-select-item {
+	border-radius: calc(var(--dsw-radius-lg, 16px) - 5px);
+	corner-shape: squircle;
+}
+.cpm-menu-item {
+	padding: 7px 10px;
+	font-size: 12.5px;
+	cursor: pointer;
+	color: var(--cpm-text);
+	transition: background .12s ease;
+}
+.cpm-menu-item:hover { background: var(--cpm-tab-hover); }
+.cpm-menu-item.danger { color: #ef4444; }
+.cpm-tabs {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	margin-top: 18px;
+	margin-bottom: 6px;
+}
+.cpm-tab2 {
+	padding: 6px 12px;
+	font-size: 13.5px;
+	font-weight: 500;
+	color: var(--cpm-muted);
+	cursor: pointer;
+	border: 1px solid transparent;
+	background: transparent;
+	border-radius: var(--dsw-radius-md, 12px);
+	transition: all .15s ease;
+}
+.cpm-tab2:hover {
+	color: var(--cpm-text);
+	background: var(--cpm-tab-hover);
+}
+.cpm-tab2.active {
+	color: var(--cpm-text);
+	background: var(--cpm-pill-bg);
+	border-color: var(--cpm-pill-border);
+	font-weight: 600;
+}
+.cpm-tabbar-search {
+	margin-left: auto;
+	display: flex;
+	align-items: center;
+}
+.cpm-tab-search-btn {
+	width: 28px;
+	height: 28px;
+	border-radius: var(--dsw-radius-md, 12px);
+	background: transparent;
+	border: none;
+	color: var(--cpm-muted);
+	cursor: pointer;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	transition: background .15s ease, color .15s ease;
+}
+.cpm-tab-search-btn:hover {
+	color: var(--cpm-text);
+	background: var(--cpm-tab-hover);
+}
+.cpm-tab-search-box {
+	display: flex;
+	align-items: center;
+	background: var(--cpm-search-bg);
+	border: 1px solid var(--cpm-search-border);
+	border-radius: var(--dsw-radius-md, 12px);
+	padding: 4px 10px;
+	gap: 6px;
+	width: 210px;
+	box-sizing: border-box;
+	transition: border-color .15s ease, box-shadow .15s ease;
+}
+.cpm-tab-search-box:focus-within {
+	border-color: #2563eb;
+	box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.25);
+}
+.cpm-tab-search-input {
+	flex: 1;
+	background: transparent;
+	border: none;
+	outline: none;
+	color: var(--cpm-text);
+	font-size: 13px;
+	font-family: inherit;
+	min-width: 0;
+	padding: 0;
+}
+.cpm-tab-search-clear {
+	background: transparent;
+	border: none;
+	color: var(--cpm-muted);
+	cursor: pointer;
+	padding: 0 2px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	font-size: 15px;
+	line-height: 1;
+}
+.cpm-tab-search-clear:hover {
+	color: var(--cpm-text);
+}
+.cpm-clear-btn {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 18px;
+	height: 18px;
+	padding: 0;
+	background: transparent;
+	border: none;
+	border-radius: 50%;
+	cursor: pointer;
+	color: var(--cpm-muted);
+	opacity: 0.55;
+	flex-shrink: 0;
+	transition: opacity .15s ease, color .15s ease, background .15s ease;
+}
+.cpm-clear-btn:hover {
+	opacity: 1;
+	color: var(--cpm-text);
+	background: rgba(128, 128, 128, 0.15);
+}
+.cpm-clear-btn:focus-visible {
+	outline: 1px solid var(--cpm-accent);
+	outline-offset: 1px;
+}
+.cpm-input-wrap {
+	position: relative;
+	width: 100%;
+}
+.cpm-input-wrap .cpm-clear-btn {
+	position: absolute;
+	right: 6px;
+	top: 50%;
+	transform: translateY(-50%);
+}
+.cpm-input-wrap .cpm-input { padding-right: 30px; }
+.cpm-hint {
+	color: var(--cpm-muted);
+	font-size: 12px;
+	margin-top: 12px;
+	margin-bottom: 6px;
+}
+.cpm-agent-list {
+	display: grid;
+	gap: .625rem;
+	list-style: none;
+	margin: .25rem 0 0;
+	padding: 0;
+}
+.cpm-agent-item {
+	min-inline-size: 0;
+	padding: .875rem 1rem;
+	border: 1px solid var(--cpm-border);
+	border-radius: .875rem;
+	background: var(--cpm-card-bg);
+}
+.cpm-agent-header, .cpm-agent-meta {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: .375rem .625rem;
+}
+.cpm-agent-name {
+	min-inline-size: 0;
+	margin: 0;
+	font-size: .9375rem;
+	font-weight: 600;
+	line-height: 1.4;
+	letter-spacing: -.015em;
+	color: var(--cpm-text);
+	overflow-wrap: anywhere;
+}
+.cpm-agent-meta {
+	min-inline-size: 0;
+	max-inline-size: 100%;
+	margin-inline-start: auto;
+	color: var(--cpm-muted);
+	font-size: .6875rem;
+	line-height: 1.5;
+	font-variant-numeric: tabular-nums;
+}
+.cpm-agent-model {
+	box-sizing: border-box;
+	max-inline-size: 100%;
+	padding: .125rem .4375rem;
+	border-radius: .375rem;
+	background: var(--cpm-pill-bg);
+	color: var(--cpm-text-sub);
+	overflow-wrap: anywhere;
+}
+.cpm-agent-description {
+	margin-block: .4375rem 0;
+	font-size: .8125rem;
+	line-height: 1.55;
+	color: var(--cpm-text-sub);
+	overflow-wrap: anywhere;
+}
+.cpm-agent-description .cpm-smart-md { font-size: inherit; line-height: inherit; color: inherit; }
+.cpm-agent-tools { display: grid; gap: .375rem; margin-block-start: .625rem; }
+.cpm-agent-tool-group {
+	display: flex;
+	align-items: baseline;
+	flex-wrap: wrap;
+	gap: .375rem .75rem;
+}
+.cpm-agent-tool-source {
+	flex: 0 1 13rem;
+	min-inline-size: 0;
+	font-size: .6875rem;
+	line-height: 1.6;
+	color: var(--cpm-muted);
+	overflow-wrap: anywhere;
+}
+.cpm-agent-tool-list {
+	display: flex;
+	flex: 1 1 24rem;
+	flex-wrap: wrap;
+	flex-wrap: balance;
+	gap: .25rem .375rem;
+	min-inline-size: 0;
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+.cpm-agent-tool-list > li { min-inline-size: 0; max-inline-size: 100%; }
+.cpm-agent-tool {
+	display: block;
+	padding: .125rem .375rem;
+	border-radius: .3125rem;
+	background: var(--cpm-pill-bg);
+	font: .6875rem/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+	color: var(--cpm-text-sub);
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+.cpm-skill-list { margin-top: 4px; }
+.cpm-skill-item {
+	padding: 12px 2px;
+	border-bottom: 1px solid var(--cpm-border);
+}
+.cpm-skill-item:last-child { border-bottom: none; }
+.cpm-skill-name {
+	font-size: 13.5px;
+	font-weight: 700;
+	color: var(--cpm-text);
+}
+.cpm-skill-desc {
+	font-size: 12.5px;
+	color: var(--cpm-muted);
+	margin-top: 3px;
+	line-height: 1.4;
+}

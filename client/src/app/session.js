@@ -1,0 +1,156 @@
+	// ────────────────────────────── Persistent Session & Local Storage Store ──────────────────────────────
+	const STORAGE_KEY_STATE = "cpm_cached_state_v1";
+	const STORAGE_KEY_ROWS = "cpm_cached_rows_v1";
+
+	function loadCachedState() {
+		try {
+			const raw = localStorage.getItem(STORAGE_KEY_STATE);
+			if (raw) {
+				const parsed = JSON.parse(raw);
+				if (parsed && Array.isArray(parsed.sources) && Array.isArray(parsed.plugins)) {
+					return parsed;
+				}
+			}
+		} catch {}
+		return { sources: [], plugins: [] };
+	}
+
+	function loadCachedRows() {
+		try {
+			const raw = localStorage.getItem(STORAGE_KEY_ROWS);
+			if (raw) {
+				const parsed = JSON.parse(raw);
+				if (parsed && typeof parsed === "object") {
+					return parsed;
+				}
+			}
+		} catch {}
+		return {};
+	}
+
+	function normalizePanelInset(value) {
+		if (!Number.isFinite(value) || value < 0.01) return 0;
+		return Math.round(value * 100) / 100;
+	}
+
+	function computePanelHorizontalInsets(rootEl, doc = rootEl?.ownerDocument || globalThis.document) {
+		if (!rootEl || typeof rootEl.getBoundingClientRect !== "function") {
+			return { left: 0, right: 0 };
+		}
+		const rect = rootEl.getBoundingClientRect();
+		const win = doc?.defaultView;
+		const docWidth = doc?.documentElement?.clientWidth;
+		const viewportWidth = Number.isFinite(docWidth) && docWidth > 0
+			? docWidth
+			: (Number.isFinite(win?.innerWidth) && win.innerWidth > 0 ? win.innerWidth : 0);
+		if (!rect || !(rect.width > 0) || !(viewportWidth > 0)) {
+			return { left: 0, right: 0 };
+		}
+		const left = normalizePanelInset(rect.left);
+		const right = normalizePanelInset(Number.isFinite(rect.right) ? viewportWidth - rect.right : 0);
+		// Guard degenerate narrow/transient rects so dialog padding never collapses usable width below 32px
+		if (left + right >= viewportWidth - 32) {
+			return { left: 0, right: 0 };
+		}
+		return { left, right };
+	}
+
+	function usePanelHorizontalInsets(rootRef) {
+		useSafeLayoutEffect(() => {
+			const rootEl = rootRef?.current;
+			if (!rootEl || typeof rootEl.style?.setProperty !== "function") return undefined;
+			const doc = rootEl.ownerDocument || (typeof document !== "undefined" ? document : null);
+			const win = doc?.defaultView || (typeof window !== "undefined" ? window : null);
+			let lastLeft = "";
+			let lastRight = "";
+			let rafId = 0;
+
+			const sync = () => {
+				const { left, right } = computePanelHorizontalInsets(rootEl, doc);
+				const nextLeft = `${left}px`;
+				const nextRight = `${right}px`;
+				if (nextLeft !== lastLeft) {
+					rootEl.style.setProperty("--cpm-dialog-inset-left", nextLeft);
+					lastLeft = nextLeft;
+				}
+				if (nextRight !== lastRight) {
+					rootEl.style.setProperty("--cpm-dialog-inset-right", nextRight);
+					lastRight = nextRight;
+				}
+			};
+
+			const scheduleSync = () => {
+				if (rafId || typeof win?.requestAnimationFrame !== "function") {
+					if (!rafId) sync();
+					return;
+				}
+				rafId = win.requestAnimationFrame(() => {
+					rafId = 0;
+					sync();
+				});
+			};
+
+			sync();
+
+			const ResizeObserverCtor = win?.ResizeObserver || globalThis.ResizeObserver;
+			let observer = null;
+			const p1 = rootEl.parentElement;
+			const p2 = p1?.parentElement;
+			const p3 = p2?.parentElement;
+			const frameRoot = p3 || p2 || p1 || rootEl;
+
+			if (typeof ResizeObserverCtor === "function") {
+				observer = new ResizeObserverCtor(() => { sync(); });
+				const targets = new Set([
+					rootEl,
+					p1,
+					p1?.previousElementSibling,
+					p1?.nextElementSibling,
+					p2,
+					p2?.previousElementSibling,
+					p2?.nextElementSibling,
+					p3,
+					doc?.documentElement,
+				]);
+				for (const target of targets) {
+					if (target) observer.observe(target);
+				}
+			}
+
+			if (typeof win?.addEventListener === "function") win.addEventListener("resize", sync);
+			if (typeof frameRoot?.addEventListener === "function") frameRoot.addEventListener("transitionend", scheduleSync);
+
+			return () => {
+				if (rafId && typeof win?.cancelAnimationFrame === "function") {
+					win.cancelAnimationFrame(rafId);
+					rafId = 0;
+				}
+				if (observer) observer.disconnect();
+				if (typeof win?.removeEventListener === "function") win.removeEventListener("resize", sync);
+				if (typeof frameRoot?.removeEventListener === "function") frameRoot.removeEventListener("transitionend", scheduleSync);
+				if (typeof rootEl.style?.removeProperty === "function") {
+					rootEl.style.removeProperty("--cpm-dialog-inset-left");
+					rootEl.style.removeProperty("--cpm-dialog-inset-right");
+				}
+			};
+		}, [rootRef]);
+	}
+
+	const cachedState = loadCachedState();
+	const SESSION_STORE = {
+		view: { type: "browse" },
+		sourceViews: {},
+		mcpView: { type: "mcp", expandedServers: new Set() },
+		browseSortSnapshots: Object.create(null),
+		query: "",
+		installedFilterSources: new Set(),
+		sortBy: "default",
+		activeSourceId: cachedState.sources[0]?.id || "",
+		rows: loadCachedRows(),
+		state: cachedState,
+		scrollTops: {},
+		scrollTop: 0,
+		tabsScrollLeft: null,
+		// Keep the server catalog available for the first render on return.
+		mcps: null,
+	};

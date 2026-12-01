@@ -43,6 +43,9 @@
     "@deepseek-ai/cordis": ">=4.0.1 <5.0.0"
   },
   "scripts": {
+    "build:client": "node scripts/build-client.mjs",
+    "check:client": "node scripts/build-client.mjs --check",
+    "prepack": "node scripts/build-client.mjs --check",
     "postinstall": "node scripts/postinstall.js"
   },
   "dsh": {
@@ -71,7 +74,7 @@
   },
   "files": [
     "src",
-    "client",
+    "client/client.js",
     "scripts/postinstall.js",
     "cordis.patch.yml",
     "assets/icon.svg",

@@ -1,0 +1,718 @@
+/* Dialog & Toast */
+.cpm-dialog {
+	position: fixed;
+	inset: 0;
+	box-sizing: border-box;
+	padding-block: 16px;
+	padding-left: calc(var(--cpm-dialog-inset-left, 0px) + 16px);
+	padding-right: calc(var(--cpm-dialog-inset-right, 0px) + 16px);
+	background: rgba(15, 23, 42, 0.38);
+	z-index: 10000;
+	display: flex;
+	align-items: center;
+	align-items: safe center;
+	justify-content: center;
+	justify-content: safe center;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	backdrop-filter: blur(8px) saturate(140%);
+	-webkit-backdrop-filter: blur(8px) saturate(140%);
+	animation: cpm-scrim-in 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.cpm-dark .cpm-dialog {
+	background: rgba(0, 0, 0, 0.62);
+}
+@keyframes cpm-scrim-in {
+	from { opacity: 0; }
+	to { opacity: 1; }
+}
+.cpm-dialog-box {
+	background: var(--cpm-modal-bg);
+	border: 1px solid rgba(15, 23, 42, 0.09);
+	border-radius: var(--dsw-radius-lg, 18px);
+	padding: 22px 24px;
+	width: 440px;
+	max-width: 100%;
+	color: var(--cpm-text);
+	box-shadow:
+		0 24px 56px -12px rgba(15, 23, 42, 0.22),
+		0 8px 20px -6px rgba(15, 23, 42, 0.1),
+		inset 0 1px 0 rgba(255, 255, 255, 0.85);
+	overscroll-behavior: contain;
+	transform-origin: center 45%;
+	animation: cpm-dialog-in 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.cpm-dark .cpm-dialog-box {
+	background: #222226;
+	border: 1px solid rgba(255, 255, 255, 0.13);
+	box-shadow:
+		0 28px 64px -8px rgba(0, 0, 0, 0.72),
+		0 0 0 1px rgba(255, 255, 255, 0.04),
+		inset 0 1px 0 rgba(255, 255, 255, 0.09);
+	color: #f4f4f5;
+}
+@keyframes cpm-dialog-in {
+	from { opacity: 0; transform: translateY(6px) scale(0.975); }
+	to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes cpm-dialog-fade {
+	from { opacity: 0; }
+	to { opacity: 1; }
+}
+.cpm-dialog-title {
+	font-size: 1.0625rem;
+	font-weight: 650;
+	letter-spacing: -0.02em;
+	line-height: 1.3;
+	margin: 0 0 12px;
+	color: var(--cpm-text);
+	text-wrap: balance;
+}
+.cpm-field { margin-bottom: 12px; }
+.cpm-field label {
+	display: block;
+	font-size: 12.5px;
+	color: var(--cpm-muted);
+	margin-bottom: 5px;
+}
+.cpm-input {
+	width: 100%;
+	background: var(--cpm-search-bg);
+	border: 1px solid var(--cpm-border);
+	border-radius: var(--dsw-radius-md, 12px);
+	padding: 8px 10px;
+	color: var(--cpm-text);
+	font-size: 13.5px;
+	outline: none;
+}
+/* Focus is one ring, drawn once: the border turns accent and a single soft
+   halo sits just outside it. The accent ring used to be added on top of a
+   default focus outline, which read as two concentric blue donuts around the
+   field. The halo is translucent rather than a flat second blue line so the
+   panel shows through it. */
+.cpm-input:focus {
+	border-color: var(--cpm-accent);
+	outline: none;
+	box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.18);
+}
+.cpm-dark .cpm-input:focus {
+	border-color: var(--cpm-accent);
+	box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.22);
+}
+.cpm-check {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	font-size: 13px;
+	color: var(--cpm-text);
+	cursor: pointer;
+}
+.cpm-dialog-actions {
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+	margin-top: 18px;
+}
+.cpm-form-row {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	margin-bottom: 12px;
+}
+.cpm-form-row:last-child { margin-bottom: 0; }
+.cpm-source-dialog-box {
+	width: 460px;
+	max-width: 100%;
+	border-radius: var(--dsw-radius-lg, 20px);
+	padding: 22px 24px 20px 24px;
+	background-clip: padding-box;
+	/* The preview grows with the detected list, and the confirm buttons must not
+	   be pushed out of the viewport by a long one: cap the box and scroll it,
+	   then keep the action row pinned to the bottom edge. */
+	max-height: calc(100dvh - 32px);
+	box-sizing: border-box;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	scrollbar-width: thin;
+	scrollbar-color: var(--cpm-scroll-thumb) transparent;
+	transition:
+		border-color 160ms cubic-bezier(0.22, 1, 0.36, 1),
+		box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.cpm-source-dialog-box.is-dragging {
+	background: #ebf3ff;
+	border-color: rgba(37, 99, 235, 0.22);
+	box-shadow:
+		0 0 0 4px rgba(37, 99, 235, 0.14),
+		0 24px 56px -12px rgba(15, 23, 42, 0.22),
+		0 8px 20px -6px rgba(15, 23, 42, 0.1);
+}
+.cpm-source-dialog-box .cpm-dialog-actions .cpm-btn {
+	min-block-size: 34px;
+	padding: 6px 16px;
+	border-radius: 10px;
+}
+.cpm-source-dialog-box > .cpm-dialog-actions {
+	position: sticky;
+	bottom: -20px;
+	margin-top: 18px;
+	padding: 12px 0 20px;
+	margin-bottom: -20px;
+	background: var(--cpm-modal-bg);
+}
+.cpm-dark .cpm-source-dialog-box > .cpm-dialog-actions {
+	background: #222226;
+}
+.cpm-dark .cpm-source-dialog-box {
+	background: #222226;
+	border: 1px solid rgba(255, 255, 255, 0.13);
+	box-shadow:
+		0 28px 64px -8px rgba(0, 0, 0, 0.72),
+		0 0 0 1px rgba(255, 255, 255, 0.04),
+		inset 0 1px 0 rgba(255, 255, 255, 0.09);
+}
+.cpm-dark .cpm-source-dialog-box.is-dragging {
+	background: #172133;
+	border-color: rgba(96, 165, 250, 0.26);
+	box-shadow:
+		0 0 0 4px rgba(59, 130, 246, 0.2),
+		0 28px 64px -8px rgba(0, 0, 0, 0.72),
+		0 0 0 1px rgba(255, 255, 255, 0.04);
+}
+	.cpm-upload-dialog {
+		display: grid;
+		gap: 16px;
+		padding: 22px 24px 18px;
+		box-sizing: border-box;
+		max-height: calc(100dvh - 32px);
+		overflow-y: auto;
+	}
+	.cpm-upload-header {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		margin: 0;
+	}
+	.cpm-upload-dialog .cpm-dialog-title,
+	.cpm-upload-dialog .cpm-dialog-actions { margin: 0; }
+	.cpm-upload-subtitle {
+		margin: 0;
+		font-size: 0.8125rem;
+		line-height: 1.45;
+		color: var(--cpm-muted);
+		text-wrap: pretty;
+	}
+	/* Override sticky preview footer rules in upload phase so bottom padding is exact (18px). */
+	.cpm-source-dialog-box.cpm-upload-dialog > .cpm-dialog-actions {
+		position: static;
+		bottom: auto;
+		margin: 0;
+		padding: 0;
+		background: transparent;
+		gap: 10px;
+	}
+	.cpm-upload-dialog .cpm-dropzone {
+		width: 100%;
+		min-width: 0;
+		margin: 0;
+		padding: 26px 20px 22px;
+		gap: 10px;
+		font: inherit;
+		color: inherit;
+		appearance: none;
+		border-radius: 14px;
+		corner-shape: var(--cpm-icon-corner-shape);
+		border: 1.5px dashed rgba(15, 23, 42, 0.22);
+		background: linear-gradient(180deg, rgba(248, 250, 252, 0.92) 0%, rgba(241, 245, 249, 0.78) 100%);
+		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), inset 0 1px 3px rgba(15, 23, 42, 0.04);
+		transition: border-color 0.18s ease, background 0.18s ease, box-shadow 0.2s ease, transform 0.12s cubic-bezier(0.2, 0.9, 0.3, 1);
+	}
+	.cpm-upload-dialog .cpm-dropzone > * { pointer-events: none; }
+	.cpm-upload-dialog.is-dragging > :not(.cpm-source-drag-overlay) { pointer-events: none; }
+	.cpm-dark .cpm-upload-dialog .cpm-dropzone {
+		border-color: rgba(255, 255, 255, 0.24);
+		background: linear-gradient(180deg, rgba(255, 255, 255, 0.05) 0%, rgba(255, 255, 255, 0.025) 100%);
+		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), inset 0 2px 6px rgba(0, 0, 0, 0.22);
+	}
+	.cpm-upload-dialog .cpm-dropzone:not(:disabled):hover,
+	.cpm-upload-dialog .cpm-dropzone:not(:disabled).is-active {
+		border-color: var(--cpm-accent);
+		background: rgba(37, 99, 235, 0.05);
+		box-shadow: 0 8px 24px -10px rgba(37, 99, 235, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+	}
+	.cpm-dark .cpm-upload-dialog .cpm-dropzone:not(:disabled):hover,
+	.cpm-dark .cpm-upload-dialog .cpm-dropzone:not(:disabled).is-active {
+		border-color: var(--cpm-accent);
+		background: rgba(59, 130, 246, 0.12);
+		box-shadow: 0 10px 26px -10px rgba(59, 130, 246, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+	}
+	.cpm-upload-dialog .cpm-dropzone:not(:disabled):active {
+		transform: scale(0.985);
+		transition-duration: 90ms;
+	}
+	.cpm-upload-dialog .cpm-dropzone-icon { margin-bottom: 2px; }
+	.cpm-upload-dialog .cpm-dropzone-title {
+		font-size: 0.875rem;
+		font-weight: 600;
+		letter-spacing: -0.01em;
+		line-height: 1.4;
+	}
+	.cpm-upload-dialog .cpm-dropzone-sub { line-height: 1.5; }
+	/* The dropzone is the only control here that needs an outline of its own —
+	   it has no border to light up. */
+	.cpm-upload-dialog .cpm-dropzone:focus-visible {
+		outline: 2px solid var(--cpm-accent);
+		outline-offset: 3px;
+	}
+.cpm-dropzone {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	padding: 18px 14px;
+	margin-top: 12px;
+	border: 1.5px dashed rgba(15, 23, 42, 0.18);
+	border-radius: var(--dsw-radius-md, 14px);
+	background: var(--cpm-search-bg);
+	cursor: pointer;
+	transition: border-color .15s ease, background .15s ease;
+	text-align: center;
+}
+.cpm-dropzone:hover, .cpm-dropzone.is-active {
+	border-color: var(--cpm-accent);
+	background: rgba(37, 99, 235, 0.04);
+}
+.cpm-dark .cpm-dropzone:hover, .cpm-dark .cpm-dropzone.is-active {
+	background: rgba(59, 130, 246, 0.08);
+}
+/* :hover still matches a disabled button, so the busy upload would otherwise
+   keep the accent border and the lift, promising a click it no longer takes.
+   The dark hover rule carries one more class, so it needs its own. */
+.cpm-dropzone:disabled,
+.cpm-dark .cpm-dropzone:disabled {
+	cursor: wait;
+	border-color: var(--cpm-border);
+	background: var(--cpm-search-bg);
+	box-shadow: none;
+}
+.cpm-dropzone:disabled .cpm-dropzone-icon,
+.cpm-dark .cpm-dropzone:disabled .cpm-dropzone-icon { color: var(--cpm-accent); transform: none; }
+.cpm-dropzone-icon {
+	color: var(--cpm-muted);
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	transition: color .15s ease, transform .15s ease;
+}
+.cpm-dropzone:hover .cpm-dropzone-icon, .cpm-dropzone.is-active .cpm-dropzone-icon {
+	color: var(--cpm-accent);
+	transform: translateY(-2px);
+}
+.cpm-dropzone-title {
+	font-size: 13px;
+	font-weight: 600;
+	color: var(--cpm-text);
+}
+.cpm-dropzone-sub {
+	font-size: 11.5px;
+	color: var(--cpm-muted);
+}
+.cpm-dropzone-formats {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	margin-top: 2px;
+}
+.cpm-dropzone-format {
+	display: inline-flex;
+	align-items: center;
+	padding: 2px 8px;
+	border-radius: 6px;
+	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	font-size: 0.6875rem;
+	line-height: 1.5;
+	font-weight: 500;
+	color: var(--cpm-text-sub);
+	background: rgba(255, 255, 255, 0.88);
+	border: 1px solid rgba(15, 23, 42, 0.1);
+	box-shadow: 0 1px 1px rgba(15, 23, 42, 0.04);
+}
+.cpm-dark .cpm-dropzone-format {
+	background: rgba(255, 255, 255, 0.07);
+	border-color: rgba(255, 255, 255, 0.12);
+	color: #d4d4d8;
+	box-shadow: none;
+}
+.cpm-upload-progress-wrap {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	width: 100%;
+	max-width: 268px;
+	margin-top: 4px;
+}
+.cpm-upload-progress-meta {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	font-size: 0.75rem;
+	line-height: 1.4;
+	color: var(--cpm-text-sub);
+	font-variant-numeric: tabular-nums;
+}
+.cpm-upload-progress {
+	appearance: none;
+	-webkit-appearance: none;
+	-moz-appearance: none;
+	display: block;
+	width: 100%;
+	height: 6px;
+	border: 0 solid;
+	--progress-bar-radius: 999px;
+	--progress-bar-indeterminate-size: 32%;
+	--progress-bar-indeterminate-animation-duration: 1.4s;
+	border-radius: var(--progress-bar-radius);
+	background: rgba(15, 23, 42, 0.1);
+	overflow: clip;
+	container-type: inline-size;
+}
+.cpm-dark .cpm-upload-progress {
+	background: rgba(255, 255, 255, 0.12);
+}
+.cpm-upload-progress:dir(rtl) {
+	--progress-bar-indeterminate-animation: progress-bar-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear reverse;
+}
+.cpm-upload-progress:indeterminate {
+	--progress-bar-animation: var(--progress-bar-indeterminate-animation, progress-bar-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear);
+}
+.cpm-upload-progress::-webkit-progress-bar {
+	background: transparent;
+}
+.cpm-upload-progress::-webkit-progress-value {
+	background: var(--cpm-accent);
+	border-radius: var(--progress-bar-radius);
+	transition: inline-size 180ms cubic-bezier(0.22, 1, 0.36, 1);
+	animation: var(--progress-bar-animation, revert-rule);
+}
+.cpm-upload-progress::-moz-progress-bar {
+	background: var(--cpm-accent);
+	border-radius: var(--progress-bar-radius);
+	transition: inline-size 180ms cubic-bezier(0.22, 1, 0.36, 1);
+	animation: var(--progress-bar-animation, revert-rule);
+}
+@keyframes progress-bar-indeterminate {
+	from, to {
+		inline-size: var(--progress-bar-indeterminate-size);
+		margin-right: auto;
+	}
+	from { translate: -100%; }
+	to { translate: 100cqi; }
+}
+.cpm-upload-status {
+	margin-top: 8px;
+	font-size: 0.75rem;
+	line-height: 1.45;
+	color: var(--cpm-muted);
+	text-align: center;
+	min-height: 18px;
+}
+.cpm-upload-inline-progress {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	margin: 12px 0 4px;
+}
+.cpm-source-drag-overlay {
+	position: absolute;
+	inset: 0;
+	box-sizing: border-box;
+	border-radius: calc(var(--dsw-radius-lg, 20px) - 1px);
+	border: 2px dashed rgba(37, 99, 235, 0.68);
+	background: linear-gradient(180deg, #eff6ff 0%, #e7f0ff 100%);
+	box-shadow:
+		inset 0 1px 0 rgba(255, 255, 255, 0.9),
+		inset 0 0 32px rgba(37, 99, 235, 0.06);
+	z-index: 20;
+	pointer-events: none;
+	opacity: 0;
+	visibility: hidden;
+	transition:
+		opacity 160ms cubic-bezier(0.22, 1, 0.36, 1),
+		visibility 0s linear 160ms;
+}
+.cpm-source-drag-overlay.is-visible {
+	opacity: 1;
+	visibility: visible;
+	transition:
+		opacity 150ms cubic-bezier(0.22, 1, 0.36, 1),
+		visibility 0s linear 0s;
+}
+.cpm-dark .cpm-source-drag-overlay {
+	border-color: rgba(96, 165, 250, 0.74);
+	background: linear-gradient(180deg, #1b253a 0%, #151f31 100%);
+	box-shadow:
+		inset 0 1px 0 rgba(147, 197, 253, 0.16),
+		inset 0 0 32px rgba(59, 130, 246, 0.12);
+}
+.cpm-source-drag-content > * {
+	pointer-events: none;
+}
+.cpm-source-drag-content {
+	position: absolute;
+	/* Fallback top offset aligned to idle .cpm-dropzone-icon inside .cpm-upload-dialog. */
+	inset-block-start: 110px;
+	inset-inline: 24px;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: flex-start;
+	gap: 10px;
+	text-align: center;
+	z-index: 21;
+	pointer-events: none;
+	opacity: 0;
+	visibility: hidden;
+	transform: scale(0.96);
+	transition:
+		opacity 150ms cubic-bezier(0.22, 1, 0.36, 1),
+		transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+		visibility 0s linear 160ms;
+}
+.cpm-upload-dialog.is-dragging .cpm-source-drag-content,
+.cpm-source-drag-content.is-visible {
+	opacity: 1;
+	visibility: visible;
+	transform: scale(1);
+	transition:
+		opacity 150ms cubic-bezier(0.22, 1, 0.36, 1),
+		transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+		visibility 0s linear 0s;
+}
+.cpm-source-drag-content .cpm-dropzone-icon {
+	color: var(--cpm-accent);
+	margin-bottom: 2px;
+	transform: translateY(3px) scale(0.92);
+	transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.cpm-upload-dialog.is-dragging .cpm-source-drag-content .cpm-dropzone-icon,
+.cpm-source-drag-content.is-visible .cpm-dropzone-icon {
+	transform: translateY(0) scale(1);
+}
+.cpm-dark .cpm-source-drag-content .cpm-dropzone-icon {
+	color: #93c5fd;
+}
+.cpm-source-drag-title {
+	font-size: 0.9375rem;
+	font-weight: 650;
+	letter-spacing: -0.01em;
+	line-height: 1.4;
+	color: var(--cpm-text);
+}
+@supports (anchor-name: --cpm-upload-icon) {
+	.cpm-upload-dialog {
+		anchor-scope: --cpm-upload-icon;
+	}
+	.cpm-upload-dialog .cpm-dropzone > .cpm-dropzone-icon {
+		anchor-name: --cpm-upload-icon;
+	}
+	.cpm-upload-dialog .cpm-source-drag-content {
+		inset-block-start: anchor(--cpm-upload-icon top);
+	}
+}
+.cpm-local-preview-card {
+	display: flex;
+	align-items: flex-start;
+	gap: 14px;
+	padding: 14px 16px;
+	border-radius: var(--dsw-radius-md, 12px);
+	background: var(--cpm-search-bg);
+	border: 1px solid var(--cpm-border);
+	margin: 12px 0 16px 0;
+}
+.cpm-local-preview-card .cpm-card-pill {
+	margin-left: 0;
+}
+.cpm-dup-title {
+	margin: 0;
+	font-size: 16px;
+	font-weight: 650;
+	letter-spacing: -0.015em;
+	color: var(--cpm-text);
+}
+.cpm-dup-body {
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+	margin: 16px 0 20px;
+}
+.cpm-dup-identity {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	padding-top: 14px;
+	border-top: 1px solid var(--cpm-border);
+}
+.cpm-dup-name {
+	font-size: 15px;
+	font-weight: 650;
+	color: var(--cpm-text);
+	letter-spacing: -0.01em;
+	line-height: 1.3;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.cpm-dup-compare {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+	align-items: center;
+	gap: 14px;
+	padding: 14px 16px;
+	border-radius: 12px;
+	background: var(--cpm-dup-surface);
+	border: 1px solid var(--cpm-dup-border);
+}
+.cpm-dup-ver-col {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+	min-width: 0;
+}
+.cpm-dup-ver-label {
+	font-size: 12px;
+	font-weight: 500;
+	color: var(--cpm-muted);
+	line-height: 1.3;
+}
+.cpm-dup-ver-value {
+	font-size: 16px;
+	font-weight: 650;
+	color: var(--cpm-text);
+	font-variant-numeric: tabular-nums;
+	letter-spacing: -0.01em;
+	line-height: 1.3;
+}
+.cpm-dup-ver-value.is-new {
+	color: var(--cpm-dup-new-text);
+}
+.cpm-dup-ver-sub {
+	font-size: 12px;
+	color: var(--cpm-muted);
+	font-variant-numeric: tabular-nums;
+	line-height: 1.3;
+}
+.cpm-dup-arrow {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	color: var(--cpm-muted);
+	opacity: 0.65;
+	flex-shrink: 0;
+}
+.cpm-dup-multi-lead {
+	font-size: 13px;
+	font-weight: 500;
+	color: var(--cpm-text-sub);
+	line-height: 1.45;
+	padding-top: 14px;
+	border-top: 1px solid var(--cpm-border);
+}
+.cpm-local-dup-list {
+	list-style: none;
+	margin: 0;
+	padding: 4px 12px;
+	max-height: 180px;
+	overflow-y: auto;
+	background: var(--cpm-dup-surface);
+	border: 1px solid var(--cpm-dup-border);
+	border-radius: 12px;
+	display: flex;
+	flex-direction: column;
+}
+.cpm-local-dup-item {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	padding: 9px 2px;
+	font-size: 12.5px;
+}
+.cpm-local-dup-item:not(:last-child) {
+	border-bottom: 1px solid var(--cpm-border);
+}
+.cpm-local-dup-item-name {
+	font-weight: 600;
+	color: var(--cpm-text);
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.cpm-local-dup-item-vers {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	flex-shrink: 0;
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+	color: var(--cpm-muted);
+}
+.cpm-local-dup-item-new {
+	font-weight: 600;
+	color: var(--cpm-dup-new-text);
+}
+
+.cpm-source-header {
+	margin-bottom: 16px;
+}
+.cpm-source-header-title {
+	font-size: 16px;
+	font-weight: 700;
+	color: var(--cpm-text);
+	letter-spacing: -0.01em;
+}
+.cpm-source-meta-row {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	margin-top: 6px;
+	font-size: 12px;
+	color: var(--cpm-muted);
+	flex-wrap: wrap;
+}
+.cpm-source-live-dot {
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: #10b981;
+	box-shadow: 0 0 6px rgba(16, 185, 129, 0.6);
+	flex-shrink: 0;
+}
+.cpm-source-repo-text {
+	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	font-weight: 600;
+	color: var(--cpm-text);
+	font-size: 12.5px;
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	opacity: 0.92;
+}
+.cpm-source-meta-sep {
+	opacity: 0.35;
+}
+.cpm-source-count-text {
+	color: var(--cpm-muted);
+	font-size: 12px;
+}
+.cpm-source-prompt-label {
+	font-size: 12.5px;
+	color: var(--cpm-muted);
+	margin-bottom: 10px;
+	display: block;
+}

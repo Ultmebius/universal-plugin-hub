@@ -1,0 +1,602 @@
+/* ────────────────────────────── MCP Connector Modal Styles (Refined) ────────────────────────────── */
+.cpm-mcp-modal {
+	box-sizing: border-box;
+	width: 540px;
+	max-width: 100%;
+	border-radius: var(--dsw-radius-lg, 16px);
+	background: #ffffff;
+	border: 1px solid rgba(0, 0, 0, 0.08);
+	box-shadow: 0 20px 50px rgba(0, 0, 0, 0.16), 0 4px 16px rgba(0, 0, 0, 0.06);
+	padding: 0;
+	overflow: visible;
+	overscroll-behavior: contain;
+	transform-origin: center 45%;
+	animation: cpm-dialog-in 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+	color: #18181b;
+	display: flex;
+	flex-direction: column;
+	position: relative;
+}
+.cpm-dark .cpm-mcp-modal {
+	background: #202023;
+	border: 1px solid rgba(255, 255, 255, 0.12);
+	box-shadow: 0 24px 64px rgba(0, 0, 0, 0.7);
+	color: #f4f4f5;
+}
+.cpm-mcp-close-top {
+	position: absolute;
+	top: 3px;
+	right: 4px;
+	background: transparent;
+	border: none;
+	color: var(--cpm-muted);
+	cursor: pointer;
+	padding: 3px;
+	border-radius: 8px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	transition: all 0.15s ease;
+	z-index: 20;
+}
+.cpm-mcp-close-top:hover {
+	color: var(--cpm-text);
+	background: var(--cpm-tab-hover);
+}
+.cpm-status-btn:hover {
+	filter: brightness(1.12);
+	box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.35);
+}
+.cpm-mcp-body {
+	padding: 18px 22px 16px 22px;
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	overflow: visible;
+}
+.cpm-mcp-row {
+	display: grid;
+	grid-template-columns: 120px 1fr;
+	gap: 16px;
+	align-items: flex-start;
+}
+.cpm-mcp-row-top {
+	align-items: flex-start;
+}
+.cpm-mcp-label {
+	font-size: 13px;
+	font-weight: 500;
+	color: #27272a;
+	height: 34px;
+	display: flex;
+	align-items: center;
+}
+.cpm-dark .cpm-mcp-label {
+	color: #f4f4f5;
+}
+.cpm-mcp-control {
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.cpm-mcp-card-box {
+	background: rgba(0, 0, 0, 0.025);
+	border: 1px solid rgba(0, 0, 0, 0.08);
+	border-radius: 8px;
+	padding: 8px;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.cpm-dark .cpm-mcp-card-box {
+	background: rgba(255, 255, 255, 0.03);
+	border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.cpm-mcp-input {
+	width: 100%;
+	height: 34px;
+	background: #ffffff;
+	border: 1px solid rgba(0, 0, 0, 0.12);
+	border-radius: 8px;
+	padding: 0 10px;
+	color: #18181b;
+	font-size: 13px;
+	font-family: inherit;
+	outline: none;
+	box-sizing: border-box;
+	transition: all 0.15s ease;
+}
+.cpm-mcp-input:focus {
+	border-color: #2563eb;
+	box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.2);
+}
+.cpm-mcp-input::-ms-reveal,
+.cpm-mcp-input::-ms-clear,
+.cpm-mcp-input::-webkit-credentials-auto-fill-button {
+	display: none !important;
+	width: 0 !important;
+	height: 0 !important;
+	visibility: hidden !important;
+	pointer-events: none !important;
+}
+.cpm-dark .cpm-mcp-input {
+	background: #18181b;
+	border: 1px solid rgba(255, 255, 255, 0.12);
+	color: #f4f4f5;
+}
+.cpm-dark .cpm-mcp-input:focus {
+	border-color: #3b82f6;
+	box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.25);
+}
+.cpm-mcp-input.is-invalid {
+	border-color: #ef4444 !important;
+}
+.cpm-mcp-input.is-invalid:focus {
+	border-color: #ef4444 !important;
+	box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.2) !important;
+}
+.cpm-dark .cpm-mcp-input.is-invalid {
+	border-color: #f87171 !important;
+}
+.cpm-dark .cpm-mcp-input.is-invalid:focus {
+	border-color: #f87171 !important;
+	box-shadow: 0 0 0 2px rgba(248, 113, 113, 0.25) !important;
+}
+.cpm-mcp-field-error-wrapper {
+	display: grid;
+	grid-template-rows: 0fr;
+	opacity: 0;
+	transition: grid-template-rows 0.18s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.15s ease, margin-top 0.18s ease;
+	margin-top: 0;
+	overflow: hidden;
+}
+.cpm-mcp-field-error-wrapper.is-visible {
+	grid-template-rows: 1fr;
+	opacity: 1;
+	margin-top: 4px;
+}
+.cpm-mcp-field-error-inner {
+	min-height: 0;
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	font-size: 12px;
+	line-height: 1.35;
+	color: #ef4444;
+}
+.cpm-dark .cpm-mcp-field-error-inner {
+	color: #f87171;
+}
+.cpm-mcp-list-item {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+}
+.cpm-mcp-pw-wrap {
+	position: relative;
+	flex: 1;
+	display: flex;
+	align-items: center;
+}
+.cpm-mcp-pw-btn {
+	position: absolute;
+	right: 6px;
+	background: transparent;
+	border: none;
+	color: var(--cpm-muted);
+	cursor: pointer;
+	padding: 4px 6px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	border-radius: 4px;
+	transition: all 0.15s ease;
+}
+.cpm-mcp-pw-btn:hover {
+	color: var(--cpm-text);
+	background: var(--cpm-tab-hover);
+}
+.cpm-mcp-del-btn {
+	background: transparent;
+	border: none;
+	color: var(--cpm-muted);
+	cursor: pointer;
+	padding: 6px;
+	border-radius: 8px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	transition: all 0.15s ease;
+}
+.cpm-mcp-del-btn:hover {
+	color: #ef4444;
+	background: rgba(239, 68, 68, 0.1);
+}
+.cpm-mcp-add-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	background: transparent;
+	border: 1px dashed rgba(0, 0, 0, 0.16);
+	border-radius: 8px;
+	height: 30px;
+	padding: 0 12px;
+	color: var(--cpm-text);
+	font-size: 12.5px;
+	font-weight: 500;
+	cursor: pointer;
+	width: 100%;
+	justify-content: center;
+	transition: all 0.15s ease;
+}
+.cpm-dark .cpm-mcp-add-btn {
+	border: 1px dashed rgba(255, 255, 255, 0.18);
+}
+.cpm-mcp-add-btn:hover {
+	background: var(--cpm-tab-hover);
+	border-color: var(--cpm-accent);
+}
+
+/* Inline browser sign-in progress, shown inside the connector dialog body. */
+.cpm-oauth-pending {
+	display: flex;
+	align-items: flex-start;
+	gap: 11px;
+	padding: 12px 14px;
+	border-radius: 12px;
+	background: rgba(0, 0, 0, 0.032);
+	border: 1px solid rgba(0, 0, 0, 0.07);
+	animation: cpm-oauth-card-in 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.cpm-dark .cpm-oauth-pending {
+	background: rgba(255, 255, 255, 0.05);
+	border: 1px solid rgba(255, 255, 255, 0.09);
+}
+@keyframes cpm-oauth-card-in {
+	from { opacity: 0; transform: translateY(-3px); }
+	to { opacity: 1; transform: none; }
+}
+.cpm-oauth-pending-body {
+	min-width: 0;
+	flex: 1;
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+}
+.cpm-oauth-pending-title {
+	font-size: 13px;
+	font-weight: 600;
+	line-height: 1.35;
+	color: var(--cpm-text);
+}
+.cpm-oauth-pending-text {
+	font-size: 12.5px;
+	line-height: 1.45;
+	color: var(--cpm-muted);
+	word-break: break-word;
+}
+.cpm-oauth-pending-actions {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	margin-top: 6px;
+}
+.cpm-oauth-link {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	font-size: 12.5px;
+	font-weight: 500;
+	color: var(--cpm-accent);
+	text-decoration: none;
+	border-radius: 6px;
+	padding: 3px 6px;
+	margin-left: -6px;
+	transition: background 0.15s ease;
+}
+.cpm-oauth-link:hover {
+	background: var(--cpm-tab-hover);
+	text-decoration: underline;
+}
+/* Two classes so it outranks the later cpm-btn-ghost rule for the sizing. */
+.cpm-oauth-pending .cpm-oauth-cancel {
+	height: 26px;
+	padding: 0 8px;
+	font-size: 12.5px;
+	color: var(--cpm-muted);
+}
+.cpm-dark .cpm-oauth-link {
+	color: #60a5fa;
+}
+@media (prefers-reduced-motion: reduce) {
+	.cpm-oauth-pending { animation: none; }
+	.cpm-tab.is-shifting, .cpm-tab-drag-overlay { transition: none !important; }
+	/* The spring is decoration; the state change is the message. A user who
+	   asked for less motion gets the knob in place immediately. */
+	.cpm-toggle, .cpm-toggle::after {
+		transition-duration: .01s;
+		transition-timing-function: linear;
+	}
+}
+
+/* Custom Dropdown Styles */
+.cpm-custom-select {
+	position: relative;
+	width: 100%;
+}
+.cpm-custom-select.is-open {
+	z-index: 100;
+}
+.cpm-select-trigger {
+	width: 100%;
+	height: 34px;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	background: #ffffff;
+	border: 1px solid rgba(0, 0, 0, 0.12);
+	border-radius: 8px;
+	padding: 0 10px;
+	color: #18181b;
+	font-size: 13px;
+	font-weight: 400;
+	cursor: pointer;
+	text-align: left;
+	transition: all 0.15s ease;
+	outline: none;
+}
+.cpm-select-trigger:focus, .cpm-select-trigger.open {
+	border-color: #2563eb;
+	box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.2);
+}
+.cpm-dark .cpm-select-trigger {
+	background: #18181b;
+	border: 1px solid rgba(255, 255, 255, 0.12);
+	color: #f4f4f5;
+}
+.cpm-dark .cpm-select-trigger:focus, .cpm-dark .cpm-select-trigger.open {
+	border-color: #3b82f6;
+	box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.25);
+}
+.cpm-select-chevron {
+	color: var(--cpm-muted);
+	display: flex;
+	align-items: center;
+	transition: transform 0.18s ease;
+}
+.cpm-select-trigger.open .cpm-select-chevron {
+	transform: rotate(180deg);
+}
+.cpm-select-menu {
+	position: absolute;
+	top: calc(100% + 4px);
+	left: 0;
+	right: 0;
+	z-index: 10005;
+	transform-origin: top center;
+}
+.cpm-select-item {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 7px 10px;
+	font-size: 13px;
+	color: #18181b;
+	cursor: pointer;
+	transition: all 0.12s ease;
+}
+.cpm-dark .cpm-select-item {
+	color: #f4f4f5;
+}
+.cpm-select-item:hover {
+	background: rgba(0, 0, 0, 0.05);
+}
+.cpm-dark .cpm-select-item:hover {
+	background: rgba(255, 255, 255, 0.08);
+}
+.cpm-select-item.selected {
+	font-weight: 500;
+	color: #2563eb;
+}
+.cpm-dark .cpm-select-item.selected {
+	color: #3b82f6;
+}
+
+.cpm-mcp-footer {
+	position: relative;
+	z-index: 1;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 12px 20px;
+	border-top: 1px solid rgba(0, 0, 0, 0.08);
+	background: rgba(0, 0, 0, 0.02);
+	border-bottom-left-radius: 14px;
+	border-bottom-right-radius: 14px;
+}
+.cpm-dark .cpm-mcp-footer {
+	border-top: 1px solid rgba(255, 255, 255, 0.08);
+	background: #18181b;
+}
+.cpm-mcp-footer .cpm-btn {
+	transition: opacity 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+.cpm-mcp-auth-expired {
+	display: inline-flex;
+	align-items: baseline;
+	gap: 6px;
+	color: #92400e;
+	font-size: 11.5px;
+	font-weight: 500;
+	line-height: 1.5;
+	overflow-wrap: anywhere;
+}
+.cpm-dark .cpm-mcp-auth-expired { color: #fbbf24; }
+.cpm-mcp-auth-expired::before {
+	content: "";
+	flex: 0 0 5px;
+	block-size: 5px;
+	border-radius: 50%;
+	corner-shape: round;
+	background: currentColor;
+}
+.cpm-mcp-footer-main { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+.cpm-mcp-footer:has(.cpm-mcp-auth-expired) { flex-wrap: wrap; gap: 8px; }
+.cpm-mcp-footer:has(.cpm-mcp-auth-expired) > .cpm-mcp-footer-main { flex: 1 0 max-content; max-inline-size: 100%; }
+.cpm-mcp-footer:has(.cpm-mcp-auth-expired) > :last-child { margin-inline-start: auto; }
+/* Destructive icon control at the far left of the footer.
+   Shape: corner-shape: squircle continues the corner past the arc into the
+   straight edge, so the outline has no curvature seam where a circular corner
+   meets a straight side. It is progressive enhancement — browsers without it
+   fall back to the plain border-radius below, which is why the radius stays.
+   The identity scale:1 on the base state keeps the hover scale from creating a
+   stacking context only while hovered, which would re-order it against the
+   footer's own layers. */
+.cpm-mcp-footer-del {
+	--del-size: 32px;
+	--del-radius: 10px;
+	flex: 0 0 auto;
+	width: var(--del-size);
+	height: var(--del-size);
+	padding: 0;
+	border-radius: var(--del-radius);
+	corner-shape: var(--cpm-icon-corner-shape);
+	/* The resting state already carries the squircle surface, so the control
+	   reads as a button before the pointer arrives; hover only deepens it. */
+	border: 1px solid rgba(0, 0, 0, 0.07);
+	background: rgba(0, 0, 0, 0.045);
+	color: var(--cpm-muted);
+	cursor: pointer;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	box-sizing: border-box;
+	line-height: 1;
+	scale: 1;
+	transition: color 0.2s ease, background 0.2s ease, border-color 0.2s ease,
+		scale 0.2s cubic-bezier(0.34, 1.4, 0.64, 1);
+}
+/* The lid is its own group so it can swing while the can tips. */
+.cpm-mcp-footer-del svg {
+	display: block;
+	margin: auto;
+	overflow: visible;
+}
+.cpm-mcp-footer-del .cpm-del-lid {
+	transform-box: fill-box;
+	transform-origin: 12px 6px;
+	transition: translate 0.22s cubic-bezier(0.34, 1.4, 0.64, 1), rotate 0.22s cubic-bezier(0.34, 1.4, 0.64, 1);
+	translate: 0px 0px;
+	rotate: 0deg;
+}
+.cpm-mcp-footer-del .cpm-del-body {
+	transform-box: fill-box;
+	transform-origin: 50% 100%;
+	transition: rotate 0.22s ease;
+	rotate: 0deg;
+}
+.cpm-dark .cpm-mcp-footer-del {
+	background: rgba(255, 255, 255, 0.055);
+	border-color: rgba(255, 255, 255, 0.08);
+}
+.cpm-mcp-footer-del:hover {
+	color: #ef4444;
+	background: rgba(239, 68, 68, 0.12);
+	border-color: rgba(239, 68, 68, 0.32);
+	scale: 1.06;
+}
+/* Lid lifts and tips off the can while the can rocks the other way — one
+   gesture, two parts, same spring. */
+.cpm-mcp-footer-del:hover .cpm-del-lid {
+	translate: 0px -1.7px;
+	rotate: -9deg;
+}
+.cpm-mcp-footer-del:hover .cpm-del-body { rotate: 3.5deg; }
+.cpm-mcp-footer-del:active { scale: 0.94; }
+.cpm-mcp-footer-del:active .cpm-del-lid { translate: 0px -0.8px; rotate: -5deg; }
+.cpm-mcp-footer-del:active .cpm-del-body { rotate: 1.5deg; }
+.cpm-mcp-footer-del:focus-visible {
+	outline: 2px solid rgba(239, 68, 68, 0.55);
+	outline-offset: 2px;
+}
+.cpm-mcp-footer-del:disabled {
+	opacity: 0.4;
+	cursor: not-allowed;
+	scale: 1;
+	color: var(--cpm-muted);
+}
+.cpm-mcp-footer-del:disabled:hover { background: rgba(0, 0, 0, 0.045); border-color: rgba(0, 0, 0, 0.07); }
+.cpm-dark .cpm-mcp-footer-del:disabled:hover { background: rgba(255, 255, 255, 0.055); border-color: rgba(255, 255, 255, 0.08); }
+.cpm-mcp-footer-del:disabled:hover .cpm-del-lid { translate: 0px 0px; rotate: 0deg; }
+.cpm-mcp-footer-del:disabled:hover .cpm-del-body { rotate: 0deg; }
+/* Must follow the base and :hover rules above: equal specificity means the
+   later declaration wins, and the base transition shorthand re-expands
+   transition-duration. Placed earlier, this block was dead CSS. */
+@media (prefers-reduced-motion: reduce) {
+	/* The colour change still says "destructive"; only the lift and tilt go. */
+	.cpm-mcp-footer-del,
+	.cpm-mcp-footer-del .cpm-del-lid,
+	.cpm-mcp-footer-del .cpm-del-body {
+		transition-duration: .01s;
+	}
+	.cpm-mcp-footer-del:hover { scale: 1; }
+	.cpm-mcp-footer-del:hover .cpm-del-lid,
+	.cpm-mcp-footer-del:hover .cpm-del-body { rotate: 0deg; translate: 0px 0px; }
+}
+.cpm-mcp-footer .cpm-btn-secondary {
+	background: rgba(0, 0, 0, 0.05);
+	border: 1px solid rgba(0, 0, 0, 0.08);
+	color: #18181b;
+}
+.cpm-dark .cpm-mcp-footer .cpm-btn-secondary {
+	background: rgba(255, 255, 255, 0.08);
+	border: 1px solid rgba(255, 255, 255, 0.1);
+	color: #f4f4f5;
+}
+.cpm-mcp-footer .cpm-btn-secondary:disabled {
+	opacity: 0.35 !important;
+	background: rgba(0, 0, 0, 0.03) !important;
+	border: 1px solid rgba(0, 0, 0, 0.08) !important;
+	color: var(--cpm-muted) !important;
+	box-shadow: none !important;
+	cursor: not-allowed !important;
+}
+.cpm-dark .cpm-mcp-footer .cpm-btn-secondary:disabled {
+	opacity: 0.35 !important;
+	background: rgba(255, 255, 255, 0.03) !important;
+	border: 1px solid rgba(255, 255, 255, 0.1) !important;
+	color: #71717a !important;
+	box-shadow: none !important;
+}
+.cpm-btn-ghost {
+	background: transparent;
+	border: 1px solid transparent;
+	color: var(--cpm-muted);
+	height: 32px;
+	padding: 0 12px;
+	border-radius: 8px;
+	font-size: 13px;
+	font-weight: 500;
+	cursor: pointer;
+	transition: all 0.15s ease;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	box-sizing: border-box;
+}
+.cpm-btn-ghost:hover {
+	color: var(--cpm-text);
+	background: var(--cpm-tab-hover);
+}
+.cpm-mcp-status-pill {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 12px;
+	font-weight: 500;
+	padding: 3px 8px;
+	border-radius: 8px;
+	transition: all 0.15s ease;
+}
