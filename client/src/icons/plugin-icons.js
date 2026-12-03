@@ -113,6 +113,8 @@
 		const theme = isDark ? "dark" : "light";
 		const declared = listingIconCandidates(plugin, isDark);
 		const inputIcons = composer ? plugin?.icons?.composer?.[theme] || [] : [];
+		const otherInputIcons = composer ? plugin?.icons?.composer?.[isDark ? "light" : "dark"] || [] : [];
+		const otherDeclared = plugin?.icons?.themed ? listingIconCandidates(plugin, !isDark) : [];
 		const verified = getVerifiedPluginArtwork(plugin || {}, String(plugin?.name || "").toLowerCase());
 		const directoryIcon = verified?.directory ? verified.src : null;
 		const brand = getBundledPluginBrand(plugin);
@@ -124,7 +126,7 @@
 		} catch {}
 		// Display standalone tile artwork before logotypes meant for wider layouts.
 		const portrait = [...(plugin?.icons?.portrait?.light || []), ...(plugin?.icons?.portrait?.dark || [])];
-		return [...new Set([...inputIcons, directoryIcon, ...declared, brand, ...portrait, favicon, getGithubAvatarUrl(plugin)].filter((url) => typeof url === "string" && (url.startsWith("/universal-plugin-hub/api/") || url.startsWith("data:image/"))))];
+		return [...new Set([...inputIcons, directoryIcon, ...declared, ...otherInputIcons, ...otherDeclared, brand, ...portrait, favicon, getGithubAvatarUrl(plugin)].filter((url) => typeof url === "string" && (url.startsWith("/universal-plugin-hub/api/") || url.startsWith("data:image/"))))];
 	}
 
 	function listingIconCandidates(plugin, isDark) {
@@ -133,105 +135,113 @@
 		return icons?.light?.length ? icons.light : icons?.dark || [];
 	}
 
-	function CatalogPluginIcon({ plugin, artwork, eager, isDark }) {
+	function CatalogPluginIcon({ plugin, artwork, artworkPending, eager, isDark }) {
 		const [shown, setShown] = useState(null);
-		const local = listingIconCandidates(plugin, isDark)[0];
-		const installed = plugin.icons?.previews?.[local] || (local?.startsWith("data:image/") ? local : null);
-		const publisher = artwork?.publisher ? artwork.src : plugin.icons?.previews?.[getGithubAvatarUrl(plugin)];
+		const [failed, setFailed] = useState(() => new Set());
+		const { icons } = plugin;
+		const installed = listingIconCandidates(plugin, isDark).flatMap(src => [icons?.previews?.[src], src]);
+		const publisher = artwork?.publisher ? artwork.src : icons?.previews?.[getGithubAvatarUrl(plugin)];
 		const bundledBrand = getBundledPluginBrand(plugin);
-		const brand = bundledBrand || publisher;
 		const verified = getVerifiedPluginArtwork(plugin, String(plugin.name || "").toLowerCase());
-		const configured = isDark && artwork?.dark ? artwork.dark : artwork?.src;
-		const selected = artwork?.publisher ? installed : artwork?.product ? installed || configured : configured || installed;
-		const image = (verified?.directory ? verified.src : selected) || bundledBrand;
+		const authored = artwork?.publisher ? [] : isDark ? [artwork?.dark, artwork?.src] : [artwork?.src, artwork?.dark];
+		const alternate = icons?.themed ? listingIconCandidates(plugin, !isDark).flatMap(src => [icons.previews?.[src], src]) : [];
+		const candidates = [...new Set([
+			verified?.directory ? verified.src : null,
+			...(artwork?.product ? [...installed, ...authored] : [...authored, ...installed]),
+			...alternate, bundledBrand, publisher,
+		].filter(isCatalogImageSource))];
+		const image = !artworkPending && candidates.find(src => !failed.has(src));
+		const brand = bundledBrand && !failed.has(bundledBrand) ? bundledBrand : null;
+		const rejectImage = (img, src, pending) => {
+			img.setAttribute("data-failed", "");
+			if (pending) setFailed(previous => previous.has(src) ? previous : new Set([...previous, src]));
+		};
 		const renderImage = (src, pending) => h("img", {
 			key: src, src, alt: "", decoding: eager ? "sync" : "async", loading: eager ? "eager" : "lazy",
 			width: 38, height: 38,
-			ref: (img) => { markArtworkReady(img); },
-			onLoad: (event) => { if (markArtworkReady(event.currentTarget) && pending) setShown(src); },
-			onError: (event) => event.currentTarget.setAttribute("data-failed", ""),
+			ref: (img) => {
+				if (img?.complete && img.naturalWidth > 0) finishImage(img, src, pending);
+			},
+			onLoad: ({ currentTarget: img }) => {
+				finishImage(img, src, pending);
+			},
+			onError: ({ currentTarget: img }) => rejectImage(img, src, pending),
 		});
-		return h("span", { className: "cpm-card-icon cpm-market-artwork" + (brand ? " cpm-market-brand" : ""), "aria-hidden": true,
+		function finishImage(img, src, pending) {
+			decodeArtwork(img, () => {
+				if (pending && shown !== src) setShown(src);
+			}, () => rejectImage(img, src, pending));
+		}
+		const keepShown = shown && (artworkPending || candidates.length);
+		return h("span", { className: "cpm-card-icon cpm-market-artwork", "aria-hidden": true,
+			"data-cpm-icon-theme": isDark ? "dark" : "light",
+			"data-cpm-icon-pending": !keepShown && (artworkPending || image) ? "" : undefined,
 			"data-cpm-graphic": brand ? undefined : getPluginBadge(plugin).icon,
 			style: brand ? { "--cpm-local-artwork": `url("${brand}")` } : undefined,
 		},
-			image && (shown && shown !== image ? [renderImage(shown, false), renderImage(image, true)] : renderImage(image, true)),
+			image ? (shown && shown !== image ? [renderImage(shown, false), renderImage(image, true)] : renderImage(image, true))
+				: keepShown ? renderImage(shown, false) : null,
 		);
 	}
 
-	const fittedArtwork = new Map();
+	function isCatalogImageSource(src) {
+		return typeof src === "string" && (src.startsWith("data:image/") || src.startsWith("/universal-plugin-hub/api/plugin-icon?"));
+	}
+
+	const emptyArtwork = new Map();
 	let artworkCanvas;
-	function fitArtwork(image) {
-		const { naturalWidth, naturalHeight, src } = image;
-		if (!src.startsWith("data:image/") || !naturalHeight || typeof document === "undefined") return null;
-		if (fittedArtwork.has(src)) return fittedArtwork.get(src);
-		const size = 48;
-		let fit = null;
+	function isEmptyRasterArtwork(image) {
+		const { src } = image;
+		// SVGs can draw differently in the browser and in an offscreen canvas.
+		if (typeof document === "undefined") return false;
+		const local = typeof window !== "undefined" && src.startsWith(window.location.origin + "/universal-plugin-hub/api/plugin-icon?")
+			? new URL(src).searchParams.get("path") : null;
+		if (!/^data:image\/(?:png|webp|avif);/i.test(src) && !/\.(?:png|webp|avif)$/i.test(local || "")) return false;
+		if (emptyArtwork.has(src)) return emptyArtwork.get(src);
 		try {
+			const size = 48;
 			if (!artworkCanvas) {
 				artworkCanvas = document.createElement("canvas");
 				artworkCanvas.width = artworkCanvas.height = size;
 			}
 			const context = artworkCanvas.getContext("2d", { willReadFrequently: true });
-			const ratio = size / Math.max(naturalWidth, naturalHeight);
-			const width = naturalWidth * ratio, height = naturalHeight * ratio;
 			context.clearRect(0, 0, size, size);
-			context.drawImage(image, (size - width) / 2, (size - height) / 2, width, height);
+			context.drawImage(image, 0, 0, size, size);
 			const pixels = context.getImageData(0, 0, size, size).data;
-			let left = size, right = -1, top = size, bottom = -1;
-			let ink = 0, opaque = 0, light = 0, dark = 0, neutral = 0;
-			for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-				const offset = (y * size + x) * 4;
-				const alpha = pixels[offset + 3];
-				if (alpha < 40) continue;
-				left = Math.min(left, x); right = Math.max(right, x);
-				top = Math.min(top, y); bottom = Math.max(bottom, y);
-				ink++;
-				if (alpha >= 225) opaque++;
-				const red = pixels[offset], green = pixels[offset + 1], blue = pixels[offset + 2];
-				const min = Math.min(red, green, blue), max = Math.max(red, green, blue);
-				if (min > 195) light++;
-				if (max < 110) dark++;
-				if (max - min < 16) neutral++;
-			}
-			if (!ink) {
-				fit = { empty: true };
-			} else if (opaque >= size * size * .9) {
-				// Nearly opaque tiles already have a backdrop and can fill the rounded box.
-				fit = { fill: true };
-			} else {
-				const visibleWidth = right - left + 1, visibleHeight = bottom - top + 1;
-				const longest = Math.max(visibleWidth, visibleHeight);
-				const shortest = Math.min(visibleWidth, visibleHeight);
-				// Give wordmarks a little more room while keeping transparent logo bounds centered.
-				const target = shortest < longest / 2 ? .9 : .82;
-				const scale = Math.min(2.35, size * target / longest);
-				const shift = (a, b) => (size - a - b - 1) * scale * 50 / size;
-				fit = { transform: `translate(${shift(left, right)}%, ${shift(top, bottom)}%) scale(${scale})` };
-				if (light > ink * .82) fit.ink = "light";
-				if (ink < size * size * .75 && dark > ink * .72) {
-					fit.ink = neutral > ink * .98 ? "dark-monochrome" : "dark";
-				}
-			}
-		} catch {}
-		if (fittedArtwork.size >= 1024) fittedArtwork.delete(fittedArtwork.keys().next().value);
-		fittedArtwork.set(src, fit);
-		return fit;
+			const empty = !pixels.some((value, index) => index % 4 === 3 && value > 0);
+			if (emptyArtwork.size >= 1024) emptyArtwork.delete(emptyArtwork.keys().next().value);
+			emptyArtwork.set(src, empty);
+			return empty;
+		} catch { return false; }
 	}
 
 	function markArtworkReady(image) {
 		if (!image?.complete || !image.naturalWidth || image.hasAttribute("data-failed")) return false;
 		if (image.hasAttribute("data-ready")) return true;
-		const fit = fitArtwork(image);
-		if (fit?.empty) {
+		if (isEmptyRasterArtwork(image)) {
 			image.setAttribute("data-failed", "");
 			return false;
 		}
-		if (fit?.transform) image.style.transform = fit.transform;
-		if (fit?.fill) image.setAttribute("data-artwork-fill", "");
-		if (fit?.ink) image.setAttribute("data-artwork-ink", fit.ink);
 		image.setAttribute("data-ready", "");
 		return true;
+	}
+
+	const decodingArtwork = new WeakSet();
+	function decodeArtwork(image, onReady, onError) {
+		if (image.hasAttribute("data-failed") || decodingArtwork.has(image)) return;
+		const finish = () => {
+			if (image.isConnected === false) return;
+			if (markArtworkReady(image)) onReady();
+			else onError();
+		};
+		if (image.hasAttribute("data-ready") || typeof image.decode !== "function") {
+			finish();
+			return;
+		}
+		decodingArtwork.add(image);
+		void image.decode().finally(() => decodingArtwork.delete(image)).then(finish, () => {
+			if (image.isConnected !== false) onError();
+		});
 	}
 
 	const FALLBACK_RULES = [
@@ -350,70 +360,78 @@
 		defer(persistLoadedAvatars);
 	}
 
-			function PluginIcon({ plugin, isDark, eager = false, preferPreview = false, composer = false, artwork, catalog = false }) {
-				const candidates = useMemo(() => catalog ? [] : getPluginIconCandidates(plugin, isDark, composer), [plugin, isDark, composer, catalog]);
-				if (catalog) return h(CatalogPluginIcon, { plugin, artwork, eager, isDark });
-			const first = candidates[0];
-			const localPreview = preferPreview && first?.startsWith("/universal-plugin-hub/api/plugin-icon?") && plugin.icons?.previews?.[first];
-			if (localPreview) return h(PluginIconImage, {
-				key: `preview:${first}`, candidates: [localPreview, ...candidates], plugin, eager,
-				fallback: h(PluginIconFallback, { plugin, isDark, eager, underlay: true }),
-			});
-			const embedded = plugin?.icons?.previews?.[first];
-			const fallback = embedded ? h("img", { src: embedded, alt: "", width: 38, height: 38, decoding: "sync", style: { width: "100%", height: "100%", objectFit: "contain" } }) : h(PluginIconFallback, { plugin, isDark, eager, underlay: candidates.length > 0 });
-			return candidates.length ? h(PluginIconImage, { key: candidates.join("|"), candidates, plugin, fallback, eager }) : fallback;
+	function PluginIcon({ plugin, isDark, eager = false, preferPreview = false, composer = false, artwork, artworkPending, catalog = false }) {
+		const candidates = useMemo(() => catalog ? [] : getPluginIconCandidates(plugin, isDark, composer), [plugin, isDark, composer, catalog]);
+		if (catalog) return h(CatalogPluginIcon, {
+			key: JSON.stringify([plugin?.sourceId, plugin?.name, plugin?.source]), plugin: plugin || {}, artwork, artworkPending, eager, isDark,
+		});
+		const first = candidates[0];
+		if (!first) return h(PluginIconFallback, { plugin, isDark, eager });
+		const preview = plugin?.icons?.previews?.[first];
+		const usePreview = preview && preferPreview && first.startsWith("/universal-plugin-hub/api/plugin-icon?");
+		const images = usePreview ? [preview, ...candidates] : candidates;
+		return h(PluginIconImage, { key: JSON.stringify([images, preview]), candidates: images, plugin, preview: usePreview ? null : preview, eager, isDark });
 		}
 
-		function PluginIconImage({ candidates, plugin, fallback, eager }) {
+		function PluginIconImage({ candidates, plugin, preview, eager, isDark }) {
 			const [index, setIndex] = useState(0);
 			const [loaded, setLoaded] = useState("");
 			const avatarUrl = candidates.slice(index).find((url) => !(FAILED_ICON_URLS.get(url) > Date.now()));
+			if (!avatarUrl) return h(PluginIconFallback, { plugin, isDark, eager });
 			// History controls scheduling, not visibility: a new <img> can still be
 			// fetching or decoding even if this URL loaded on an earlier mount.
-			const known = !!avatarUrl && isKnownAvatar(avatarUrl);
-			const inline = avatarUrl?.startsWith("data:");
+			const known = isKnownAvatar(avatarUrl);
+			const inline = avatarUrl.startsWith("data:");
+			const local = avatarUrl.startsWith("/universal-plugin-hub/api/plugin-icon?") || avatarUrl.startsWith("/universal-plugin-hub/api/skills/icon?");
 			const imgLoaded = inline || loaded === avatarUrl;
-			const renderedFallback = (!inline && typeof React !== "undefined" && typeof PluginIconFallback === "function" && React.isValidElement?.(fallback) && fallback.type === PluginIconFallback)
-				? React.cloneElement(fallback, { underlay: !!avatarUrl })
-				: fallback;
-			return h("span", { className: "cpm-card-icon", style: { position: "relative", overflow: "hidden" } },
-				h("span", { className: "cpm-icon-underlay", "aria-hidden": true, style: { position: "absolute", inset: 0, opacity: imgLoaded ? 0 : 1 } }, inline ? null : renderedFallback),
-				// A plugin-local icon is a same-origin disk read, so deferring it to
+			const rejectImage = () => {
+				forgetLoadedAvatar(avatarUrl);
+				if (FAILED_ICON_URLS.size >= 512) FAILED_ICON_URLS.delete(FAILED_ICON_URLS.keys().next().value);
+				FAILED_ICON_URLS.set(avatarUrl, Date.now() + 60_000);
+				setLoaded("");
+				setIndex(candidates.indexOf(avatarUrl) + 1);
+			};
+			const confirmImage = (image) => {
+				decodeArtwork(image, () => {
+					trackLoadedAvatar(avatarUrl);
+					setLoaded(avatarUrl);
+				}, rejectImage);
+			};
+			return h("span", {
+				className: "cpm-card-icon",
+				"aria-hidden": true,
+				"data-cpm-icon-theme": isDark ? "dark" : "light",
+				"data-cpm-icon-pending": loaded !== avatarUrl ? "" : undefined,
+			},
+				h("span", { className: "cpm-icon-underlay", style: { opacity: imgLoaded ? 0 : 1 } }, inline ? null : preview
+					? h("img", { src: preview, alt: "", width: 38, height: 38, decoding: "sync" })
+					: h(PluginIconFallback, { plugin, eager, underlay: true })),
+				// A local icon is a same-origin disk read, so deferring it to
 				// the viewport buys nothing and costs a visible placeholder on scroll.
 				// Only remote avatars are worth deferring — and never above the fold.
-				avatarUrl && h("img", { key: avatarUrl, src: avatarUrl, alt: plugin?.displayName || plugin?.name || "", width: 38, height: 38, decoding: (inline || known) ? "sync" : "async", loading: (inline || eager || known || avatarUrl.indexOf("/api/plugin-icon") >= 0) ? "eager" : "lazy",
+				h("img", { key: avatarUrl, src: avatarUrl, alt: "", width: 38, height: 38, decoding: (inline || known) ? "sync" : "async", loading: (inline || eager || known || local) ? "eager" : "lazy",
 					ref: (image) => {
 						// A memory-cached image can be ready at commit, before onLoad.
 						// Confirm this element before paint to avoid a fallback flash.
-						if (image?.complete && image.naturalWidth > 0 && loaded !== avatarUrl) {
-							trackLoadedAvatar(avatarUrl);
-							setLoaded(avatarUrl);
-						}
+						if (image?.complete && image.naturalWidth > 0 && loaded !== avatarUrl) confirmImage(image);
 					},
-					style: { position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "contain", opacity: imgLoaded ? 1 : 0 },
-					onLoad: () => { trackLoadedAvatar(avatarUrl); setLoaded(avatarUrl); },
-					onError: () => {
-						forgetLoadedAvatar(avatarUrl);
-						if (FAILED_ICON_URLS.size >= 512) FAILED_ICON_URLS.delete(FAILED_ICON_URLS.keys().next().value);
-						FAILED_ICON_URLS.set(avatarUrl, Date.now() + 60_000);
-						setLoaded("");
-						setIndex(candidates.indexOf(avatarUrl) + 1);
-					},
+					style: { opacity: imgLoaded ? 1 : 0 },
+					onLoad: ({ currentTarget }) => confirmImage(currentTarget),
+					onError: rejectImage,
 				}),
 			);
 		}
 
 	function PluginIconFallback({ plugin, isDark, eager = false, underlay = false }) {
 		const badge = getPluginBadge(plugin || {});
+		const image = h("img", { className: "cpm-icon-badge", src: badge.src, alt: "", width: 34, height: 34,
+			loading: underlay || !eager ? "lazy" : "eager", decoding: underlay || !eager ? "async" : "sync",
+			fetchPriority: underlay ? "low" : undefined,
+		});
+		if (underlay) return image;
 		return h("span", {
 			className: "cpm-card-icon cpm-fallback-icon",
 			"aria-hidden": true,
-			style: {
-				background: isDark ? "#2b2b31" : "#fff",
-				borderColor: isDark ? "rgba(255,255,255,.1)" : "rgba(34,37,58,.09)",
-				boxShadow: isDark ? "inset 0 1px 0 rgba(255,255,255,.04)" : "inset 0 1px 0 #fff, 0 1px 2px rgba(27,31,49,.06)",
-			},
-		},
-				h("img", { src: badge.src, alt: "", width: 34, height: 34, loading: underlay ? "lazy" : (eager ? "eager" : "lazy"), decoding: underlay ? "async" : (eager ? "sync" : "async"), ...(underlay ? { fetchPriority: "low" } : {}), style: { objectFit: "contain" } }),
-		);
+			"data-cpm-icon-theme": isDark ? "dark" : "light",
+		}, image);
 	}

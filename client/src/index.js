@@ -28,8 +28,8 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	const ICON_SHAPE_CSS = `
 :root {
 	--cpm-icon-corner-shape: squircle;
-	--cpm-card-icon-radius: 15px;
-	--cpm-connector-icon-radius: calc(100% / 3);
+	--cpm-icon-badge-size: 80%;
+	--cpm-icon-tile-radius: calc(100% * 15 / 38);
 }
 `;
 
@@ -131,6 +131,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	const inject = ["slots", "theme"];
 
 	function apply(ctx) {
+		ctx.effect?.(ensureCss, "universal-plugin-hub: styles");
 		const bootArtwork = readCatalogArtworkSeed(SESSION_STORE.activeSourceId || globalThis.__UPH_CATALOG_ARTWORK__?.sourceId);
 		const dark = isDarkMode(ctx);
 		void warmCatalogImages(Object.values(bootArtwork?.icons || {}).slice(0, 32).map(icon => (dark && icon?.dark) || icon?.src));

@@ -114,6 +114,14 @@
 			if (!resolved || !plugin) return "该插件当前未启用或未安装";
 			return plugin.shortDescription || plugin.description || plugin.summary || (plugin.author ? `by ${plugin.author}` : "暂无插件描述");
 		}
+		function subscribe(listener) {
+			listeners.add(listener);
+			return () => { listeners.delete(listener); };
+		}
+		function subscribeTheme(listener) {
+			themeListeners.add(listener);
+			return () => { themeListeners.delete(listener); };
+		}
 
 		function getIconComponent(plugin) {
 			const lower = String(plugin?.name || "").toLowerCase();
@@ -121,10 +129,12 @@
 			iconPluginRefs.set(lower, plugin);
 			let Comp = iconComponents.get(lower);
 			if (!Comp) {
+				const readPlugin = () => byLowerName.get(lower) || iconPluginRefs.get(lower) || plugin;
 				Comp = function AtPluginMenuIcon() {
-					const current = byLowerName.get(lower) || iconPluginRefs.get(lower) || plugin;
+					const current = React.useSyncExternalStore(subscribe, readPlugin);
+					const isDark = React.useSyncExternalStore(subscribeTheme, readCurrentDark);
 					return h("span", { className: "cpm-at-plugin-icon", "aria-hidden": "true" },
-							h(PluginIcon, { plugin: current, isDark: readCurrentDark(), eager: true, preferPreview: true, composer: true })
+						h(PluginIcon, { plugin: current, isDark, eager: true, preferPreview: true, composer: true })
 					);
 				};
 				if (iconComponents.size >= 512) iconComponents.clear();
@@ -208,6 +218,7 @@
 		}
 		const offReset = ctx.on?.("connection/reset", onInvalidate);
 		const offChanged = ctx.on?.("plugin-manager/changed", onInvalidate);
+		const offTheme = ctx.on?.("theme/change", onThemePotentiallyChanged);
 
 		return {
 			warm() {
@@ -245,14 +256,8 @@
 			lexiconKey() {
 				return lexiconNames.join("\0");
 			},
-			subscribe(listener) {
-				listeners.add(listener);
-				return () => { listeners.delete(listener); };
-			},
-			subscribeTheme(listener) {
-				themeListeners.add(listener);
-				return () => { themeListeners.delete(listener); };
-			},
+			subscribe,
+			subscribeTheme,
 			getByLowerName() {
 				return byLowerName;
 			},
@@ -286,6 +291,7 @@
 				}
 				try { offReset?.(); } catch {}
 				try { offChanged?.(); } catch {}
+				try { offTheme?.(); } catch {}
 			},
 		};
 	}

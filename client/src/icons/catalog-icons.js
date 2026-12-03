@@ -1,5 +1,5 @@
-	const CATALOG_ARTWORK_HEAD_VERSION = 4;
-	const CATALOG_ARTWORK_FORMAT = 7;
+	const CATALOG_ARTWORK_HEAD_VERSION = 5;
+	const CATALOG_ARTWORK_FORMAT = 8;
 	const CATALOG_ARTWORK_HEAD = `cpm_catalog_artwork_head_v${CATALOG_ARTWORK_HEAD_VERSION}`;
 	const catalogArtwork = new Map();
 	const artworkRequests = new Map();
@@ -23,16 +23,45 @@
 
 	function rememberCatalogArtwork(sourceId, snapshot) {
 		const current = catalogArtwork.get(sourceId);
-		if (current && (current.updatedAt || 0) > (snapshot.updatedAt || 0)) return current;
+		if (current) {
+			const difference = (current.updatedAt || 0) - (snapshot.updatedAt || 0);
+			if (difference > 0 || (difference === 0 && snapshot.partial && !current.partial)) return current;
+		}
 		catalogArtwork.delete(sourceId);
 		if (catalogArtwork.size >= 4) catalogArtwork.delete(catalogArtwork.keys().next().value);
 		catalogArtwork.set(sourceId, snapshot);
 		return snapshot;
 	}
 
-	function readCatalogArtworkSeed(sourceId) {
+	function rememberCatalogArtworkPreview(sourceId, preview) {
+		if (preview?.format === CATALOG_ARTWORK_FORMAT && preview.sourceId === sourceId && preview.icons) {
+			rememberCatalogArtwork(sourceId, { ...preview, partial: true });
+		}
+	}
+
+	function readCatalogBootArtwork(sourceId) {
 		const boot = globalThis.__UPH_CATALOG_ARTWORK__;
-		const fromServer = boot?.format === CATALOG_ARTWORK_FORMAT && boot.sourceId === sourceId ? boot : null;
+		return boot?.format === CATALOG_ARTWORK_FORMAT && boot.sourceId === sourceId ? boot : null;
+	}
+
+	function removeCatalogArtworkHead(sourceId, expectedUpdatedAt) {
+		const key = CATALOG_ARTWORK_HEAD + ":" + sourceId;
+		try {
+			if (expectedUpdatedAt === undefined || readCatalogStorage(key, null)?.updatedAt === expectedUpdatedAt) {
+				localStorage.removeItem(key);
+			}
+		} catch {}
+	}
+
+	function forgetCatalogArtwork(sourceId) {
+		catalogArtwork.delete(sourceId);
+		artworkRequests.delete(sourceId);
+		removeCatalogArtworkHead(sourceId);
+		if (readCatalogBootArtwork(sourceId)) globalThis.__UPH_CATALOG_ARTWORK__ = null;
+	}
+
+	function readCatalogArtworkSeed(sourceId) {
+		const fromServer = readCatalogBootArtwork(sourceId);
 		try {
 			cleanCatalogArtworkStorage();
 			const saved = readCatalogStorage(CATALOG_ARTWORK_HEAD + ":" + sourceId, null);
@@ -78,7 +107,7 @@
 
 	function warmCatalogImages(assets) {
 		if (typeof Image !== "function" || typeof Image.prototype.decode !== "function") return Promise.resolve();
-		return Promise.allSettled([...new Set(assets)].filter(src => typeof src === "string" && src.startsWith("data:image/")).map(src => {
+		return Promise.allSettled([...new Set(assets)].filter(isCatalogImageSource).map(src => {
 			const existing = warmedCatalogImages.get(src);
 			if (existing) return existing.ready;
 			const image = new Image();
@@ -116,34 +145,56 @@
 	function useCatalogArtwork(sourceId, rows, lastScroll, detailKey) {
 		const seed = useMemo(() => readCatalogArtworkSeed(sourceId), [sourceId]);
 		const [current, setCurrent] = useState(null);
+		const [failedSource, setFailedSource] = useState(null);
 		useEffect(() => {
 			if (!sourceId || sourceId === "skills-local" || (!Array.isArray(rows) && rows !== true)) return;
 			let active = true;
 			let publishTimer;
 			let pollTimer;
+			let failures = 0;
+			const requestPath = "/market/artwork?sourceId=" + encodeURIComponent(sourceId);
 			// Catalog revision changes get their own request. Scope the pending lookup
 			// to the actual array so an old catalog cannot publish over a new one.
 			let pending = artworkRequests.get(sourceId);
 			if (!pending || pending.rows !== rows || pending.detailKey !== detailKey) {
-				pending = { rows, detailKey, promise: api("/market/artwork?sourceId=" + encodeURIComponent(sourceId)) };
+				pending = { rows, detailKey, promise: api(requestPath) };
 				artworkRequests.set(sourceId, pending);
 				const clear = () => { if (artworkRequests.get(sourceId) === pending) artworkRequests.delete(sourceId); };
 				pending.promise.then(clear, clear);
 			}
-			const poll = (path) => {
-				if (active) pollTimer = setTimeout(() => api(path).then(accept, () => poll(path)), 2200);
+			const poll = (path, delay) => {
+				if (active) pollTimer = setTimeout(() => api(path).then(accept, retry), delay);
+			};
+			const retry = () => {
+				if (!active) return;
+				failures++;
+				if (failures >= 2) setFailedSource(sourceId);
+				poll(requestPath, 2200);
 			};
 			const accept = (snapshot) => {
-				if (!active || snapshot?.format !== CATALOG_ARTWORK_FORMAT) return;
+				if (!active) return;
+				if (snapshot?.format !== CATALOG_ARTWORK_FORMAT) return retry();
 				if (snapshot?.pending) {
-					const path = "/market/artwork?sourceId=" + encodeURIComponent(sourceId) + "&revision=" + encodeURIComponent(snapshot.revision || "");
-					poll(path);
+					const path = requestPath + "&revision=" + encodeURIComponent(snapshot.revision || "");
+					poll(path, 350);
 				}
-				if (!snapshot?.icons || typeof snapshot.revision !== "string") return;
 				const previous = catalogArtwork.get(sourceId);
-				if (Math.max(previous?.updatedAt || 0, seed?.updatedAt || 0) > (snapshot.updatedAt || 0)) return;
+				const sameRevision = previous && previous.revision === snapshot.revision && !previous.partial;
+				const icons = snapshot.icons || (sameRevision ? previous.icons : null);
+				if (!icons || typeof snapshot.revision !== "string") {
+					if (!snapshot.pending) retry();
+					return;
+				}
+				failures = 0;
+				setFailedSource(previous => previous === sourceId ? null : previous);
+				const updatedAt = snapshot.updatedAt || 0;
+				if (Math.max(previous?.updatedAt || 0, readCatalogBootArtwork(sourceId)?.updatedAt || 0) > updatedAt) return;
+				// A browser preview can outlive its server cache. Once the host
+				// answers, only host snapshots may reject an older response.
+				if (seed?.updatedAt > updatedAt) removeCatalogArtworkHead(sourceId, seed.updatedAt);
 				if (publishTimer !== undefined) clearTimeout(publishTimer);
-				const value = previous?.revision === snapshot.revision ? previous : { ...snapshot, sourceId };
+				const status = snapshot.pending ? snapshot.pendingNames?.join("\0") ?? true : false;
+				const value = sameRevision && previous.status === status ? previous : { ...snapshot, icons, sourceId, status };
 				const publish = () => {
 					const remaining = 180 - (Date.now() - (lastScroll?.current || 0));
 					if (remaining > 0) {
@@ -157,12 +208,14 @@
 				};
 				publish();
 			};
-			pending.promise.then(accept, () => {});
+			pending.promise.then(accept, retry);
 			return () => { active = false; clearTimeout(publishTimer); clearTimeout(pollTimer); };
 		}, [sourceId, rows, lastScroll, detailKey, seed]);
 		const shared = catalogArtwork.get(sourceId);
 		const snapshot = current?.sourceId === sourceId && (current.updatedAt || 0) >= (shared?.updatedAt || 0) ? current : shared;
-		return { icons: snapshot?.icons || seed?.icons, ready: !!snapshot, updatedAt: snapshot?.updatedAt };
+		const pendingNames = useMemo(() => snapshot?.pendingNames && new Set(snapshot.pendingNames), [snapshot?.pendingNames]);
+		const pending = failedSource !== sourceId && (snapshot && !snapshot.partial ? (!!snapshot.pending && (pendingNames || true)) : true);
+		return { icons: snapshot?.icons || seed?.icons, ready: !!snapshot && !snapshot.partial && !snapshot.pending, pending, updatedAt: snapshot?.updatedAt };
 	}
 
 	function CatalogArtworkSubscription({ sourceId, rows, lastScroll, onChange }) {

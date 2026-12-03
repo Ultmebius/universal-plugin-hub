@@ -113,12 +113,12 @@ test('tool-call icon CSS targets only exact generic DSH rows and preserves nativ
   assert.match(css, /:not\(\[data-open\]\)/)
   assert.match(css, /svg:only-child/)
   assert.doesNotMatch(css, /border(?:-radius)?:|corner-shape:|box-shadow:/)
-  assert.match(source, /\.cpm-connector-owner-icon \{[^}]*border-radius: var\(--cpm-connector-icon-radius\)/)
+  assert.doesNotMatch(source, /\.cpm-connector-owner-icon \{[^}]*--cpm-icon-radius:/)
   assert.match(css, /data:image\/png;base64,AAAA/)
   assert.doesNotMatch(css, /not a tool|\[data-tool\^=/)
   const opaqueCss = vm.runInNewContext(source.slice(start, end) +
     '\ntoolCallIconCss(["mcp__exa__web_search_exa"], "data:image/png;base64,AAAA", true)')
-  assert.match(opaqueCss, /border-radius: var\(--cpm-connector-icon-radius\)/)
+  assert.match(opaqueCss, /border-radius: var\(--cpm-icon-tile-radius\)/)
   assert.match(opaqueCss, /corner-shape: var\(--cpm-icon-corner-shape\)/)
   const alpha = new Uint8ClampedArray(16 * 16 * 4)
   const sample = { clearRect() {}, drawImage() {}, getImageData: () => ({ data: alpha }) }

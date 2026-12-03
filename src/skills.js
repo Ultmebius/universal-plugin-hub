@@ -86,11 +86,21 @@ function readSkill(file, root, isNested) {
   }
   const name = typeof meta.name === 'string' && meta.name.trim() ? meta.name : /^skill\.md$/i.test(basename(file)) ? basename(dirname(file)) : basename(file).replace(/\.md$/i, '')
   const icons = [meta.icon, meta.logo, 'assets/icon.svg', 'assets/logo.svg', 'assets/icon.png', 'assets/logo.png', 'icon.svg', 'icon.png', 'logo.png']
-  const iconPath = icons.find(path => typeof path === 'string' && !path.includes('..') && existsSync(join(dirname(file), path)))
+  let iconPath, iconVersion
+  for (const path of icons) {
+    if (typeof path !== 'string' || path.includes('..')) continue
+    try {
+      const info = statSync(join(dirname(file), path), { throwIfNoEntry: false })
+      if (!info?.isFile()) continue
+      iconPath = path
+      iconVersion = `${path}:${info.mtimeMs}-${info.size}-${info.ctimeMs}`
+      break
+    } catch {}
+  }
   return {
     id: skillId(file), name, displayName: typeof meta.displayName === 'string' ? meta.displayName : formatDisplayName(name), description: typeof meta.description === 'string' ? meta.description : '',
     path: file, directory: dirname(file), relativePath: relative(root, file), nested: isNested,
-    error, content: content || raw, metadata: meta, iconPath,
+    error, content: content || raw, metadata: meta, iconPath, iconVersion,
     invocation,
   }
 }
@@ -333,8 +343,8 @@ export function createSkillsManager(root) {
   const entries = () => {
     const off = disabled()
     return scan().map(item => {
-      const { content, metadata, ...summary } = item
-      const icon = item.iconPath ? `/universal-plugin-hub/api/skills/icon?id=${encodeURIComponent(item.id)}` : null
+      const { content, metadata, iconVersion, ...summary } = item
+      const icon = iconVersion ? `/universal-plugin-hub/api/skills/icon?id=${encodeURIComponent(item.id)}&v=${encodeURIComponent(iconVersion)}` : null
       return { ...summary, sourceId: 'skills-local', enabled: !isDisabled(item, off), available: !!registry, icons: { light: icon ? [icon] : [], dark: icon ? [icon] : [] } }
     })
   }

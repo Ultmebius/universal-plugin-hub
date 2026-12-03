@@ -103,10 +103,8 @@
 	background: #151517;
 }
 .cpm-detect-single .cpm-card-icon {
-	width: 34px;
-	height: 34px;
-	flex: 0 0 34px;
-	border-radius: 9px;
+	--cpm-icon-size: 34px;
+	--cpm-icon-radius: 9px;
 }
 .cpm-detect-row {
 	display: flex;
@@ -119,10 +117,8 @@
 	margin-top: 2px;
 }
 .cpm-detect-row .cpm-card-icon {
-	width: 30px;
-	height: 30px;
-	flex: 0 0 30px;
-	border-radius: 8px;
+	--cpm-icon-size: 30px;
+	--cpm-icon-radius: 8px;
 }
 .cpm-detect-body {
 	flex: 1;
@@ -405,10 +401,8 @@
 	margin-bottom: 12px;
 }
 .cpm-install-dialog-header .cpm-card-icon {
-	width: 44px;
-	height: 44px;
-	flex: 0 0 44px;
-	border-radius: 12px;
+	--cpm-icon-size: 44px;
+	--cpm-icon-radius: 12px;
 }
 .cpm-install-dialog-header-info {
 	flex: 1;

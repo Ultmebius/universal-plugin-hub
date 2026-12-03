@@ -35,7 +35,7 @@
 		}
 		if (!selectors.length) return "";
 		const corners = clip ? `
-					border-radius: var(--cpm-connector-icon-radius);
+					border-radius: var(--cpm-icon-tile-radius);
 					@supports (corner-shape: squircle) {
 						border-radius: 50%;
 						corner-shape: var(--cpm-icon-corner-shape);
@@ -176,7 +176,7 @@
 		const style = document.createElement("style");
 		style.dataset.plugin = "universal-plugin-hub";
 		style.dataset.uphToolCallIcons = "";
-		const chatCss = `${ICON_SHAPE_CSS}
+		const chatCss = `
 [data-disclosure-row] [data-shimmer-decoration]:has(+ [data-uph-tool-summary]),
 [data-disclosure-row] :has(+ [data-shimmer-decoration] + [data-uph-tool-summary]) {
 	display: none;

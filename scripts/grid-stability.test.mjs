@@ -362,7 +362,7 @@ test('a plugin connector row shows its owning plugin icon without growing the ro
   // Only plugin-owned rows get the plugin record; user-added servers have none.
   assert.match(body, /plugin: ownerPlugin/)
   assert.match(body, /ownerPlugin && h\("span", \{[\s\S]{0,200}cpm-connector-owner-icon/)
-  assert.match(body, /h\(PluginIcon, \{ plugin: ownerPlugin, isDark, eager: true \}\)/)
+  assert.match(body, /h\(PluginIcon, \{ plugin: ownerPlugin, isDark, eager: true, preferPreview: true \}\)/)
   // The caller passes the plugin record for plugin rows and omits it otherwise.
   assert.match(client, /plugin: r\.record,/)
 
@@ -379,8 +379,8 @@ test('a plugin connector row shows its owning plugin icon without growing the ro
   // Height budget: the icon well must fit inside the row's existing tallest
   // element (the 30px action buttons), or every connector row grows.
   const css = client.slice(client.indexOf('.cpm-connector-owner-icon {'), client.indexOf('.cpm-connector-collapse-btn {'))
-  assert.match(css, /width: 24px;\s*\n\s*height: 24px;/)
-  assert.doesNotMatch(css, /height: (?:3[1-9]|[4-9]\d)px/) // never taller than the 30px buttons
+  assert.match(css, /--cpm-icon-size: 24px;/)
+  assert.doesNotMatch(css, /\b(?:height|width|overflow|border-radius|object-fit):/)
 })
 
 test('the CSS template stays a single string literal', () => {

@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
 import React from 'react'
 import { create, act } from 'react-test-renderer'
+import { ARTWORK_FORMAT } from '../src/catalog-artwork.js'
 
 const clientSource = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
@@ -35,9 +36,10 @@ function loadIconRuntime(overrides = {}) {
       'globalThis.artworkHook = useCatalogArtwork;\n' +
       'globalThis.warmCatalogImages = warmCatalogImages;\n' +
       'globalThis.candidates = getPluginIconCandidates;\n' +
-      'globalThis.fitArtwork = fitArtwork;\n' +
+      'globalThis.markArtworkReady = markArtworkReady;\n' +
       'globalThis.saveArtworkHead = saveCatalogArtworkHead;\n' +
       'globalThis.readArtworkHead = sourceId => readCatalogArtworkSeed(sourceId)?.icons;\n' +
+      'globalThis.forgetArtwork = forgetCatalogArtwork;\n' +
       'globalThis.rememberArtwork = rememberCatalogArtwork;\n',
     context,
   )
@@ -101,7 +103,7 @@ test('inline data: icons keep .cpm-icon-underlay opacity contract without mounti
   assert.ok(context.__fallbackRenders >= 1, 'fallback must render immediately once inline icon errors to non-data URL')
   const imgsAfterError = tree.root.findAllByType('img')
   assert.equal(imgsAfterError.length, 2, 'fallback <img> and next candidate <img> both mount after inline failure')
-  const underlayImg = afterError.children[0].children[0].children[0]
+  const underlayImg = afterError.children[0].children[0]
   assert.equal(underlayImg.type, 'img')
   assert.equal(underlayImg.props.fetchPriority, 'low', 'fallback mounted behind pending non-inline candidate must be deprioritized')
 
@@ -145,7 +147,7 @@ test('catalog opens with saved artwork and only publishes the newest complete sn
   const { context } = loadIconRuntime({
     localStorage: { getItem: (key) => storage.get(key), setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) },
     api: (path) => new Promise((resolve) => requests.push({ path, resolve })),
-    __UPH_CATALOG_ARTWORK__: { format: 7, sourceId: 'fixture', updatedAt: 50, icons: {} },
+    __UPH_CATALOG_ARTWORK__: { format: ARTWORK_FORMAT, sourceId: 'fixture', updatedAt: 50, icons: {} },
     Date: { now: () => clock },
     setTimeout: (callback) => { deferred = callback; return 1 },
     clearTimeout: () => { deferred = null },
@@ -166,12 +168,12 @@ test('catalog opens with saved artwork and only publishes the newest complete sn
   assert.deepEqual(shown(), first)
   assert.deepEqual(requests.map(({ path }) => path), Array(2).fill('/market/artwork?sourceId=fixture'))
   lastScroll.current = clock
-  await act(async () => { requests[1].resolve({ format: 7, revision: 'new', updatedAt: 200, icons: fresh }) })
+  await act(async () => { requests[1].resolve({ format: ARTWORK_FORMAT, revision: 'new', updatedAt: 200, icons: fresh }) })
   assert.deepEqual(shown(), first, 'a ready batch waits for scrolling to stop')
   clock += 200
   act(() => { deferred() })
   assert.deepEqual(shown(), fresh, 'the removed entry is discarded with the old snapshot')
-  await act(async () => { requests[0].resolve({ format: 7, revision: 'old', updatedAt: 80, icons: first }) })
+  await act(async () => { requests[0].resolve({ format: ARTWORK_FORMAT, revision: 'old', updatedAt: 80, icons: first }) })
   assert.deepEqual(shown(), fresh)
   act(() => tree.unmount())
 })
@@ -185,6 +187,49 @@ test('the first paint has brand or bundled artwork with no letter placeholder', 
   assert.match(active.props.style['--cpm-local-artwork'], /data:image\/webp/)
   assert.notEqual(agent.props['data-cpm-graphic'], undefined)
   for (const image of [exa, active, agent]) assert.ok(!Object.hasOwn(image.props, 'data-icon-initial'))
+})
+
+test('plugin artwork keeps the shared continuous clip and transparent background', () => {
+  const frame = clientSource.match(/^\.cpm-card-icon\s*\{([^}]+)\}/m)?.[1] ?? ''
+
+  assert.match(frame, /border-radius:\s*var\(--cpm-icon-radius, var\(--cpm-icon-tile-radius\)\)/)
+  assert.match(clientSource, /--cpm-icon-tile-radius: calc\(100% \* 15 \/ 38\)/)
+  assert.match(frame, /corner-shape:\s*var\(--cpm-icon-corner-shape\)/)
+  assert.match(frame, /overflow:\s*hidden\s*;/)
+  assert.match(clientSource, /\.cpm-card-icon img\s*\{[^}]*object-fit:\s*contain;/)
+  assert.doesNotMatch(frame, /background|box-shadow|\bborder:/)
+  assert.doesNotMatch(clientSource, /cpm-plugin-artwork|cpm-market-fallback-bg|corner-shape: initial !important/)
+})
+
+test('an unavailable themed icon tries the other authored version before settling on the shared badge', () => {
+  const { context } = loadIconRuntime({
+    document: { createElement: () => ({ getContext: () => ({
+      clearRect() {}, drawImage() {}, getImageData: () => ({ data: new Uint8ClampedArray(48 * 48 * 4) }),
+    }) }) },
+  })
+  const dark = '/universal-plugin-hub/api/plugin-icon?name=example&path=dark.svg'
+  const light = '/universal-plugin-hub/api/plugin-icon?name=example&path=light.svg'
+  const preview = 'data:image/png;base64,cHJldmlldw=='
+  const plugin = { name: 'example', icons: { themed: true, dark: [dark], light: [light], previews: { [dark]: preview } } }
+  let tree
+  act(() => { tree = create(React.createElement(context.PluginIcon, { plugin, isDark: true })) })
+  assert.deepEqual(tree.root.findAllByType('img').map(img => img.props.src), [preview, dark])
+  act(() => tree.root.findAllByType('img').at(-1).props.onError())
+  assert.equal(tree.root.findAllByType('img').at(-1).props.src, light)
+  act(() => tree.root.findAllByType('img').at(-1).props.onError())
+  assert.equal(tree.root.findByType('img').props.className, 'cpm-icon-badge')
+  assert.notEqual(tree.root.findByType('img').props.src, preview)
+  act(() => tree.unmount())
+
+  const empty = 'data:image/png;base64,ZW1wdHk='
+  act(() => { tree = create(React.createElement(context.PluginIcon, { plugin: { name: 'empty', icons: { light: [empty] } } })) })
+  const flags = new Set()
+  act(() => tree.root.findByType('img').props.onLoad({ currentTarget: {
+    src: empty, complete: true, naturalWidth: 38, hasAttribute: key => flags.has(key), setAttribute: key => flags.add(key),
+  } }))
+  assert.ok(flags.has('data-failed'))
+  assert.equal(tree.root.findByType('img').props.className, 'cpm-icon-badge')
+  act(() => tree.unmount())
 })
 
 test('a catalog card keeps its current artwork while a replacement loads, fails, or is transparent', () => {
@@ -213,14 +258,14 @@ test('a catalog card keeps its current artwork while a replacement loads, fails,
   const failed = loaded(next)
   act(() => images()[1].props.onError({ currentTarget: failed }))
   assert.ok(failed.hasAttribute('data-failed'))
-  assert.equal(images()[0].props.src, first)
+  assert.deepEqual(images().map(image => image.props.src), [first])
 
   act(() => tree.update(render(empty)))
   const transparent = loaded(empty)
   act(() => images()[1].props.onLoad({ currentTarget: transparent }))
   assert.ok(transparent.hasAttribute('data-failed'))
   assert.ok(!transparent.hasAttribute('data-ready'))
-  assert.deepEqual(images().map(image => image.props.src), [first, empty])
+  assert.deepEqual(images().map(image => image.props.src), [first])
 
   const replacement = 'data:image/png;base64,dGhpcmQ='
   act(() => tree.update(render(replacement)))
@@ -229,13 +274,40 @@ test('a catalog card keeps its current artwork while a replacement loads, fails,
   act(() => tree.unmount())
 })
 
+test('catalog changes theme before falling back to the other authored variant and never retains another source’s icon', () => {
+  const { context } = loadIconRuntime()
+  const light = 'data:image/png;base64,bGlnaHQ='
+  const dark = '/universal-plugin-hub/api/plugin-icon?sourceId=first&name=item&path=dark.png&v=1'
+  const publisher = 'data:image/png;base64,cHVibGlzaGVy'
+  const render = (sourceId, artwork, isDark) => React.createElement(context.PluginIcon, {
+    plugin: { name: 'item', sourceId }, artwork, isDark, catalog: true,
+  })
+  let tree
+  const images = () => tree.root.findAllByType('img')
+  act(() => { tree = create(render('first', { src: light, dark }, false)) })
+  const decoded = { src: light, complete: true, naturalWidth: 38, hasAttribute: () => false, setAttribute() {} }
+  act(() => images()[0].props.onLoad({ currentTarget: decoded }))
+  act(() => tree.update(render('first', { src: light, dark }, true)))
+  assert.equal(tree.root.findByType('span').props['data-cpm-icon-theme'], 'dark')
+  assert.deepEqual(images().map(image => image.props.src), [light, dark])
+  act(() => images()[1].props.onError({ currentTarget: { setAttribute() {} } }))
+  assert.deepEqual(images().map(image => image.props.src), [light])
+
+  act(() => tree.update(render('second', { src: publisher, publisher: true }, true)))
+  assert.deepEqual(images().map(image => image.props.src), [publisher])
+  act(() => images()[0].props.onError({ currentTarget: { setAttribute() {} } }))
+  assert.equal(images().length, 0)
+  assert.equal(typeof tree.root.findByType('span').props['data-cpm-graphic'], 'string')
+  act(() => tree.unmount())
+})
+
 test('older icon storage and late snapshots cannot override current artwork', () => {
   const old = { src: 'data:image/png;base64,b2xk' }
   const fresh = { src: 'data:image/png;base64,bmV3' }
   const storage = new Map([
-    ['cpm_catalog_artwork_head_v3', JSON.stringify(['fixture'])],
-    ['cpm_catalog_artwork_head_v3:fixture', JSON.stringify({ updatedAt: 9999, icons: { plugin: old } })],
-    ['cpm_catalog_artwork_head_v4:fixture', JSON.stringify({ updatedAt: 200, icons: { plugin: old, other: old } })],
+    ['cpm_catalog_artwork_head_v4', JSON.stringify(['fixture'])],
+    ['cpm_catalog_artwork_head_v4:fixture', JSON.stringify({ updatedAt: 9999, icons: { plugin: old } })],
+    ['cpm_catalog_artwork_head_v5:fixture', JSON.stringify({ updatedAt: 200, icons: { plugin: old, other: old } })],
     ['unrelated', 'keep'],
   ])
   const { context } = loadIconRuntime({
@@ -246,12 +318,12 @@ test('older icon storage and late snapshots cannot override current artwork', ()
       setItem: (key, value) => storage.set(key, value),
       removeItem: key => storage.delete(key),
     },
-    __UPH_CATALOG_ARTWORK__: { format: 7, sourceId: 'fixture', updatedAt: 200, icons: { plugin: fresh } },
+    __UPH_CATALOG_ARTWORK__: { format: ARTWORK_FORMAT, sourceId: 'fixture', updatedAt: 200, icons: { plugin: fresh } },
   })
   assert.equal(context.readArtworkHead('fixture').plugin, fresh, 'server wins a timestamp tie')
   assert.equal(context.readArtworkHead('fixture').other.src, old.src, 'the browser cache fills gaps from a different display order')
-  assert.equal(storage.has('cpm_catalog_artwork_head_v3:fixture'), false)
-  assert.equal(storage.has('cpm_catalog_artwork_head_v3'), false)
+  assert.equal(storage.has('cpm_catalog_artwork_head_v4:fixture'), false)
+  assert.equal(storage.has('cpm_catalog_artwork_head_v4'), false)
   assert.equal(storage.get('unrelated'), 'keep')
   context.saveArtworkHead('fixture', { plugin: fresh }, [{ name: 'plugin' }], 300)
   context.saveArtworkHead('fixture', { plugin: old }, [{ name: 'plugin' }], 250)
@@ -259,16 +331,42 @@ test('older icon storage and late snapshots cannot override current artwork', ()
   const latest = { revision: 'latest', updatedAt: 300, icons: { plugin: fresh } }
   assert.equal(context.rememberArtwork('fixture', latest), latest)
   assert.equal(context.rememberArtwork('fixture', { revision: 'older', updatedAt: 250, icons: { plugin: old } }), latest)
+  context.forgetArtwork('fixture')
+  assert.equal(context.readArtworkHead('fixture'), undefined, 'removing the source evicts both browser and boot artwork')
+  assert.equal(context.rememberArtwork('fixture', { ...latest, updatedAt: 250 }).updatedAt, 250, 'a re-added source can start a new revision')
+})
+
+test('saved browser previews cannot block a fresh host snapshot after cache reset', async () => {
+  const old = { example: { src: 'data:image/png;base64,b2xk' } }
+  const fresh = { example: { src: 'data:image/png;base64,bmV3' } }
+  const cacheKey = 'cpm_catalog_artwork_head_v5:fixture'
+  const storage = new Map([[cacheKey, JSON.stringify({ updatedAt: 900, icons: old })]])
+  let deliver
+  const { context } = loadIconRuntime({
+    localStorage: { getItem: key => storage.get(key), removeItem: key => storage.delete(key) },
+    api: () => new Promise(resolve => { deliver = resolve }),
+  })
+  const rows = [{ name: 'example' }]
+  function Snapshot() {
+    return React.createElement('output', null, JSON.stringify(context.artworkHook('fixture', rows).icons))
+  }
+  let tree
+  act(() => { tree = create(React.createElement(Snapshot)) })
+  assert.deepEqual(JSON.parse(tree.toJSON().children[0]), old)
+  await act(async () => { deliver({ format: ARTWORK_FORMAT, revision: 'new-host', updatedAt: 100, icons: fresh }) })
+  assert.deepEqual(JSON.parse(tree.toJSON().children[0]), fresh)
+  assert.equal(storage.has(cacheKey), false)
+  act(() => tree.unmount())
 })
 
 test('catalog artwork responses cannot replace a newer startup icon with older bytes', async () => {
   const current = { example: { src: 'data:image/png;base64,bmV3' } }
   const old = { example: { src: 'data:image/png;base64,b2xk' } }
   const rows = [{ name: 'example' }]
-  let response = { format: 7, revision: 'older', updatedAt: 40, icons: old }
+  let response = { format: ARTWORK_FORMAT, revision: 'older', updatedAt: 40, icons: old }
   const { context } = loadIconRuntime({
     api: () => Promise.resolve(response),
-    __UPH_CATALOG_ARTWORK__: { format: 7, sourceId: 'fixture', updatedAt: 50, icons: current },
+    __UPH_CATALOG_ARTWORK__: { format: ARTWORK_FORMAT, sourceId: 'fixture', updatedAt: 50, icons: current },
   })
   function Snapshot({ catalog }) {
     return React.createElement('output', null, JSON.stringify(context.artworkHook('fixture', catalog).icons))
@@ -303,7 +401,7 @@ test('a new market uses opening artwork immediately and incorporates the complet
   let deliver
   const { context } = loadIconRuntime({ api: path => { requests.push(path); return new Promise(resolve => { deliver = resolve }) } })
   const opening = { sourceId: 'new', revision: 'opening', updatedAt: 1, icons: { first: { src: 'data:image/png;base64,YQ==' } } }
-  const complete = { format: 7, revision: 'complete', updatedAt: 2, icons: { ...opening.icons, later: { src: 'data:image/png;base64,Yg==' } } }
+  const complete = { format: ARTWORK_FORMAT, revision: 'complete', updatedAt: 2, icons: { ...opening.icons, later: { src: 'data:image/png;base64,Yg==' } } }
   const rows = [{ name: 'first' }]
   const lastScroll = { current: 0 }
   context.rememberArtwork('new', opening)
@@ -318,6 +416,28 @@ test('a new market uses opening artwork immediately and incorporates the complet
   await act(async () => { deliver(complete) })
   assert.deepEqual(JSON.parse(tree.toJSON().children[0]), complete.icons)
   act(() => { tree.unmount() })
+})
+
+test('a compact catalog preview paints before the full response and cannot truncate a complete snapshot', async () => {
+  const icon = { src: 'data:image/png;base64,YQ==' }
+  const preview = { format: ARTWORK_FORMAT, sourceId: 'fresh', icons: { first: icon }, updatedAt: 3, partial: true }
+  const complete = { format: ARTWORK_FORMAT, revision: 'full', updatedAt: 3, icons: { first: icon, second: icon } }
+  let deliver
+  const { context } = loadIconRuntime({ api: () => new Promise(resolve => { deliver = resolve }) })
+  context.rememberArtwork('fresh', preview)
+  const rows = [{ name: 'first' }, { name: 'second' }]
+  function Snapshot() {
+    const { icons, ready } = context.artworkHook('fresh', rows)
+    return React.createElement('output', null, JSON.stringify({ names: Object.keys(icons), ready }))
+  }
+  let tree
+  const read = () => JSON.parse(tree.toJSON().children[0])
+  act(() => { tree = create(React.createElement(Snapshot)) })
+  assert.deepEqual(read(), { names: ['first'], ready: false })
+  await act(async () => { deliver(complete) })
+  assert.deepEqual(read(), { names: ['first', 'second'], ready: true })
+  assert.deepEqual(context.rememberArtwork('fresh', preview).icons, complete.icons)
+  act(() => tree.unmount())
 })
 
 test('prewarming retries a failed decode and reuses a successful one', async () => {
@@ -339,8 +459,8 @@ test('prewarming retries a failed decode and reuses a successful one', async () 
 test('pending catalog artwork recovers from a failed poll', async () => {
   const requests = []
   const polls = []
-  const first = { format: 7, revision: 'opening', updatedAt: 1, icons: {}, pending: true }
-  const complete = { format: 7, revision: 'complete', updatedAt: 2, icons: { example: { src: 'data:image/png;base64,Yg==' } } }
+  const first = { format: ARTWORK_FORMAT, revision: 'opening', updatedAt: 1, icons: {}, pending: true }
+  const complete = { format: ARTWORK_FORMAT, revision: 'complete', updatedAt: 2, icons: { example: { src: 'data:image/png;base64,Yg==' } } }
   const { context } = loadIconRuntime({
     api(path) {
       requests.push(path)
@@ -359,8 +479,54 @@ test('pending catalog artwork recovers from a failed poll', async () => {
   assert.deepEqual(JSON.parse(tree.toJSON().children[0]), first.icons)
   await act(async () => { polls.shift()() })
   await act(async () => { polls.shift()() })
-  assert.deepEqual(requests.slice(1), Array(2).fill('/market/artwork?sourceId=fixture&revision=opening'))
+  assert.deepEqual(requests.slice(1), ['/market/artwork?sourceId=fixture&revision=opening', '/market/artwork?sourceId=fixture'])
   assert.deepEqual(JSON.parse(tree.toJSON().children[0]), complete.icons)
+  act(() => tree.unmount())
+})
+
+test('catalog waits for the authored result and decoding before revealing the first icon', async () => {
+  const { context } = loadIconRuntime()
+  const plugin = { name: 'example' }
+  const src = 'data:image/svg+xml;base64,cHJldmlldw=='
+  const render = artworkPending => React.createElement(context.PluginIcon, { plugin, catalog: true, artworkPending, artwork: { src } })
+  let tree
+  let decoded
+  const attrs = new Set()
+  const image = { src, complete: true, naturalWidth: 38, hasAttribute: name => attrs.has(name), setAttribute: name => attrs.add(name),
+    decode: () => new Promise(resolve => { decoded = resolve }),
+  }
+  act(() => { tree = create(render(true)) })
+  assert.equal(tree.root.findByType('span').props['data-cpm-icon-pending'], '')
+  assert.equal(tree.root.findAllByType('img').length, 0)
+  act(() => tree.update(render(false)))
+  assert.equal(tree.root.findByType('img').props.src, src)
+  act(() => tree.root.findByType('img').props.onLoad({ currentTarget: image }))
+  assert.equal(tree.root.findByType('span').props['data-cpm-icon-pending'], '')
+  await act(async () => decoded())
+  assert.equal(tree.root.findByType('span').props['data-cpm-icon-pending'], undefined)
+  assert.ok(attrs.has('data-ready'))
+  act(() => tree.update(render(true)))
+  assert.equal(tree.root.findByType('img').props.src, src, 'a background check keeps the committed artwork visible')
+  act(() => tree.unmount())
+})
+
+test('settled names are updated even when the artwork revision has identical bytes', async () => {
+  const polls = []
+  const first = { format: ARTWORK_FORMAT, revision: 'same', updatedAt: 1, icons: {}, pending: true, pendingNames: ['first', 'second'] }
+  const replies = [first, { ...first, icons: undefined, pendingNames: ['second'] }, { ...first, icons: undefined, pending: false, pendingNames: undefined }]
+  const { context } = loadIconRuntime({ api: async () => replies.shift(), setTimeout(callback) { polls.push(callback); return polls.length } })
+  function Snapshot() {
+    const { pending, ready } = context.artworkHook('fixture', true)
+    return React.createElement('output', null, JSON.stringify([typeof pending === 'boolean' ? pending : [...pending], ready]))
+  }
+  let tree
+  await act(async () => { tree = create(React.createElement(Snapshot)) })
+  const read = () => JSON.parse(tree.toJSON().children[0])
+  assert.deepEqual(read(), [['first', 'second'], false])
+  await act(async () => polls.shift()())
+  assert.deepEqual(read(), [['second'], false])
+  await act(async () => polls.shift()())
+  assert.deepEqual(read(), [false, true])
   act(() => tree.unmount())
 })
 
@@ -390,43 +556,20 @@ test('catalog artwork prefers the original, keeps recognized publishers, and sha
   }
 })
 
-test('catalog artwork centers its visible bounds and preserves full-bleed tiles', () => {
-  const pixels = new Uint8ClampedArray(48 * 48 * 4)
-  for (let y = 13; y <= 34; y++) for (let x = 16; x <= 31; x++) pixels[(y * 48 + x) * 4 + 3] = 255
-  let decodes = 0
-  const { context } = loadIconRuntime({ document: { createElement: () => ({ getContext: () => ({
-    clearRect() {}, drawImage() {}, getImageData() { decodes++; return { data: pixels } },
-  }) }) } })
-  const padded = { naturalWidth: 1024, naturalHeight: 1280, src: 'data:image/svg+xml,padded' }
-  const { transform, ink } = context.fitArtwork(padded)
-  assert.match(transform, /scale\(1\.7/)
-  assert.equal(ink, 'dark-monochrome')
-  assert.equal(context.fitArtwork(padded).transform, transform)
-  assert.equal(decodes, 1)
-
-  pixels.fill(0)
-  for (let y = 21; y <= 26; y++) {
-    for (let x = 0; x < 48; x++) pixels.fill(255, (y * 48 + x) * 4, (y * 48 + x + 1) * 4)
+test('a single authored SVG follows the Hub theme without an inferred color or crop', () => {
+  const { context } = loadIconRuntime({ document: { createElement: () => assert.fail('adaptive SVG must not be sampled') } })
+  const src = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg"/>'
+  const attrs = new Map()
+  const decoded = { src, complete: true, naturalWidth: 96, naturalHeight: 32, style: {},
+    hasAttribute: key => attrs.has(key), setAttribute: (key, value) => attrs.set(key, value) }
+  for (const [theme, isDark] of [['light', false], ['dark', true]]) {
+    const tile = context.marketArtwork({ name: 'fixture' }, { src }, true, isDark)
+    assert.equal(tile.props['data-cpm-icon-theme'], theme)
+    assert.equal(tile.props.children.props.src, src)
+    assert.equal(context.markArtworkReady(decoded), true)
+    assert.deepEqual(Object.keys(decoded.style), [])
+    assert.deepEqual([...attrs.keys()], ['data-ready'])
   }
-  const wide = context.fitArtwork({ ...padded, src: 'data:image/svg+xml,wide' })
-  assert.equal(wide.transform, 'translate(0%, 0%) scale(0.9)')
-  assert.equal(wide.ink, 'light')
-
-  pixels.fill(0)
-  for (let y = 0; y < 48; y++) {
-    for (let x = 0; x < 48; x++) {
-      if (Math.hypot(x - 23.5, y - 23.5) < 24) pixels[(y * 48 + x) * 4 + 3] = 255
-    }
-  }
-  const circle = context.fitArtwork({ ...padded, src: 'data:image/svg+xml,circle' })
-  assert.equal(circle.transform, 'translate(0%, 0%) scale(0.82)')
-  assert.equal(circle.ink, undefined, 'an icon with a round dark backdrop does not get a pale tile')
-
-  pixels.fill(255)
-  const full = context.fitArtwork({ ...padded, src: 'data:image/svg+xml,full' })
-  assert.equal(full.fill, true)
-  assert.equal(full.transform, undefined)
-  assert.equal(full.ink, undefined)
 })
 
 test('non-inline primary candidates deprioritize the mounted fallback <img> while leaving standalone PluginIconFallback unchanged', () => {
@@ -450,7 +593,7 @@ test('non-inline primary candidates deprioritize the mounted fallback <img> whil
   const underlayDiv = pendingJson.children[0]
   assert.equal(underlayDiv.props.className, 'cpm-icon-underlay')
   assert.equal(underlayDiv.props.style.opacity, 1)
-  const fallbackImg = underlayDiv.children[0].children[0]
+  const fallbackImg = underlayDiv.children[0]
   assert.equal(fallbackImg.type, 'img')
   assert.equal(fallbackImg.props.fetchPriority, 'low', 'underlay fallback behind pending network candidate must have fetchPriority="low"')
   assert.equal(fallbackImg.props.loading, 'lazy')
@@ -467,7 +610,7 @@ test('non-inline primary candidates deprioritize the mounted fallback <img> whil
   })
   const exhaustedJson = pendingTree.toJSON()
   assert.equal(exhaustedJson.children.length, 1)
-  const promotedFallbackImg = exhaustedJson.children[0].children[0].children[0]
+  const promotedFallbackImg = exhaustedJson.children[0]
   assert.equal(promotedFallbackImg.props.fetchPriority, undefined)
   assert.equal(promotedFallbackImg.props.loading, 'eager')
 

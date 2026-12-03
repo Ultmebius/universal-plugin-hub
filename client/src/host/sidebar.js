@@ -1,6 +1,4 @@
 	function Section({ ctx }) {
-		const useStyleEffect = React.useInsertionEffect || useSafeLayoutEffect;
-		useStyleEffect(ensureCss, []);
 		return h(ErrorBoundary, null, h(MarketApp, { ctx }));
 	}
 

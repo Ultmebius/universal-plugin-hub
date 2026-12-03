@@ -13,7 +13,7 @@ import {
 import { ensureSourceCloned, pullSource, safeSegment, materializePlugin } from './market.js'
 import { readMarketplace, readMarketplaceName, pluginDetail, invalidateMarketplaceCache, resolveMarketplacePluginDir } from './parser.js'
 import { getOrFetchIcon, readLocalIconCached, invalidateLocalIconCache } from './icons.js'
-import { ARTWORK_FORMAT, discardMarketplaceArtwork, markMarketplaceArtworkChanged, openingMarketplaceArtwork, prepareMarketplaceArtwork, visibleMarketplaceArtwork } from './catalog-artwork.js'
+import { ARTWORK_FORMAT, discardMarketplaceArtwork, markMarketplaceArtworkChanged, openingMarketplaceArtwork, prepareMarketplaceArtwork, startupMarketplaceArtwork, visibleMarketplaceArtwork } from './catalog-artwork.js'
 import {
   installPlugin, uninstallPlugin, togglePlugin, updatePlugin, installedDetails, installedPluginDetail, isScanDirRegistered, toolCallIconGroups,
   toggleConnector, isConnectorActive, oauthConnectorStatus, verifyConnectorAuth, saveConnectorAuth, enableConnector, probeConnectorAuth, probeUserMcpUpdate,
@@ -361,9 +361,9 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
         return sendJson(res, 200, { format: ARTWORK_FORMAT, revision: artwork?.revision || 'opening', updatedAt: artwork?.updatedAt || 0,
           icons: artwork?.icons || {}, openingNames: Object.keys(artwork?.head || {}).slice(0, 24) })
       }
-      const { revision, updatedAt, icons, pending } = await visibleMarketplaceArtwork(sourceId)
+      const { revision, updatedAt, icons, pending, pendingNames } = await visibleMarketplaceArtwork(sourceId)
       const unchanged = revision && revision === url.searchParams.get('revision')
-      return sendJson(res, 200, { format: ARTWORK_FORMAT, revision, updatedAt, ...(unchanged ? {} : { icons }), ...(pending ? { pending } : {}) })
+      return sendJson(res, 200, { format: ARTWORK_FORMAT, revision, updatedAt, ...(unchanged ? {} : { icons }), ...(pending ? { pending, pendingNames } : {}) })
     }
 
     const compactCatalog = req.headers?.['x-uph-catalog-view'] === 'compact'
@@ -379,7 +379,8 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
         }
         return plugins
       })
-      return sendJson(res, 200, { plugins: rows })
+      const artworkPreview = compactCatalog && startupMarketplaceArtwork(sourceId)
+      return sendJson(res, 200, { plugins: rows, ...(artworkPreview ? { artworkPreview } : {}) })
     }
 
     if (method === 'POST' && path === '/market/refresh') {

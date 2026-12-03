@@ -356,7 +356,8 @@ test('R3: ManagePage displays matched icon (Playwright & 3D fallback) to the lef
 
 test('CSS styling conformance for .cpm-title-group and typography', () => {
   assert.match(clientSource, /\.cpm-title-group\s*\{[^}]*display:\s*flex;[^}]*align-items:\s*center;[^}]*gap:\s*12px;/);
-  assert.match(clientSource, /\.cpm-title-group\s+\.cpm-card-icon\s*\{[^}]*width:\s*38px;[^}]*height:\s*38px;/);
+  assert.match(clientSource, /\.cpm-card-icon\s*\{[^}]*width:\s*var\(--cpm-icon-size, 38px\);[^}]*height:\s*var\(--cpm-icon-size, 38px\);/);
+  assert.match(clientSource, /\.cpm-title-group\s+\.cpm-card-icon\s*\{\s*--cpm-icon-radius:\s*12px;/);
   assert.match(clientSource, /\.cpm-title\s*\{[^}]*letter-spacing:\s*-0\.015em;/);
   assert.match(clientSource, /\.cpm-title\s*\{[^}]*overflow-wrap:\s*break-word;/);
 });

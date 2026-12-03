@@ -90,9 +90,7 @@
 			},
 				live
 					? h("span", { className: "cpm-at-plugin-chip-icon-wrap", "aria-hidden": "true" },
-						h("span", { className: "cpm-at-plugin-chip-icon" },
-							h(PluginIcon, { plugin: live, isDark: store.isDark(), eager: true, preferPreview: true })
-						)
+						h(PluginIcon, { plugin: live, isDark: store.isDark(), eager: true, preferPreview: true })
 					)
 					: h("span", { className: "cpm-at-plugin-chip-marker", "aria-hidden": "true" }, "@"),
 				h("span", { className: "cpm-at-plugin-chip-label" }, label)
@@ -562,9 +560,7 @@
 						overlayState.chips.map((entry) => (
 							entry.iconSlot?.isConnected
 								? ReactDOM.createPortal(
-									h("span", { className: "cpm-at-plugin-chip-icon" },
-										h(PluginIcon, { plugin: entry.plugin, isDark: overlayState.isDark, eager: true, preferPreview: true, composer: true })
-									),
+									h(PluginIcon, { plugin: entry.plugin, isDark: overlayState.isDark, eager: true, preferPreview: true, composer: true }),
 									entry.iconSlot,
 									entry.key
 								)

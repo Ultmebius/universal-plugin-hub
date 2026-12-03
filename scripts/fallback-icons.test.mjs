@@ -49,7 +49,11 @@ test('original 3D PNGs remain decorative and fit both themes', () => {
   const light = context.render({ plugin: { name: 'research', sourceId: 'skills-local' }, isDark: false })
   const dark = context.render({ plugin: { name: 'research', sourceId: 'skills-local' }, isDark: true })
   assert.equal(light.props['aria-hidden'], true)
-  assert.notEqual(light.props.style.background, dark.props.style.background)
+  assert.equal(light.props['data-cpm-icon-theme'], 'light')
+  assert.equal(dark.props['data-cpm-icon-theme'], 'dark')
+  assert.equal(light.props.style, undefined)
+  assert.equal(dark.props.style, undefined)
+  assert.equal(light.children[0].props.src, dark.children[0].props.src)
   const image = light.children[0]
   assert.equal(image.type, 'img')
   assert.equal(image.props.width, 34)
@@ -76,8 +80,7 @@ test('pending original logos use their exact inline preview before a generic bra
   const plugin = { name: 'medium', icons: { light: [url, generic], previews: { [url]: preview } } }
   const icon = context.icon({ plugin })
   assert.equal(icon.props.candidates[0], url, 'the original request still validates and refreshes normally')
-  assert.equal(icon.props.fallback.props.src, preview)
-  assert.equal(icon.props.fallback.props.decoding, 'sync')
+  assert.equal(icon.props.preview, preview)
   const card = context.icon({ plugin, preferPreview: true })
   assert.equal(card.props.candidates[0], preview, 'the list displays the local preview as its final artwork')
   assert.equal(card.props.candidates[1], url, 'the original remains an error fallback')

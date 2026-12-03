@@ -8,7 +8,7 @@ import vm from 'node:vm'
 import { PNG } from 'pngjs'
 import { buildPluginIcons, fetchRemotePluginIcons, getOrFetchIcon, imageContentType, readLocalIcon } from '../src/icons.js'
 import { readMarketplace, readMarketplaceIconRows, invalidateMarketplaceCache, pluginDetail } from '../src/parser.js'
-import { openingMarketplaceArtwork, prepareMarketplaceArtwork, visibleMarketplaceArtwork } from '../src/catalog-artwork.js'
+import { ARTWORK_FORMAT, openingMarketplaceArtwork, prepareMarketplaceArtwork, visibleMarketplaceArtwork } from '../src/catalog-artwork.js'
 import { declaredWebsiteIcons, readWebsiteArtwork } from '../src/website-artwork.js'
 import { remoteCheckoutDir, sourceRepositoryDir } from '../src/market.js'
 import { sourceCacheDir, installedDir, marketRoot, writeState } from '../src/store.js'
@@ -76,6 +76,35 @@ test('plugin icon parsing, delivery and caching', async (t) => {
       write(join(dir, '.antigravity-plugin/plugin.json'), JSON.stringify({ name: 'precedence', logo: './assets/missing-color.svg' }))
       invalidateMarketplaceCache(sourceId)
       assert.equal(iconPath(readMarketplace(sourceId)[0].icons.light[0]), './assets/claude.svg')
+    })
+    await t.test('a large declared local asset keeps priority without borrowing the author site icon', async () => {
+      const sourceId = 'large-authored-artwork'
+      const checkout = sourceCacheDir(sourceId)
+      const png = new PNG({ width: 1600, height: 1600 })
+      png.data.fill(255)
+      write(join(checkout, 'original.png'), PNG.sync.write(png, { deflateLevel: 1 }))
+      write(join(checkout, 'alternate.svg'), svg)
+      write(join(checkout, '.codex-plugin/plugin.json'), JSON.stringify({ name: 'large-tile', interface: { logo: './original.png' } }))
+      write(join(checkout, '.claude-plugin/plugin.json'), JSON.stringify({ name: 'large-tile', icon: './alternate.svg', author: { name: 'Owner', url: 'https://owner.example' } }))
+
+      const [row] = readMarketplaceIconRows(sourceId, new Set(['large-tile']))
+      assert.ok(!row.icons.websites.includes('https://owner.example'))
+      const snapshot = await prepareMarketplaceArtwork(sourceId)
+      const src = snapshot.icons['large-tile'].src
+      assert.match(src, /^\/universal-plugin-hub\/api\/plugin-icon\?/)
+      assert.equal(new URL(src, 'http://localhost').searchParams.get('path'), './original.png')
+    })
+    await t.test('deleting a local manifest icon removes its cached artwork after refresh', async () => {
+      const sourceId = 'removed-authored-artwork'
+      const name = 'removed-tile'
+      const checkout = sourceCacheDir(sourceId)
+      const file = join(checkout, 'image.svg')
+      write(join(checkout, '.codex-plugin/plugin.json'), JSON.stringify({ name, interface: { logo: './image.svg' } }))
+      write(file, svg)
+      assert.ok((await prepareMarketplaceArtwork(sourceId)).icons[name])
+      rmSync(file)
+      invalidateMarketplaceCache(sourceId)
+      assert.equal((await prepareMarketplaceArtwork(sourceId, { rebuild: true })).icons[name], undefined)
     })
     await t.test('pinned remote manifests use the same order and prewarm once for the catalog snapshot', async () => {
       const sourceId = 'external-icons'
@@ -224,7 +253,7 @@ test('plugin icon parsing, delivery and caching', async (t) => {
         assert.equal(Object.keys(opening.icons).length, 24)
         assert.ok(opening.icons['opening-33'])
         assert.equal(opening.icons['opening-34'], undefined)
-        const saved = JSON.parse(readFileSync(join(marketRoot(), 'catalog-artwork', 'v7', `${sourceId}.json`), 'utf8').split('\n')[1])
+        const saved = JSON.parse(readFileSync(join(marketRoot(), 'catalog-artwork', `v${ARTWORK_FORMAT}`, `${sourceId}.json`), 'utf8').split('\n')[1])
         assert.equal(saved.revision, opening.revision)
         assert.equal(saved.icons['opening-33'].src, opening.icons['opening-33'].src)
         resolve()
@@ -258,7 +287,7 @@ test('plugin icon parsing, delivery and caching', async (t) => {
       const url = 'https://raw.githubusercontent.com/example/mutable-fixture/main/icon.svg'
       const nextSvg = Buffer.from(svg.toString().replace('r="10"', 'r="9"'))
       write(join(sourceCacheDir(sourceId), '.codex-plugin/plugin.json'), JSON.stringify({ name, interface: { logo: url } }))
-      const snapshots = join(marketRoot(), 'catalog-artwork', 'v7', `${sourceId}.json`)
+      const snapshots = join(marketRoot(), 'catalog-artwork', `v${ARTWORK_FORMAT}`, `${sourceId}.json`)
       const original = join(marketRoot(), 'icons', `icon_${createHash('md5').update(url).digest('hex')}.bin`)
       const inline = (image) => `data:image/svg+xml;base64,${image.toString('base64')}`
       let upstream = svg
@@ -296,13 +325,19 @@ test('plugin icon parsing, delivery and caching', async (t) => {
       const [row] = readMarketplace(sourceId, undefined, { compactCatalog: true })
       const identity = JSON.stringify([row.name, row.version, row.source, row.homepage])
       const legacyPath = join(marketRoot(), 'catalog-artwork', `${sourceId}.json`)
-      const oldWriter = (revision, updatedAt) => write(legacyPath,
-        JSON.stringify({ format: 6, updatedAt, icons: { [name]: old } }) + '\n' +
-        JSON.stringify({ format: 6, updatedAt, revision, icons: { [name]: old }, identities: { [name]: identity } }))
+      const versionSevenPath = join(marketRoot(), 'catalog-artwork', 'v7', `${sourceId}.json`)
+      const oldWriter = (revision, updatedAt) => {
+        for (const [format, file] of [[6, legacyPath], [7, versionSevenPath]]) {
+          const icons = { [name]: { ...old, product: true } }
+          write(file, JSON.stringify({ format, updatedAt, icons }) + '\n' +
+            JSON.stringify({ format, updatedAt, revision, icons, identities: { [name]: identity } }))
+        }
+      }
       oldWriter('old-cache', 1)
       const cold = await prepareMarketplaceArtwork(sourceId)
       assert.equal(cold.icons[name], undefined, 'a matching legacy entry is still obsolete')
       assert.equal(existsSync(legacyPath), false)
+      assert.equal(existsSync(versionSevenPath), false)
       write(join(checkout, 'image.svg'), svg)
       invalidateMarketplaceCache(sourceId)
       const first = await prepareMarketplaceArtwork(sourceId)
@@ -314,13 +349,14 @@ test('plugin icon parsing, delivery and caching', async (t) => {
       assert.deepEqual(snapshot.icons[name], current)
       await afterRestart.prepareMarketplaceArtwork(sourceId)
       assert.equal(existsSync(legacyPath), false)
+      assert.equal(existsSync(versionSevenPath), false)
     })
     await t.test('a failed snapshot replacement stays retryable and only retires the old file after saving', async () => {
       const sourceId = 'artwork-write-retry'
       const name = 'artwork-retry-fixture'
       const checkout = sourceCacheDir(sourceId)
       const cacheRoot = join(marketRoot(), 'catalog-artwork')
-      const activePath = join(cacheRoot, 'v7', `${sourceId}.json`)
+      const activePath = join(cacheRoot, `v${ARTWORK_FORMAT}`, `${sourceId}.json`)
       const legacyPath = join(cacheRoot, `${sourceId}.json`)
       write(join(checkout, '.codex-plugin/plugin.json'), JSON.stringify({ name, interface: { logo: './image.svg' } }))
       write(join(checkout, 'image.svg'), svg)
@@ -387,7 +423,7 @@ test('plugin icon parsing, delivery and caching', async (t) => {
       assert.notEqual(fresh.revision, first.revision)
       assert.equal(fresh.icons[name].src, 'data:image/svg+xml;base64,' + svg.toString('base64'))
       const afterRestart = await import('../src/catalog-artwork.js?boot-payload')
-      assert.deepEqual(afterRestart.startupMarketplaceArtwork(), { sourceId, format: 7, updatedAt: fresh.updatedAt, icons: fresh.icons })
+      assert.deepEqual(afterRestart.startupMarketplaceArtwork(), { sourceId, format: ARTWORK_FORMAT, updatedAt: fresh.updatedAt, icons: fresh.icons })
     })
     await t.test('self-referencing Codex catalog reads its own manifest, icon and full details before installation', async () => {
       const dir = sourceCacheDir('self-market')
@@ -457,7 +493,8 @@ test('plugin icon parsing, delivery and caching', async (t) => {
       const start = client.indexOf('const LOADED_AVATARS')
       const end = client.indexOf('function PluginIconFallback', start)
       vm.runInContext(client.slice(start, end) + '\nglobalThis.Icon = PluginIconImage;', context)
-      const render = (candidates, eager) => { cursor = 0; return context.Icon({ candidates, plugin: { name: 't' }, fallback: 'f', eager }) }
+      context.PluginIconFallback = 'fallback-icon'
+      const render = (candidates, eager) => { cursor = 0; return context.Icon({ candidates, plugin: { name: 't' }, eager }) }
       const local = render(['/universal-plugin-hub/api/plugin-icon?sourceId=s&name=n&path=a.svg'], false)
       assert.equal(local.children[1].props.loading, 'eager', 'a local icon must not wait for the viewport')
       const remote = render(['/universal-plugin-hub/api/icon?v=2&u=https%3A%2F%2Fgithub.com%2Fx.png'], false)
@@ -650,7 +687,9 @@ test('plugin icon parsing, delivery and caching', async (t) => {
       const start = client.indexOf('const LOADED_AVATARS')
       const end = client.indexOf('function PluginIconFallback', start)
       vm.runInContext(client.slice(start, end) + '\nglobalThis.Icon = PluginIconImage;', context)
-      const props = { candidates: ['/first', '/second'], plugin: { name: 'test' }, fallback: 'fallback', eager: true }
+      context.PluginIconFallback = 'fallback-icon'
+      const props = { candidates: ['/first', '/second'], plugin: { name: 'test' }, eager: true }
+      context.decodeArtwork = (image, ready) => { if (image.complete && image.naturalWidth > 0) ready() }
       const render = () => { cursor = 0; return context.Icon(props) }
       let tree = render()
       assert.equal(tree.children[0].props.style.opacity, 1)
@@ -658,14 +697,13 @@ test('plugin icon parsing, delivery and caching', async (t) => {
       tree.children[1].props.onError()
       tree = render()
       assert.equal(tree.children[1].props.src, '/second')
-      tree.children[1].props.onLoad()
+      tree.children[1].props.onLoad({ currentTarget: { complete: true, naturalWidth: 80 } })
       tree = render()
       assert.equal(tree.children[0].props.style.opacity, 0)
-      assert.equal(tree.children[1].props.style.objectFit, 'contain')
+      assert.equal(tree.children[1].props.style.opacity, 1)
       tree.children[1].props.onError()
       tree = render()
-      assert.equal(tree.children.length, 1)
-      assert.equal(tree.children[0].props.style.opacity, 1)
+      assert.equal(tree.type, 'fallback-icon')
     })
     await t.test('an icon remembered from a previous session never shows an empty box while it refetches', () => {
       // Regression: persisting "loaded" across restarts let a cold page hide the
@@ -684,7 +722,9 @@ test('plugin icon parsing, delivery and caching', async (t) => {
       const start = client.indexOf('const LOADED_AVATARS')
       const end = client.indexOf('function PluginIconFallback', start)
       vm.runInContext(client.slice(start, end) + '\nglobalThis.Icon = PluginIconImage;', context)
-      const props = { candidates: ['/remembered'], plugin: { name: 'test' }, fallback: 'fallback', eager: true }
+      context.PluginIconFallback = 'fallback-icon'
+      const props = { candidates: ['/remembered'], plugin: { name: 'test' }, eager: true }
+      context.decodeArtwork = (image, ready) => { if (image.complete && image.naturalWidth > 0) ready() }
       const render = () => { cursor = 0; return context.Icon(props) }
       let tree = render()
       // Restored history only earns an eager fetch; it does not prove this
@@ -692,13 +732,13 @@ test('plugin icon parsing, delivery and caching', async (t) => {
       // immediately, including navigation from the list into a detail page.
       assert.equal(tree.children[0].props.style.opacity, 1, 'restored history must not expose an empty container')
       assert.equal(tree.children[1].props.style.opacity, 0)
-      tree.children[1].props.onLoad()
+      tree.children[1].props.onLoad({ currentTarget: { complete: true, naturalWidth: 80 } })
       tree = render()
       assert.equal(tree.children[0].props.style.opacity, 0)
       assert.equal(tree.children[1].props.style.opacity, 1)
       cursor = 0
       state.length = 0
-      const remounted = context.Icon({ candidates: ['/remembered'], plugin: { name: 'test' }, fallback: 'fallback', eager: true })
+      const remounted = context.Icon(props)
       assert.equal(remounted.children[0].props.style.opacity, 1, 'a previous mount is not proof this image is ready')
       assert.equal(remounted.children[1].props.style.opacity, 0)
       remounted.children[1].props.ref({ complete: true, naturalWidth: 80 })
@@ -707,13 +747,13 @@ test('plugin icon parsing, delivery and caching', async (t) => {
       assert.equal(ready.children[1].props.style.opacity, 1)
       cursor = 0
       state.length = 0
-      const waiting = context.Icon({ candidates: ['/remembered'], plugin: { name: 'test' }, fallback: 'fallback', eager: true })
+      const waiting = context.Icon(props)
       waiting.children[1].props.ref({ complete: false, naturalWidth: 0 })
       assert.equal(render().children[0].props.style.opacity, 1, 'evicted or decoding images retain the preview on reopen')
       // And a remembered icon whose fetch fails must not stay blank either.
       cursor = 0
       state.length = 0
-      const failed = context.Icon({ candidates: ['/remembered-broken'], plugin: { name: 'test' }, fallback: 'fallback', eager: true })
+      const failed = context.Icon({ ...props, candidates: ['/remembered-broken'] })
       assert.equal(failed.children[0].props.style.opacity, 1)
     })
     await t.test('a cold start paints a plugin-local icon without waiting on anything', () => {
@@ -815,7 +855,9 @@ test('plugin icon parsing, delivery and caching', async (t) => {
       const start = client.indexOf('const LOADED_AVATARS')
       const end = client.indexOf('function PluginIconFallback', start)
       vm.runInContext(client.slice(start, end) + '\nglobalThis.Icon = PluginIconImage;', context)
-      const tree = context.Icon({ candidates: ['/first'], plugin: { name: 'test' }, fallback: 'fallback', eager: true })
+      context.PluginIconFallback = 'fallback-icon'
+      const props = { candidates: ['/first'], plugin: { name: 'test' }, eager: true }
+      const tree = context.Icon(props)
       // Restored history earns a synchronous decode and eager fetch, but it is
       // not proof that this session has painted the icon yet.
       assert.equal(tree.children[0].props.style.opacity, 1)
@@ -824,8 +866,8 @@ test('plugin icon parsing, delivery and caching', async (t) => {
       tree.children[1].props.onError()
       cursor = 0
       state.length = 0
-      const retry = context.Icon({ candidates: ['/first'], plugin: { name: 'test' }, fallback: 'fallback', eager: true })
-      assert.equal(retry.children.length, 1)
+      const retry = context.Icon(props)
+      assert.equal(retry.type, 'fallback-icon')
     })
   } finally {
     globalThis.fetch = oldFetch

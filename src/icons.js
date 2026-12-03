@@ -124,7 +124,7 @@ export async function readLocalIconCached(root, path, scopeParts = []) {
   if (!info.isFile() || info.size > MAX_BYTES) throw new Error('Invalid icon size')
   const fileVersion = `${info.mtimeMs}-${info.size}`
   const scopePrefix = JSON.stringify(scopeParts)
-  const key = `${scopePrefix}\0${realFile}\0${fileVersion}`
+  const key = `${scopePrefix}\0${realFile}\0${fileVersion}\0${info.ctimeMs}`
   const hit = localIconMemory.get(key)
   if (hit) return touchLru(localIconMemory, key, hit)
   const inflight = localIconPending.get(key)
@@ -636,7 +636,7 @@ export function buildPluginIcons(meta, { sourceId, name, dir, source, marketplac
         return { light: ready(light), ...(dark ? { dark: ready(dark) } : {}) }
       }),
       discovered: guesses.slice(0, 3).map(url => previewFor(url) || url),
-      websites: authored.flatMap(item => [item?.interface?.websiteURL, item?.homepage, item?.author?.url]).filter(value => typeof value === 'string'),
+      websites: authored.flatMap(item => [item?.interface?.websiteURL, item?.homepage]).filter(value => typeof value === 'string'),
     } : {}),
     ...(distinctComposer ? { composer } : {}),
     portrait: { light: served(portrait), dark: served(portrait) },
@@ -695,6 +695,9 @@ export async function readyCatalogIcon(icons, { loadRemote, discoveries = false,
     : icons?.listing || []
   const read = async (url) => {
     if (url?.startsWith('data:image/') && url.length <= 96 * 1024) return url
+    // A declared local original remains usable when it is too large to build
+    // a thumbnail. The browser can decode it without blocking catalog scans.
+    if (!discoveries && url?.startsWith('/universal-plugin-hub/api/plugin-icon?')) return url
     const target = remoteIconTarget(url)
     if (!target) return null
     if (refresh && loadRemote) {

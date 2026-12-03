@@ -3,7 +3,6 @@
 	const MARKET_ROW_PITCH = 62;
 	const MARKET_GRID_INSET = 20;
 	const MARKET_ONE_COLUMN = "(max-width: 480px)";
-	const MARKET_ARTWORK_PAINT_BUDGET = 180;
 
 	function renderMarketCards(plugins, renderCard) {
 		if (plugins.length < MARKET_PAGE_THRESHOLD) return plugins.map(renderCard);
@@ -22,64 +21,52 @@
 		return h("div", { className: "cpm-market-pages", role: "list", "aria-label": "插件" }, pages);
 	}
 
-	function useMarketArtworkPaint(gridRef, sourceId, open, count, artwork, snapshotReady) {
+	function useArtworkPaint(containerRef, visitKey, open, count) {
 		const visit = useRef(null);
 		useSafeLayoutEffect(() => {
-			const grid = gridRef.current;
+			const grid = containerRef.current;
 			if (!open || !grid) {
 				visit.current = null;
 				return;
 			}
-			if (visit.current?.sourceId !== sourceId) {
-				visit.current = { sourceId, deadline: 0, painted: false };
-			}
+			if (visit.current?.key !== visitKey) visit.current = { key: visitKey, ready: false };
 			const frame = visit.current;
-			if (frame.painted || !count || typeof Image !== "function" || typeof Image.prototype.decode !== "function") return;
-			frame.deadline ||= Date.now() + MARKET_ARTWORK_PAINT_BUDGET;
-			let timeout;
-			const reveal = () => {
-				clearTimeout(timeout);
-				frame.painted = true;
-				delete grid.dataset.artworkLoading;
+			if (frame.ready || !count || typeof MutationObserver !== "function" || !grid.querySelectorAll) return;
+			const check = () => {
+				const viewport = grid.getBoundingClientRect();
+				const visible = node => {
+					const rect = node.getBoundingClientRect();
+					return rect.bottom > viewport.top && rect.top < viewport.bottom;
+				};
+				// Measure only visible page groups so offscreen content stays lazy.
+				const pages = [...grid.querySelectorAll(".cpm-market-page")];
+				const scopes = pages.length ? pages.filter(visible) : [grid];
+				const pending = scopes.flatMap(scope => [...scope.querySelectorAll("[data-cpm-icon-pending]")].filter(visible));
+				if (pending.length) {
+					grid.setAttribute?.("aria-busy", "true");
+					for (const tile of pending) {
+						const image = tile.querySelector("img:last-child");
+						if (image?.loading === "lazy") image.loading = "eager";
+					}
+					return true;
+				}
+				frame.ready = true;
+				cleanup();
+				return false;
 			};
-			const remaining = frame.deadline - Date.now();
-			if (remaining <= 0) {
-				reveal();
-				return;
-			}
-
-			// The scroll restoration layout effect has already positioned the grid.
-			const columns = window.matchMedia?.(MARKET_ONE_COLUMN)?.matches ? 1 : 2;
-			const start = Math.max(0, Math.floor((grid.scrollTop - MARKET_GRID_INSET) / MARKET_ROW_PITCH)) * columns;
-			const end = start + Math.min(32, (Math.ceil(grid.clientHeight / MARKET_ROW_PITCH) + 1) * columns);
-			const cards = grid.querySelectorAll("[data-market-index]");
-			const images = [];
-			for (let index = start; index < Math.min(cards.length, end); index++) {
-				const image = cards[index].querySelector(".cpm-market-artwork > img:last-child");
-				if (image && !markArtworkReady(image) && !image.hasAttribute("data-failed")) images.push(image);
-			}
-			if (snapshotReady && !images.length) {
-				reveal();
-				return;
-			}
-
-			grid.dataset.artworkLoading = "";
-			let active = true;
-			timeout = setTimeout(reveal, remaining);
-			const decoding = images.map(image => {
-				image.loading = "eager";
-				return image.decode().then(() => { if (active) markArtworkReady(image); });
-			});
-			// The saved first-screen artwork may only cover part of this viewport.
-			Promise.allSettled(decoding).then(() => {
-				if (active && snapshotReady) reveal();
-			});
-			return () => {
-				active = false;
-				clearTimeout(timeout);
-				delete grid.dataset.artworkLoading;
+			const observer = new MutationObserver(check);
+			const cleanup = () => {
+				observer.disconnect();
+				grid.removeEventListener?.("scroll", check);
+				window.removeEventListener?.("resize", check);
+				grid.removeAttribute?.("aria-busy");
 			};
-		}, [gridRef, sourceId, open, count, artwork, snapshotReady]);
+			if (!check()) return;
+			observer.observe(grid, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-cpm-icon-pending"] });
+			grid.addEventListener("scroll", check, { passive: true });
+			window.addEventListener("resize", check);
+			return cleanup;
+		}, [containerRef, visitKey, open, count]);
 	}
 
 	function useMarketGridResize(gridRef, sourceId, enabled) {

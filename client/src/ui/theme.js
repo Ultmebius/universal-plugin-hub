@@ -1,14 +1,11 @@
 	function ensureCss() {
-		const styles = CSS + CATALOG_FALLBACK_STYLE;
-		let el = document.getElementById("cpm-style");
-		if (!el) {
-			el = document.createElement("style");
-			el.id = "cpm-style";
-			el.textContent = styles;
-			document.head.appendChild(el);
-		} else if (el.textContent !== styles) {
-			el.textContent = styles;
-		}
+		if (typeof document === "undefined" || !document.head) return;
+		const style = document.createElement("style");
+		style.id = "cpm-style";
+		style.textContent = CSS + CATALOG_FALLBACK_STYLE;
+		document.getElementById?.(style.id)?.remove();
+		document.head.append(style);
+		return () => style.remove();
 	}
 
 	function isDarkMode(ctx, rootEl) {

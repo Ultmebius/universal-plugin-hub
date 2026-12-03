@@ -365,7 +365,7 @@
 					ownerPlugin && h("span", {
 						className: "cpm-connector-owner-icon",
 						title: ownerPlugin.displayName || ownerPlugin.name || owner,
-					}, h(PluginIcon, { plugin: ownerPlugin, isDark, eager: true })),
+					}, h(PluginIcon, { plugin: ownerPlugin, isDark, eager: true, preferPreview: true })),
 					// Baseline alignment, not center: the name is 14px/600 while the
 					// pill and the tool count are 11–11.5px, and centering each box
 					// leaves the smaller text sitting a couple of pixels high — the
@@ -1424,6 +1424,7 @@
 			try {
 				const body = await loadMarketSource(sourceId);
 				if ((detailEpochRef.current[sourceId] || 0) !== epoch) return;
+				rememberCatalogArtworkPreview(sourceId, body.artworkPreview);
 				const plugins = body.plugins || [];
 				setRows(prev => prev?.[sourceId] !== previous || previous === plugins
 					? prev : { ...prev, [sourceId]: plugins });
@@ -1596,6 +1597,13 @@
 
 		const cleanupRemovedSource = (removedId) => {
 			invalidateSourceDetailCache(removedId);
+			forgetCatalogArtwork(removedId);
+			setOtherArtwork(previous => {
+				if (!previous.has(removedId)) return previous;
+				const remaining = new Map(previous);
+				remaining.delete(removedId);
+				return remaining;
+			});
 			const currentSources = SESSION_STORE.state?.sources || state.sources;
 			const remainingSources = currentSources.filter((s) => s && s.id !== removedId);
 			ensureActiveSource(remainingSources);
@@ -1710,8 +1718,9 @@
 		const currentDetailPlugin = detail || (view && view.type === "detail" ? view.plugin : null);
 		const manageRecord = view.type === "manage" ? state.plugins.find(r => r.name === view.pluginName) : null;
 		const artworkDetailKey = view.type === "detail" ? currentDetailPlugin : manageRecord?.name;
-		const { icons: sourceArtwork, ready: artworkReady, updatedAt: artworkUpdatedAt } = useCatalogArtwork(activeSourceId, rows?.[activeSourceId], lastCatalogScrollRef, artworkDetailKey);
-		useMarketArtworkPaint(gridRef, activeSourceId, marketGridOpen, visible.length, sourceArtwork, artworkReady);
+		const { icons: sourceArtwork, ready: artworkReady, pending: artworkPending, updatedAt: artworkUpdatedAt } = useCatalogArtwork(activeSourceId, rows?.[activeSourceId], lastCatalogScrollRef, artworkDetailKey);
+		useArtworkPaint(gridRef, JSON.stringify([activeSourceId, isDark]), marketGridOpen || (isSourceBrowse && activeSourceId === "skills-local"), visible.length);
+		useArtworkPaint(mcpGridRef, isDark, mcpsOpen, pluginMcpRows.length);
 		const [otherArtwork, setOtherArtwork] = useState(() => new Map());
 		const rememberOtherArtwork = useCallback((id, icons) => {
 			setOtherArtwork(previous => {
@@ -1975,6 +1984,7 @@
 				paged: pagedMarket,
 				iconPlugin: resolveMarketplaceIcon(plugin),
 				artwork: sourceArtwork?.[plugin.name],
+				artworkPending: artworkPending === true || artworkPending?.has?.(plugin.name),
 				eagerIcon: index < 24,
 				installed: installedNames.has(plugin.name),
 				installing: installingNames.has(installKey),
@@ -1985,7 +1995,7 @@
 				onManage: onMarketManage,
 				onInstall: onMarketInstall,
 			});
-		}) : null, [marketGridOpen, pagedMarket, visible, sourceArtwork, resolveMarketplaceIcon, installedNames, installingNames, isDark, onMarketHover, onMarketLeave, onMarketOpen, onMarketManage, onMarketInstall]);
+		}) : null, [marketGridOpen, pagedMarket, visible, sourceArtwork, artworkPending, resolveMarketplaceIcon, installedNames, installingNames, isDark, onMarketHover, onMarketLeave, onMarketOpen, onMarketManage, onMarketInstall]);
 		const updateInstalledPlugin = async (name) => {
 			const pending = updatingPluginsRef.current;
 			if (pending.has(name)) return;

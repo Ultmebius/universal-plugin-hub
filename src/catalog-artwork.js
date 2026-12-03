@@ -12,7 +12,7 @@ import { marketRoot, readState, sourceCacheDir } from './store.js'
 const artworkJobs = new Map()
 const artworkCache = new Map()
 const ARTWORK_CACHE_LIMIT = 4
-export const ARTWORK_FORMAT = 7
+export const ARTWORK_FORMAT = 8
 const INLINE_BUDGET = 8 * 1024 * 1024
 const STARTUP_BUDGET = 128 * 1024
 const ARTWORK_RETRY_MS = 6 * 60 * 60 * 1000
@@ -43,14 +43,14 @@ function artworkWebsites(links) {
   return [...new Set(links.filter(isArtworkWebsite))].slice(0, 2)
 }
 
-function snapshotPath(sourceId, { legacy = false } = {}) {
+function snapshotPath(sourceId, format = ARTWORK_FORMAT) {
   const filename = `${safeSegment(sourceId, 'source id')}.json`
   const root = join(marketRoot(), 'catalog-artwork')
-  return legacy ? join(root, filename) : join(root, `v${ARTWORK_FORMAT}`, filename)
+  return format ? join(root, `v${format}`, filename) : join(root, filename)
 }
 
 function retireLegacyArtwork(sourceId) {
-  return rm(snapshotPath(sourceId, { legacy: true }), { force: true }).catch(() => {})
+  return Promise.all([0, 7].map(format => rm(snapshotPath(sourceId, format), { force: true }).catch(() => {})))
 }
 
 async function readCheckoutRevision(sourceId) {
@@ -98,8 +98,7 @@ export function warmStartupMarketplaceArtwork() {
   if (sourceId) return prepareMarketplaceArtwork(sourceId)
 }
 
-export function startupMarketplaceArtwork() {
-  const sourceId = firstMarketSource()
+export function startupMarketplaceArtwork(sourceId = firstMarketSource()) {
   if (!sourceId) return null
   const cached = artworkCache.get(sourceId)
   if (cached) return { sourceId, format: ARTWORK_FORMAT, icons: cached.head, updatedAt: cached.updatedAt }
@@ -149,11 +148,7 @@ async function buildArtwork(sourceId, job) {
   let cached = artworkCache.get(sourceId)
   if (!cached) {
     cached = await readSavedArtwork(file)
-    if (cached && !job.obsolete) {
-      // A restarted host can show the saved artwork while the checkout is revalidated.
-      job.showLocal(cached)
-      await retireLegacyArtwork(sourceId)
-    }
+    if (cached && !job.obsolete) await retireLegacyArtwork(sourceId)
   }
   const rows = readMarketplace(sourceId, undefined, { compactCatalog: true })
   const fingerprint = createHash('sha256').update(await readCheckoutRevision(sourceId)).update(JSON.stringify(rows.map(artworkIdentity))).digest('hex')
@@ -163,8 +158,6 @@ async function buildArtwork(sourceId, job) {
     job.showLocal(cached)
     return setLru(artworkCache, ARTWORK_CACHE_LIMIT, sourceId, cached)
   }
-  if (cached?.fingerprint === fingerprint) job.showLocal(cached)
-
   const installedNames = new Set(readState().plugins.map(plugin => plugin.name))
   const sorted = [...rows].sort((a, b) => Number(installedNames.has(b.name)) - Number(installedNames.has(a.name))
     || (a.displayName || a.name).localeCompare(b.displayName || b.name))
@@ -189,7 +182,7 @@ async function buildArtwork(sourceId, job) {
     const rowsByName = new Map(batch.map(row => [row.name, row]))
     for (const item of readMarketplaceIconRows(sourceId, new Set(rowsByName.keys()))) {
       const identity = artworkIdentity(rowsByName.get(item.name))
-      const preserved = cached?.identities?.[item.name] === identity && cached.icons[item.name]
+      const previous = cached?.identities?.[item.name] === identity && cached.icons[item.name]
       const manifest = await readyCatalogIcon(item.icons)
       const discovery = !manifest && await readyCatalogIcon(item.icons, { discoveries: true })
       const publisher = githubPublisherIcon(item.source, item.metadata)
@@ -199,7 +192,13 @@ async function buildArtwork(sourceId, job) {
         || (verified.directory ? !repository && verified.sources?.includes(sourceId) : sourceId === 'anthropic'))
       const official = matchesVerified ? { src: verified.src, product: true } : null
       const websites = artworkWebsites(item.icons.websites)
-      const authored = manifest || (preserved && !preserved.publisher && !preserved.product && preserved)
+      const remoteListing = item.icons.listing.flatMap(({ light, dark }) => [light, dark])
+        .filter(url => url?.startsWith('/universal-plugin-hub/api/icon?'))
+      // A failed network lookup can keep its last good bytes. A removed local
+      // icon or discovery should fall through to the next current candidate.
+      const previousAuthored = previous?.src?.startsWith('data:image/') && !previous.publisher && !previous.product
+        && (item.iconManifestRemote || remoteListing.length) ? previous : null
+      const authored = manifest || previousAuthored
       const fromDirectory = official && verified.directory
       let selected = (fromDirectory ? official : authored || official) || (discovery && { ...discovery, product: true })
       if (!selected) {
@@ -208,12 +207,12 @@ async function buildArtwork(sourceId, job) {
           if (src) { selected = { src, product: true, website: true }; break }
         }
       }
-      selected ||= preserved || await readyPublisherIcon(publisher)
+      const previousFallback = (previous?.publisher && publisher) || (previous?.website && websites.length) ? previous : null
+      selected ||= previousFallback || await readyPublisherIcon(publisher)
       identities[item.name] = identity
       add(item.name, selected)
       const retry = job.rebuild || !cached || cached.retryAfter <= Date.now() || cached.identities?.[item.name] !== identity
-      const hasUnreadyListing = item.icons.listing.some(({ light, dark }) => [light, dark].some(url =>
-        url?.startsWith('/universal-plugin-hub/api/icon?') && (job.rebuild || !item.icons.previews?.[url])))
+      const hasUnreadyListing = remoteListing.some(url => job.rebuild || !item.icons.previews?.[url])
       const needsManifest = !fromDirectory && (hasUnreadyListing || (item.iconManifestRemote && !manifest))
       if (retry && (needsManifest || ((!selected || selected.publisher || selected.website) && (websites.length || publisher)))) {
         remote.push({ ...item, publisher, websites, needsManifest, first: firstCards.has(item.name),
@@ -242,6 +241,14 @@ async function buildArtwork(sourceId, job) {
   }
   const local = publish(remote.length ? 0 : Date.now() + ARTWORK_RETRY_MS)
   job.remote = remote.length > 0
+  job.pendingNames = new Set(remote.filter(({ name, needsManifest }) => {
+    const icon = icons[name]
+    if (!icon || icon.publisher || icon.website) return true
+    // A previously resolved mark for the same catalog item can stay visible
+    // during periodic validation. An unverified fallback still waits.
+    return needsManifest && !(cached?.retryAfter && cached.identities?.[name] === identities[name]
+      && cached.icons[name]?.src === icon.src)
+  }).map(item => item.name))
   job.showLocal(local)
   let pendingWrite = Promise.resolve()
   const persist = (snapshot) => {
@@ -289,11 +296,12 @@ async function buildArtwork(sourceId, job) {
       }
       if (!icons[item.name]) add(item.name, await readyPublisherIcon(item.publisher, true))
     })))
+    if (job.obsolete) break
+    const partial = publish(0)
+    for (const item of batch) job.pendingNames.delete(item.name)
     const openingReady = openingRemaining > 0 && (openingRemaining -= batch.length) === 0
-    if (!job.obsolete && (openingReady || Date.now() - lastPublish >= 1800)) {
-      const before = current?.revision
-      const partial = publish(0)
-      if (partial.revision !== before) await persist(partial)
+    if (openingReady || Date.now() - lastPublish >= 1800) {
+      if (partial.revision !== job.persisted?.revision) await persist(partial)
       if (openingReady) job.showOpening(partial)
       lastPublish = Date.now()
     }
@@ -332,8 +340,11 @@ export async function visibleMarketplaceArtwork(sourceId) {
   const cached = artworkCache.get(sourceId)
   if (!artworkJobs.has(sourceId) && cached?.scannedRevision === marketplaceArtworkRevision(sourceId) && cached.retryAfter > Date.now()) return cached
   const job = artworkJob(sourceId)
-  const artwork = job.latest || cached || await job.local
-  return { ...artwork, pending: artworkJobs.get(sourceId) === job && job.remote !== false }
+  // The first snapshot needs the set of items still being resolved. Sending
+  // the disk snapshot before that scan makes the client wait for another poll.
+  const artwork = job.latest || await job.local || cached
+  const pending = artworkJobs.get(sourceId) === job && job.remote !== false
+  return { ...artwork, pending, ...(pending && job.pendingNames ? { pendingNames: [...job.pendingNames] } : {}) }
 }
 
 export async function openingMarketplaceArtwork(sourceId) {

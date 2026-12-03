@@ -566,6 +566,8 @@ test('client.js registers @ input trigger (order -1, scoped UI, reference chip) 
     // 1. Eager scoped style injection covering menu rows, compact inline chips, & frosted squircle popover
     const atStyle = appendedStyles.find(s => 'uphAtPlugins' in s.dataset)
     assert.ok(atStyle, 'client must inject @ plugins scoped <style> on apply')
+    const sharedStyle = appendedStyles.find(s => s.id === 'cpm-style')
+    assert.match(sharedStyle?.textContent ?? '', /\.cpm-card-icon\s*\{[^}]*overflow:\s*hidden/)
     assert.match(atStyle.textContent, /button\[id\^="dsh-slash-option-plugins-"\]/)
     assert.match(atStyle.textContent, /text-align:\s*left/)
     assert.match(atStyle.textContent, /\.cpm-at-plugin-chip/)
@@ -573,7 +575,8 @@ test('client.js registers @ input trigger (order -1, scoped UI, reference chip) 
     assert.match(sentChipStyle, /display:\s*inline;/)
     assert.match(sentChipStyle, /user-select:\s*all;/)
     assert.match(atStyle.textContent, /--dsw-alias-label-primary/)
-    assert.match(atStyle.textContent, /width:\s*clamp\(13px,\s*1em,\s*16px\)/)
+    assert.match(atStyle.textContent, /--cpm-icon-size:\s*clamp\(13px,\s*1em,\s*16px\)/)
+    assert.doesNotMatch(atStyle.textContent, /\.cpm-card-icon/)
     assert.match(atStyle.textContent, /\[data-composer-chip="plugins"\]\[data-uph-plugin-resolved="true"\]\s*>\s*span:not\(\[data-uph-chip-icon\]\)\s*>\s*span:first-child[\s\S]*display:\s*none\s*!important/)
     assert.match(atStyle.textContent, /\.cpm-at-plugin-popover\s*\{[\s\S]*max-width:\s*min\(204px,\s*calc\(100vw - 24px\)\)[\s\S]*border-radius:\s*var\(--dsw-radius-lg,\s*16px\);[\s\S]*corner-shape:\s*squircle;[\s\S]*backdrop-filter:\s*blur\(20px\)\s*saturate\(180%\)/)
     assert.match(atStyle.textContent, /\.cpm-at-plugin-popover-desc\s*\{[\s\S]*text-wrap:\s*pretty;/)
@@ -1709,6 +1712,7 @@ test('client @ plugins review fixes: fetchSeq order, live icon snapshot, display
         icons: {
           light: ['/universal-plugin-hub/api/plugin-icon?name=alpha&v=light-v2'],
           dark: ['/universal-plugin-hub/api/plugin-icon?name=alpha&v=dark-v2'],
+          composer: { dark: ['/universal-plugin-hub/api/plugin-icon?name=alpha&v=composer-dark-v2'] },
         },
       },
       {
@@ -1724,7 +1728,6 @@ test('client @ plugins review fixes: fetchSeq order, live icon snapshot, display
     ])
     await new Promise(resolve => setTimeout(resolve, 20))
 
-    act(() => { iconTree.update(React.createElement(AlphaIconBefore)) })
     assert.match(JSON.stringify(iconTree.toJSON()), /alpha&v=light-v2/, 'cached icon component reflects updated metadata instead of stale snapshot')
 
     // 3. Composer chip stays resolved when server updates displayName, while reusing element for a different label re-resolves
@@ -1751,6 +1754,7 @@ test('client @ plugins review fixes: fetchSeq order, live icon snapshot, display
     act(() => {
       themeObserver.trigger([{ type: 'attributes', attributeName: 'data-ds-dark-theme', target: fakeDoc.body }])
     })
+    assert.match(JSON.stringify(iconTree.toJSON()), /alpha&v=composer-dark-v2/, 'an open @ menu updates its artwork when the theme changes')
     assert.match(JSON.stringify(sentRenderer.toJSON()), /alpha&v=light-v2/, 'sent message chip keeps the same artwork across themes')
 
     // 5. Microtask queued right before dispose must NOT create orphan icon slot after teardown

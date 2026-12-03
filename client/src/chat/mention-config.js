@@ -10,10 +10,9 @@
 	gap: 8px;
 }
 [role="listbox"] button[id^="dsh-slash-option-plugins-"] > span:first-child {
-	width: 16px;
-	height: 16px;
-	border-radius: 4px;
-	overflow: hidden;
+	--cpm-icon-size: 16px;
+	width: var(--cpm-icon-size);
+	height: var(--cpm-icon-size);
 }
 [role="listbox"] button[id^="dsh-slash-option-plugins-"] > span:nth-child(2) {
 	font-weight: 600;
@@ -22,51 +21,10 @@
 [role="listbox"] button[id^="dsh-slash-option-plugins-"] > span:nth-child(3) {
 	text-align: left;
 }
-.cpm-at-plugin-icon,
-.cpm-at-plugin-chip-icon {
-	position: relative;
+.cpm-at-plugin-icon {
+	--cpm-icon-size: 16px;
+	--cpm-icon-radius: 5px;
 	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	width: 100%;
-	height: 100%;
-	flex: none;
-	overflow: hidden;
-	border-radius: 3px;
-}
-.cpm-at-plugin-icon .cpm-card-icon,
-.cpm-at-plugin-chip-icon .cpm-card-icon,
-.cpm-at-plugin-icon .cpm-icon-underlay > .cpm-card-icon,
-.cpm-at-plugin-chip-icon .cpm-icon-underlay > .cpm-card-icon {
-	width: 100% !important;
-	height: 100% !important;
-	flex: none !important;
-	margin: 0 !important;
-	padding: 0 !important;
-	border: none !important;
-	border-radius: 3px !important;
-	corner-shape: initial !important;
-	box-shadow: none !important;
-	background: transparent !important;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	position: relative;
-	overflow: hidden;
-}
-.cpm-at-plugin-icon .cpm-card-icon img,
-.cpm-at-plugin-icon .cpm-card-icon svg,
-.cpm-at-plugin-icon > svg,
-.cpm-at-plugin-icon > img,
-.cpm-at-plugin-chip-icon .cpm-card-icon img,
-.cpm-at-plugin-chip-icon .cpm-card-icon svg,
-.cpm-at-plugin-chip-icon > svg,
-.cpm-at-plugin-chip-icon > img {
-	width: 100% !important;
-	height: 100% !important;
-	border-radius: 3px !important;
-	object-fit: contain !important;
-	display: block;
 }
 [data-composer-chip="plugins"] {
 	display: inline-flex;
@@ -94,16 +52,10 @@
 	user-select: all;
 }
 .cpm-at-plugin-chip > .cpm-at-plugin-chip-icon-wrap {
-	display: inline-block;
 	margin-inline-end: 4px;
 	vertical-align: -0.125em;
 	top: auto;
 	pointer-events: none;
-}
-.cpm-at-plugin-chip .cpm-at-plugin-chip-icon,
-.cpm-at-plugin-chip .cpm-card-icon {
-	display: inline-block;
-	vertical-align: top;
 }
 body[data-ds-dark-theme] [data-composer-chip="plugins"],
 body[data-ds-dark-theme] .cpm-at-plugin-chip {
@@ -149,14 +101,15 @@ body[data-ds-dark-theme] .cpm-at-plugin-chip {
 	font-weight: 500;
 }
 .cpm-at-plugin-chip-icon-wrap {
+	--cpm-icon-size: clamp(13px, 1em, 16px);
+	--cpm-icon-radius: calc(var(--cpm-icon-size) / 3);
 	display: inline-flex;
-	width: clamp(13px, 1em, 16px);
-	height: clamp(13px, 1em, 16px);
+	width: var(--cpm-icon-size);
+	height: var(--cpm-icon-size);
 	flex: none;
 	align-items: center;
 	justify-content: center;
 	align-self: center;
-	overflow: hidden;
 	line-height: 1;
 	position: relative;
 	top: 0.05em;

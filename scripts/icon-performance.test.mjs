@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, symlinkSync, statSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, symlinkSync, statSync, utimesSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createServer } from 'node:http'
@@ -79,7 +79,10 @@ test('HTTP caching (ETag / 304 / Cache-Control), O(1) /plugin-icon, LRU caches, 
 
     const skillDir = join(process.env.DSH_AGENTS_HOME, 'skills', 'perf-skill')
     write(join(skillDir, 'SKILL.md'), '---\nname: perf-skill\ndescription: perf\n---\nbody\n')
-    write(join(skillDir, 'assets', 'icon.svg'), svgA)
+    const skillIconFile = join(skillDir, 'assets', 'icon.svg')
+    const originalFileTime = new Date('2025-01-01T12:00:00Z')
+    write(skillIconFile, svgA)
+    utimesSync(skillIconFile, originalFileTime, originalFileTime)
     const skills = createSkillsManager()
     const [skillSummary] = skills.entries()
 
@@ -196,7 +199,10 @@ test('HTTP caching (ETag / 304 / Cache-Control), O(1) /plugin-icon, LRU caches, 
     })
 
     await t.test('GET /skills/icon sets ETag, max-age=3600, handles If-None-Match 304, and invalidates on disk change/removal', async () => {
-      const skillIconUrl = `/universal-plugin-hub/api/skills/icon?id=${encodeURIComponent(skillSummary.id)}`
+      const skillIconUrl = skillSummary.icons.light[0]
+      assert.match(skillIconUrl, /\/skills\/icon\?id=[^&]+&v=/)
+      assert.equal(skillSummary.icons.dark[0], skillIconUrl)
+      assert.equal(skills.refresh()[0].icons.light[0], skillIconUrl)
       const first = await request(skillIconUrl)
       assert.equal(first.status, 200)
       assert.equal(first.headers['Cache-Control'], 'public, max-age=3600')
@@ -209,18 +215,24 @@ test('HTTP caching (ETag / 304 / Cache-Control), O(1) /plugin-icon, LRU caches, 
       assert.equal(hit304.headers['Cache-Control'], 'public, max-age=3600')
       assert.equal(hit304.headers['ETag'], first.headers['ETag'])
 
-      // Mutate file on disk -> ETag updates, old ETag returns 200 with new bytes
-      const skillIconFile = join(skillDir, 'assets', 'icon.svg')
-      writeFileSync(skillIconFile, svgB)
+      // File copies may keep both mtime and length. The new bytes still need a fresh URL.
+      const replacement = Buffer.from(svgA.toString().replace('r="10"', 'r="09"'))
+      assert.equal(replacement.length, svgA.length)
+      writeFileSync(skillIconFile, replacement)
+      utimesSync(skillIconFile, originalFileTime, originalFileTime)
       const updated = await request(skillIconUrl, { 'if-none-match': first.headers['ETag'] })
       assert.equal(updated.status, 200)
-      assert.deepEqual(updated.body, svgB)
+      assert.deepEqual(updated.body, replacement)
       assert.notEqual(updated.headers['ETag'], first.headers['ETag'])
+      const refreshedUrl = skills.refresh()[0].icons.light[0]
+      assert.notEqual(refreshedUrl, skillIconUrl, 'refresh must bypass a still-fresh browser cache entry')
+      assert.deepEqual((await request(refreshedUrl)).body, replacement)
 
       // Remove file on disk -> 404 immediately
       rmSync(skillIconFile, { force: true })
       const gone = await request(skillIconUrl)
       assert.equal(gone.status, 404)
+      assert.deepEqual(skills.refresh()[0].icons.light, [])
     })
 
     await t.test('GET /plugin-icon resolves O(1) without full-marketplace scan, handles installedDir, and returns 404 on delete/traversal', async () => {

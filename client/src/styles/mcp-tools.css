@@ -107,29 +107,9 @@
    14px label reads as "a little bigger than the name" without touching the
    row height: the 30px action buttons on the right already set it. */
 .cpm-connector-owner-icon {
+	--cpm-icon-size: 24px;
 	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	width: 24px;
-	height: 24px;
-	flex: 0 0 24px;
-	border-radius: var(--cpm-connector-icon-radius);
-	overflow: hidden;
-}
-.cpm-connector-owner-icon > .cpm-card-icon {
-	width: 24px;
-	height: 24px;
-	flex: 0 0 24px;
-	border-radius: var(--cpm-connector-icon-radius);
-	box-shadow: none;
-}
-/* The fallback badge carries a hard-coded 34px <img>, which overflows a 24px
-   well; the declared logo image is already sized by .cpm-card-icon img. */
-.cpm-connector-owner-icon .cpm-card-icon img {
-	width: 100%;
-	height: 100%;
-	object-fit: contain;
-	border-radius: 7px;
+	flex: none;
 }
 
 .cpm-connector-collapse-btn {

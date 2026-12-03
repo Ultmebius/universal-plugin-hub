@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { Readable } from 'node:stream'
 import { setTimeout as pause } from 'node:timers/promises'
 import { mountRoutes } from '../src/routes.js'
+import { ARTWORK_FORMAT } from '../src/catalog-artwork.js'
 import { marketRoot, readState, writeState, sourceCacheDir, statePath, normalizeGitRepoUrl, sourceIdFromGitUrl } from '../src/store.js'
 import { createSkillsManager } from '../src/skills.js'
 
@@ -59,7 +60,7 @@ test('DELETE /sources/:sourceId cleans up state.tabOrder and preserves remaining
       write(join(checkout, 'tiles', 'tile', '.antigravity-plugin', 'plugin.json'), { name: 'tile', logo: './icon.svg' })
       const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle fill="#55aaff" cx="8" cy="8" r="6"/></svg>'
       write(join(checkout, 'tiles', 'tile', 'icon.svg'), svg)
-      const snapshotFile = join(marketRoot(), 'catalog-artwork', 'v7', `${sourceId}.json`)
+      const snapshotFile = join(marketRoot(), 'catalog-artwork', `v${ARTWORK_FORMAT}`, `${sourceId}.json`)
       const headers = { 'x-uph-catalog-view': 'compact' }
       assert.equal((await request('POST', '/sources/ensure', headers, { url })).body.pluginCount, 1)
       for (let attempt = 0; attempt < 50 && !existsSync(snapshotFile); attempt++) await pause(20)
@@ -68,6 +69,10 @@ test('DELETE /sources/:sourceId cleans up state.tabOrder and preserves remaining
       assert.equal(added.body.plugins[0].iconsDeferred, true)
       const artwork = await request('GET', `/market/artwork?sourceId=${sourceId}`)
       assert.deepEqual(artwork.body.icons.tile, { src: 'data:image/svg+xml;base64,' + Buffer.from(svg).toString('base64') })
+      const compact = await request('GET', `/market?sourceId=${sourceId}`, headers)
+      assert.equal(compact.body.artworkPreview.sourceId, sourceId)
+      assert.equal(compact.body.artworkPreview.format, ARTWORK_FORMAT)
+      assert.deepEqual(compact.body.artworkPreview.icons, artwork.body.icons)
       assert.equal((await request('DELETE', `/sources/${sourceId}`)).status, 200)
       assert.equal(existsSync(snapshotFile), false)
     })
