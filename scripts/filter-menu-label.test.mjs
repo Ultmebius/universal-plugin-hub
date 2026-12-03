@@ -36,8 +36,7 @@ function makeMockNode() {
 }
 
 /** Execute client.js in a minimal React harness and return its registered Main component and document event dispatcher. */
-function loadMainHarness({ sources, plugins, rows }) {
-  const storage = new Map()
+function loadMainHarness({ sources, plugins, rows, storage = new Map(), refreshCalls, updatePlugin, readState = () => ({ sources, plugins }) }) {
   const localStorage = {
     getItem: (k) => (storage.has(k) ? storage.get(k) : null),
     setItem: (k, v) => storage.set(k, String(v)),
@@ -49,7 +48,7 @@ function loadMainHarness({ sources, plugins, rows }) {
     const method = (options.method || 'GET').toUpperCase()
     const cleanUrl = String(url).replace(/^\/universal-plugin-hub\/api/, '')
     if (method === 'GET' && cleanUrl === '/state') {
-      return { ok: true, status: 200, json: async () => structuredClone({ sources, plugins }) }
+      return { ok: true, status: 200, json: async () => structuredClone(readState()) }
     }
     if (method === 'GET' && cleanUrl === '/mcps') {
       return { ok: true, status: 200, json: async () => ({ mcps: [] }) }
@@ -63,7 +62,13 @@ function loadMainHarness({ sources, plugins, rows }) {
     }
     if (method === 'POST' && cleanUrl === '/market/refresh') {
       const body = JSON.parse(options.body || '{}')
+      refreshCalls?.push(body.sourceId)
       return { ok: true, status: 200, json: async () => ({ plugins: structuredClone(rows[body.sourceId] || []) }) }
+    }
+    const updateMatch = method === 'POST' && cleanUrl.match(/^\/plugins\/([^/]+)\/update$/)
+    if (updateMatch && updatePlugin) {
+      const result = await updatePlugin(decodeURIComponent(updateMatch[1]))
+      return { ok: true, status: 200, json: async () => result }
     }
     return { ok: true, status: 200, json: async () => ({}) }
   }
@@ -362,5 +367,137 @@ test('installed group badges stay circular for single-digit counts and switch to
     if (renderer) {
       await act(async () => { renderer.unmount() })
     }
+  }
+})
+
+test('updates aggregate original sources, remember seen versions, and return to all plugins at zero', async () => {
+  const sources = [
+    { id: 'first', name: 'First Market' },
+    { id: 'second', name: 'Second Market' },
+    { id: 'unused', name: 'Unused Market' },
+  ]
+  const plugin = (sourceId, name, version) => ({ id: `${sourceId}/${name}`, sourceId, name, version })
+  const plugins = [
+    plugin('first', 'alpha', '1.0.0'),
+    plugin('second', 'beta', '2.0.0'),
+    plugin('first', 'stable', '2.0.0'),
+  ]
+  const rows = {
+    first: [plugin('first', 'alpha', '1.1.0'), plugin('first', 'stable', '2.0.0-rc.2')],
+    second: [plugin('second', 'beta', '2.0.0+build.8'), plugin('second', 'alpha', '9.0.0')],
+  }
+  const storage = new Map()
+  const refreshCalls = []
+  const updateCalls = []
+  let rejectFirstUpdate = true
+  const updatePlugin = (name) => {
+    updateCalls.push(name)
+    if (rejectFirstUpdate) {
+      rejectFirstUpdate = false
+      return { ok: false, error: 'Test refresh failure' }
+    }
+    const record = plugins.find((item) => item.name === name)
+    record.version = rows[record.sourceId].find((item) => item.name === name).version
+    return { ok: true, application: 'applied', skills: [] }
+  }
+
+  let renderer
+  const mount = async () => {
+    const Main = loadMainComponent({ sources, plugins, rows, storage, refreshCalls, updatePlugin })
+    await act(async () => { renderer = create(React.createElement(Main), { createNodeMock: makeMockNode }) })
+    await flush()
+  }
+  const click = async (node) => { await act(async () => { await node.props.onClick({ stopPropagation() {} }) }) }
+  const button = (className) => renderer.root.find((node) => node.type === 'button' && node.props.className?.split(' ').includes(className))
+  const updateItem = () => renderer.root.findAll((node) => node.type === 'button' && node.props.className?.split(' ').includes('cpm-menu-item'))
+    .find((node) => textOf(node).startsWith('可更新'))
+  const hasNotice = () => (button('cpm-filter').props['aria-label'] || '').includes('新更新')
+  const names = () => renderer.root.findAllByProps({ className: 'cpm-card-name-text' }).map(textOf)
+  const updateButton = (name) => renderer.root.find((node) => node.type === 'button' && node.props['aria-label'] === `更新 ${name}`)
+
+  try {
+    await mount()
+    assert.equal(hasNotice(), true)
+    await click(button('cpm-filter'))
+    assert.equal(hasNotice(), true, 'opening the menu alone leaves the notice unread')
+    assert.equal(updateItem().props['aria-label'], '可更新 (1)')
+    assert.equal(textOf(updateItem().findByProps({ className: 'cpm-updates-count' })), '1')
+    assert.match(updateItem().props.className, /\bis-unread\b/)
+    await click(updateItem())
+    assert.equal(hasNotice(), false)
+    assert.deepEqual(names(), ['alpha'])
+
+    await act(async () => { renderer.unmount() })
+    await mount()
+    assert.equal(hasNotice(), false, 'the same version stays read after a reload')
+    await click(button('cpm-filter'))
+    assert.doesNotMatch(updateItem().props.className, /\bis-unread\b/)
+    await click(updateItem())
+
+    rows.first[0].version = '1.2.0'
+    refreshCalls.length = 0
+    await click(button('cpm-icon-btn'))
+    assert.deepEqual([...refreshCalls].sort(), ['first', 'second'])
+    assert.equal(hasNotice(), true, 'a later version of a seen plugin triggers a new notice')
+    await click(button('cpm-filter'))
+    await click(updateItem())
+
+    rows.second[0].version = '2.1.0'
+    await click(button('cpm-icon-btn'))
+    assert.equal(hasNotice(), true)
+    await click(button('cpm-filter'))
+    assert.equal(updateItem().props['aria-label'], '可更新 (2)')
+    await click(updateItem())
+    assert.deepEqual(names(), ['alpha', 'beta'])
+    assert.deepEqual(renderer.root.findAllByProps({ className: 'cpm-installed-group-title' }).map(textOf), ['First Market', 'Second Market'])
+    assert.equal(renderer.root.findAll((node) => node.type === 'button' && textOf(node) === '管理').length, 0)
+
+    const search = renderer.root.findByProps({ placeholder: 'Search plugins...' })
+    await act(async () => { search.props.onChange({ target: { value: 'no-matching-plugin' } }) })
+    assert.deepEqual(names(), [])
+    assert.equal(textOf(button('cpm-filter')), '可更新', 'search does not change the total or exit the filter')
+    await act(async () => { search.props.onChange({ target: { value: '' } }) })
+
+    await click(updateButton('alpha'))
+    assert.deepEqual(names(), ['alpha', 'beta'], 'a failed update stays in the list')
+    await click(updateButton('alpha'))
+    assert.deepEqual(names(), ['beta'])
+    await click(updateButton('beta'))
+    assert.deepEqual(updateCalls, ['alpha', 'alpha', 'beta'])
+    assert.equal(textOf(button('cpm-filter')), '全部插件')
+    assert.equal(hasNotice(), false)
+    await click(button('cpm-filter'))
+    assert.equal(updateItem(), undefined)
+  } finally {
+    if (renderer) await act(async () => { renderer.unmount() })
+  }
+})
+
+test('management reports updates only from the original catalog and with a known installed version', async () => {
+  const installed = (name, version) => ({ name, sourceId: 'original', version })
+  const market = (plugin, sourceId, extra) => ({ ...plugin, sourceId, id: `${sourceId}/${plugin.name}`, version: '9.0.0', ...extra })
+  const plugins = [installed('alias', '1.0.0'), installed('missing', '1.0.0'), installed('unversioned'), installed('outdated', '1.0.0')]
+  const rows = {
+    original: [market(plugins[1], 'original', { sourceMissing: true }), market(plugins[2], 'original'), market(plugins[3], 'original')],
+    mirror: [market(plugins[0], 'mirror')],
+  }
+  const sources = [{ id: 'original', name: 'Original' }, { id: 'mirror', name: 'Mirror' }]
+  const Main = loadMainComponent({ sources, plugins, rows })
+  let renderer
+  const click = async (node) => { await act(async () => { await node.props.onClick({ stopPropagation() {} }) }) }
+  try {
+    await act(async () => { renderer = create(React.createElement(Main), { createNodeMock: makeMockNode }) })
+    await flush()
+    await click(renderer.root.find(node => node.type === 'button' && node.props.className?.split(' ').includes('cpm-filter')))
+    await click(renderer.root.find(node => node.type === 'button' && node.props.className === 'cpm-menu-item' && textOf(node).startsWith('已安装')))
+    for (const record of plugins) {
+      const row = renderer.root.find(node => node.type === 'div' && node.props.className === 'cpm-card' && textOf(node).startsWith(record.name))
+      await click(row)
+      const update = renderer.root.find(node => node.type === 'button' && textOf(node) === 'Update')
+      assert.equal(update.props.disabled, record.name !== 'outdated', record.name)
+      await click(renderer.root.find(node => node.type === 'button' && textOf(node) === 'Back'))
+    }
+  } finally {
+    if (renderer) await act(async () => { renderer.unmount() })
   }
 })

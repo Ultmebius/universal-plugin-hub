@@ -168,7 +168,13 @@ export function listAtPlugins() {
 function compactAtPluginEntry(entry, { includePreviews = true, includeDescriptions = true } = {}) {
   let icons
   if (entry.icons && typeof entry.icons === 'object') {
-    icons = includePreviews ? entry.icons : { light: entry.icons.light || [], dark: entry.icons.dark || [] }
+    const composer = entry.icons.composer
+    icons = includePreviews ? entry.icons : {
+      light: entry.icons.light || [],
+      dark: entry.icons.dark || [],
+      ...(entry.icons.themed ? { themed: true } : {}),
+      ...(composer ? { composer } : {}),
+    }
   }
   if (!includeDescriptions) {
     return {

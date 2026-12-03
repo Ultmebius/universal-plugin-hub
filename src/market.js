@@ -76,7 +76,7 @@ function readCheckoutOrigin(dir) {
 }
 
 /** A marketplace can point back to its own checkout (including a subdirectory). */
-export function sourceRepositoryDir(cache, source) {
+export function sourceRepositoryDir(cache, source, knownOrigin) {
   const resolved = normalizeRemotePluginSource(source)
   if (!resolved || !['url', 'git-subdir', 'github'].includes(resolved.source) || typeof resolved.url !== 'string') return null
   const repoKey = (value) => {
@@ -86,7 +86,7 @@ export function sourceRepositoryDir(cache, source) {
     } catch { return null }
   }
   try {
-    const origin = readCheckoutOrigin(cache)
+    const origin = knownOrigin === undefined ? readCheckoutOrigin(cache) : knownOrigin
     if (!origin || !repoKey(resolved.url) || repoKey(origin) !== repoKey(resolved.url)) return null
     const head = readFileSync(join(cache, '.git', 'HEAD'), 'utf8').trim()
     // Reuse only the requested revision; another branch is a different plugin snapshot.
@@ -98,6 +98,13 @@ export function sourceRepositoryDir(cache, source) {
     const dir = resolved.path ? pluginPath(cache, resolved.path) : cache
     return existsSync(dir) ? dir : null
   } catch { return null }
+}
+
+/** Reuse the checkout origin while resolving a full catalog. */
+export function snapshotSourceRepository(cache) {
+  let origin = null
+  try { origin = readCheckoutOrigin(cache) ?? null } catch {}
+  return (source) => sourceRepositoryDir(cache, source, origin)
 }
 
 function formatGitError(stderr, errorMsg) {

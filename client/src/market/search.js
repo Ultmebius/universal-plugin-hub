@@ -3,6 +3,7 @@
 		return String(s || "").toLowerCase().replace(/[-_.\s/]+/g, "");
 	}
 
+	const searchFields = new WeakMap();
 	function calcSearchScore(query, rawItem) {
 		if (!query) return 1;
 		const q = query.trim().toLowerCase();
@@ -10,12 +11,19 @@
 
 		const qNorm = normalizeSearchStr(q);
 		const item = rawItem || {};
-		const name = String(item.name || "").toLowerCase();
-		const nameNorm = item._normName || (item._normName = normalizeSearchStr(name));
-		const displayName = String(item.displayName || "").toLowerCase();
-		const displayNorm = item._normDisplay || (item._normDisplay = normalizeSearchStr(displayName));
-		const author = item._normAuthor || (item._normAuthor = String(item.author || "").toLowerCase());
-		const desc = item._normDesc || (item._normDesc = String(item.description || "").toLowerCase());
+		let fields = searchFields.get(item);
+		if (!fields) {
+			const name = String(item.name || "").toLowerCase();
+			const displayName = String(item.displayName || "").toLowerCase();
+			fields = {
+				name, nameNorm: normalizeSearchStr(name),
+				displayName, displayNorm: normalizeSearchStr(displayName),
+				author: String(item.author || "").toLowerCase(),
+				desc: String(item.description || "").toLowerCase(),
+			};
+			searchFields.set(item, fields);
+		}
+		const { name, nameNorm, displayName, displayNorm, author, desc } = fields;
 
 		// 1. Exact match on raw or normalized name
 		if (name === q || displayName === q) return 1000;
@@ -53,7 +61,8 @@
 		// 6. Author or Description match
 		if (author.includes(q)) return 300;
 		if (desc.includes(q)) return 200;
-		if (normalizeSearchStr(desc).includes(qNorm)) return 150;
+		const descNorm = fields.descNorm ?? (fields.descNorm = normalizeSearchStr(desc));
+		if (descNorm.includes(qNorm)) return 150;
 
 		return 0;
 	}

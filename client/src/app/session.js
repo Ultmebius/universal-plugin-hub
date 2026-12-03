@@ -1,6 +1,7 @@
 	// ────────────────────────────── Persistent Session & Local Storage Store ──────────────────────────────
 	const STORAGE_KEY_STATE = "cpm_cached_state_v1";
 	const STORAGE_KEY_ROWS = "cpm_cached_rows_v1";
+	const STORAGE_KEY_SEEN_UPDATES = "cpm_seen_plugin_updates_v1";
 
 	function loadCachedState() {
 		try {
@@ -21,11 +22,40 @@
 			if (raw) {
 				const parsed = JSON.parse(raw);
 				if (parsed && typeof parsed === "object") {
+					for (const [sourceId, plugins] of Object.entries(parsed)) {
+						if (sourceId === "skills-local" || !Array.isArray(plugins)) continue;
+						parsed[sourceId] = plugins.map((plugin) => {
+							if (!plugin || plugin.iconsDeferred || plugin.sourceMissing) return plugin;
+							const { icons, ...row } = plugin;
+							return { ...row, iconsDeferred: true };
+						});
+					}
 					return parsed;
 				}
 			}
 		} catch {}
 		return {};
+	}
+
+	let browseRowsCachePending = false;
+	function scheduleBrowseRowsCache() {
+		if (browseRowsCachePending) return;
+		browseRowsCachePending = true;
+		const persist = () => {
+			browseRowsCachePending = false;
+			try { localStorage.setItem(STORAGE_KEY_ROWS, JSON.stringify(SESSION_STORE.rows)); } catch {}
+		};
+		if (typeof globalThis.requestIdleCallback === "function") globalThis.requestIdleCallback(persist, { timeout: 1200 });
+		else setTimeout(persist, 80);
+	}
+
+	function loadSeenPluginUpdates() {
+		try {
+			const entries = JSON.parse(localStorage.getItem(STORAGE_KEY_SEEN_UPDATES));
+			return new Map(entries);
+		} catch {
+			return new Map();
+		}
 	}
 
 	function normalizePanelInset(value) {
@@ -144,12 +174,13 @@
 		browseSortSnapshots: Object.create(null),
 		query: "",
 		installedFilterSources: new Set(),
+		showingUpdates: false,
+		seenPluginUpdates: loadSeenPluginUpdates(),
 		sortBy: "default",
 		activeSourceId: cachedState.sources[0]?.id || "",
 		rows: loadCachedRows(),
 		state: cachedState,
 		scrollTops: {},
-		scrollTop: 0,
 		tabsScrollLeft: null,
 		// Keep the server catalog available for the first render on return.
 		mcps: null,

@@ -6,10 +6,12 @@ import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
 import vm from 'node:vm'
 import { PNG } from 'pngjs'
-import { buildPluginIcons, getOrFetchIcon, imageContentType, readLocalIcon } from '../src/icons.js'
-import { readMarketplace, invalidateMarketplaceCache, pluginDetail } from '../src/parser.js'
-import { sourceRepositoryDir } from '../src/market.js'
-import { sourceCacheDir, marketRoot, writeState } from '../src/store.js'
+import { buildPluginIcons, fetchRemotePluginIcons, getOrFetchIcon, imageContentType, readLocalIcon } from '../src/icons.js'
+import { readMarketplace, readMarketplaceIconRows, invalidateMarketplaceCache, pluginDetail } from '../src/parser.js'
+import { openingMarketplaceArtwork, prepareMarketplaceArtwork, visibleMarketplaceArtwork } from '../src/catalog-artwork.js'
+import { declaredWebsiteIcons, readWebsiteArtwork } from '../src/website-artwork.js'
+import { remoteCheckoutDir, sourceRepositoryDir } from '../src/market.js'
+import { sourceCacheDir, installedDir, marketRoot, writeState } from '../src/store.js'
 import { mountRoutes } from '../src/routes.js'
 
 const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>')
@@ -23,11 +25,12 @@ const client = readFileSync(new URL('../client/client.js', import.meta.url), 'ut
 test('plugin icon parsing, delivery and caching', async (t) => {
   try {
     let localUrl
-    await t.test('Codex theme assets reach marketplace rows as versioned local URLs', () => {
+    await t.test('Codex theme assets reach marketplace rows and the shared artwork snapshot', async () => {
       const dir = join(sourceCacheDir('icon-source'), 'plugins', 'example')
       write(join(dir, '.codex-plugin/plugin.json'), JSON.stringify({ name: 'example', interface: { logo: { light: './assets/light.svg', dark: './assets/dark.svg' } } }))
       write(join(dir, 'assets/light.svg'), svg)
-      write(join(dir, 'assets/dark.svg'), svg)
+      const darkSvg = Buffer.from(svg.toString().replace('r="10"', 'r="11"'))
+      write(join(dir, 'assets/dark.svg'), darkSvg)
       write(join(sourceCacheDir('icon-source'), '.agents/plugins/marketplace.json'), JSON.stringify({ plugins: [{ name: 'example', source: { source: 'local', path: './plugins/example' } }] }))
       const [row] = readMarketplace('icon-source')
       // The first candidate is the file itself, so the row paints with no request.
@@ -39,6 +42,271 @@ test('plugin icon parsing, delivery and caching', async (t) => {
       assert.ok(row.icons.dark.some((url) => /^data:.+/.test(url)), 'dark row is inlined too')
       assert.match(localUrl, /&v=/)
       assert.ok(!localUrl.includes(root))
+      const { icons } = await prepareMarketplaceArtwork('icon-source')
+      assert.deepEqual(icons.example, { src: `data:image/svg+xml;base64,${svg.toString('base64')}`, dark: `data:image/svg+xml;base64,${darkSvg.toString('base64')}` })
+    })
+    await t.test('compact catalogs defer icon bytes and prefer Codex, Antigravity, then Claude', async () => {
+      const sourceId = 'precedence-market'
+      const dir = join(sourceCacheDir(sourceId), 'plugins', 'precedence')
+      const largeSvg = (color) => Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><rect width="96" height="96" fill="' + color + '"/><!--' + ' '.repeat(14000) + '--></svg>')
+      const logo = largeSvg('#2463eb')
+      const claude = largeSvg('#d97706')
+      write(join(dir, 'assets/listing.svg'), logo)
+      write(join(dir, 'assets/claude.svg'), claude)
+      write(join(dir, 'assets/Full Color.svg'), largeSvg('#0acf83'))
+      write(join(dir, 'assets/guessed-icon.svg'), svg)
+      write(join(dir, 'assets/composer.svg'), svg)
+      write(join(dir, '.codex-plugin/plugin.json'), JSON.stringify({ name: 'precedence', interface: { logo: './assets/listing.svg', composerIcon: './assets/composer.svg' } }))
+      write(join(dir, '.antigravity-plugin/plugin.json'), JSON.stringify({ name: 'precedence', logo: './assets/Full Color.svg' }))
+      write(join(dir, '.claude-plugin/plugin.json'), JSON.stringify({ name: 'precedence', icon: './assets/claude.svg' }))
+      write(join(sourceCacheDir(sourceId), '.claude-plugin/marketplace.json'), JSON.stringify({ plugins: [{ name: 'precedence', source: './plugins/precedence', icon: './assets/guessed-icon.svg' }] }))
+      const [compact] = readMarketplace(sourceId, undefined, { compactCatalog: true })
+      assert.equal(compact.iconsDeferred, true)
+      assert.equal(compact.icons, undefined)
+      const [full] = readMarketplace(sourceId, new Set(['precedence']))
+      const iconPath = (url) => new URL(url, 'http://localhost').searchParams.get('path')
+      for (const theme of ['light', 'dark']) {
+        assert.equal(iconPath(full.icons[theme][0]), './assets/listing.svg')
+        assert.equal(Buffer.from(full.icons.previews[full.icons[theme][0]].split(',')[1], 'base64').compare(logo), 0)
+        assert.equal(iconPath(full.icons.composer[theme][1]), './assets/composer.svg')
+      }
+      write(join(dir, '.codex-plugin/plugin.json'), JSON.stringify({ name: 'precedence', interface: { logo: './assets/missing.svg', composerIcon: './assets/composer.svg' } }))
+      invalidateMarketplaceCache(sourceId)
+      assert.equal(iconPath(readMarketplace(sourceId)[0].icons.light[0]), './assets/Full Color.svg')
+      write(join(dir, '.antigravity-plugin/plugin.json'), JSON.stringify({ name: 'precedence', logo: './assets/missing-color.svg' }))
+      invalidateMarketplaceCache(sourceId)
+      assert.equal(iconPath(readMarketplace(sourceId)[0].icons.light[0]), './assets/claude.svg')
+    })
+    await t.test('pinned remote manifests use the same order and prewarm once for the catalog snapshot', async () => {
+      const sourceId = 'external-icons'
+      const source = { source: 'git-subdir', url: 'https://github.com/example/external-icons', path: './plugins/external', sha: 'f1a2' }
+      write(join(sourceCacheDir(sourceId), '.claude-plugin/marketplace.json'), JSON.stringify({ plugins: [{
+        name: 'external', source,
+      }] }))
+      const requested = []
+      globalThis.fetch = async (url) => {
+        requested.push(url)
+        if (url.includes('.codex-plugin')) return Response.json({ interface: { logo: './assets/market.png' } })
+        if (url.includes('.antigravity-plugin')) return Response.json({ logo: './assets/Full Color.svg' })
+        if (url.includes('.claude-plugin')) return Response.json({ icon: './assets/claude.png' })
+        if (url.endsWith('/assets/market.png')) return new Response(svg)
+        return new Response(null, { status: 404 })
+      }
+      try {
+        assert.equal(readMarketplaceIconRows(sourceId, new Set(['external']))[0].iconManifestRemote, true)
+        assert.deepEqual(requested, [])
+        const [first, second] = await Promise.all([fetchRemotePluginIcons(source), fetchRemotePluginIcons(source)])
+        assert.deepEqual(first, second)
+        assert.equal(requested.length, 4)
+        assert.ok(requested.every(url => url.startsWith('https://raw.githubusercontent.com/example/external-icons/f1a2/plugins/external/')))
+        const candidate = url => new URL(url, 'http://localhost').searchParams.get('u')
+        assert.match(candidate(first.light[0]), /\/assets\/market\.png$/)
+        assert.match(candidate(first.light[1]), /\/assets\/Full%20Color\.svg$/)
+        assert.match(candidate(first.light[2]), /\/assets\/claude\.png$/)
+        const artwork = await prepareMarketplaceArtwork(sourceId)
+        assert.equal(artwork.icons.external.src, 'data:image/svg+xml;base64,' + svg.toString('base64'))
+        assert.equal(requested.length, 5)
+        // Importing another module instance drops the in-memory artwork cache.
+        const afterRestart = await import('../src/catalog-artwork.js?disk-reload')
+        assert.deepEqual((await afterRestart.prepareMarketplaceArtwork(sourceId)).icons.external, artwork.icons.external)
+        assert.equal(requested.length, 5)
+      } finally { globalThis.fetch = oldFetch }
+    })
+    await t.test('an older checkout cannot hide artwork declared by the pinned Antigravity manifest', async () => {
+      const sourceId = 'pinned-artwork'
+      const name = 'pinned-demo'
+      const source = { source: 'url', url: 'https://github.com/example/pinned-artwork.git', sha: 'a1b2c3d' }
+      const checkout = remoteCheckoutDir(source.url)
+      write(join(checkout, '.git/config'), `[remote "origin"]\n\turl = ${source.url}\n`)
+      write(join(checkout, '.git/HEAD'), 'd4e5f6a\n')
+      write(join(checkout, '.claude-plugin/plugin.json'), JSON.stringify({ name, icon: './assets/icon.svg' }))
+      write(join(checkout, 'assets/icon.svg'), svg)
+      write(join(sourceCacheDir(sourceId), '.claude-plugin/marketplace.json'), JSON.stringify({ plugins: [{ name, source }] }))
+      const [row] = readMarketplaceIconRows(sourceId, new Set([name]))
+      assert.equal(row.staleCheckout, true)
+      assert.equal(row.iconManifestRemote, true)
+      assert.ok(!row.icons.light.some(candidate => candidate.includes('/plugin-icon?') || candidate.startsWith('data:')))
+      const color = Buffer.from(svg.toString().replace('<circle', '<circle fill="#18f"'))
+      const remoteIcon = '/a1b2c3d/assets/Full%20Color.svg'
+      globalThis.fetch = async (url) => {
+        if (url.endsWith('/a1b2c3d/.antigravity-plugin/plugin.json')) return Response.json({ logo: './assets/Full Color.svg' })
+        if (url.endsWith(remoteIcon)) return new Response(color)
+        return new Response(null, { status: 404 })
+      }
+      try {
+        const { icons } = await prepareMarketplaceArtwork(sourceId)
+        assert.deepEqual(icons[name], { src: 'data:image/svg+xml;base64,' + color.toString('base64') })
+      } finally { globalThis.fetch = oldFetch }
+    })
+    await t.test('external GitLab and Codeberg artwork uses the exact repository, subdirectory and ref', async () => {
+      const sourceId = 'other-host-artwork'
+      const plugins = [
+        { name: 'lab-fixture', source: { source: 'git-subdir', url: 'https://gitlab.com/team/group/repo.git', path: './plug ins/demo', ref: 'feature/icons' } },
+        { name: 'berg-fixture', source: { source: 'git-subdir', url: 'https://codeberg.org/team/repo.git', path: 'plugins/demo', sha: 'abcd' } },
+      ]
+      write(join(sourceCacheDir(sourceId), '.claude-plugin/marketplace.json'), JSON.stringify({ plugins }))
+      const requested = []
+      globalThis.fetch = async (url) => {
+        requested.push(url)
+        if (decodeURIComponent(url).includes('.codex-plugin/plugin.json')) return Response.json({ interface: { logo: './assets/brand icon.svg' } })
+        if (decodeURIComponent(url).includes('assets/brand icon.svg')) return new Response(svg)
+        return new Response(null, { status: 404 })
+      }
+      try {
+        const { icons } = await prepareMarketplaceArtwork(sourceId)
+        for (const { name } of plugins) assert.equal(icons[name]?.src, `data:image/svg+xml;base64,${svg.toString('base64')}`)
+        assert.ok(requested.includes('https://gitlab.com/api/v4/projects/team%2Fgroup%2Frepo/repository/files/plug%20ins%2Fdemo%2Fassets%2Fbrand%20icon.svg/raw?ref=feature%2Ficons'))
+        assert.ok(requested.includes('https://codeberg.org/api/v1/repos/team/repo/raw/plugins/demo/assets/brand%20icon.svg?ref=abcd'))
+      } finally { globalThis.fetch = oldFetch }
+    })
+    await t.test('new markets and fresh processes reuse the website artwork stored on disk', async () => {
+      const homepage = 'https://product-fixture.example/verified/product'
+      const file = createHash('sha256').update(homepage).digest('hex') + '.txt'
+      const src = `data:image/svg+xml;base64,${svg.toString('base64')}`
+      write(join(marketRoot(), 'icons', 'websites', file), src)
+      for (const sourceId of ['first-arbitrary-market', 'second-arbitrary-market']) {
+        write(join(sourceCacheDir(sourceId), '.claude-plugin/plugin.json'), JSON.stringify({ name: 'arbitrary-tile', homepage }))
+        const first = await visibleMarketplaceArtwork(sourceId)
+        assert.deepEqual(first.icons['arbitrary-tile'], { src, product: true, website: true })
+        await prepareMarketplaceArtwork(sourceId)
+      }
+      assert.equal(await readWebsiteArtwork(homepage + '?utm_source=fixture'), src)
+      const fresh = await import('../src/website-artwork.js?new-market-disk-cache')
+      assert.equal(await fresh.readWebsiteArtwork(homepage), src)
+    })
+    await t.test('a large catalog publishes its local artwork first and warms plugins past the old limit', async () => {
+      const sourceId = 'beyond-warm-limit'
+      const repo = 'https://github.com/example/artwork-fixture.git'
+      const rows = Array.from({ length: 23 }, (_, i) => ({ name: `plugin-${i + 10}`, source: {
+        source: 'git-subdir', url: repo, path: `plugins/${i}`, sha: '01ab',
+      } }))
+      write(join(sourceCacheDir(sourceId), '.claude-plugin/marketplace.json'), JSON.stringify({ plugins: rows }))
+      const { promise: released, resolve } = Promise.withResolvers()
+      const calls = []
+      globalThis.fetch = async (url) => {
+        await released
+        calls.push(url)
+        if (url.endsWith('.codex-plugin/plugin.json')) return Response.json({ interface: { logo: './art.svg' } })
+        if (url.endsWith('art.svg')) return new Response(svg)
+        return new Response(null, { status: 404 })
+      }
+      try {
+        const first = await visibleMarketplaceArtwork(sourceId)
+        assert.equal(first.pending, true)
+        assert.equal(Object.keys(first.icons).length, 0)
+        resolve()
+        const finished = await prepareMarketplaceArtwork(sourceId)
+        assert.notEqual(first.revision, finished.revision)
+        assert.equal(Object.keys(finished.icons).length, 23)
+        assert.ok(calls.some(url => url.endsWith('plugins/22/art.svg')))
+        const before = calls.length
+        assert.deepEqual((await prepareMarketplaceArtwork(sourceId)).icons, finished.icons)
+        assert.equal(calls.length, before)
+      } finally { resolve(); globalThis.fetch = oldFetch }
+    })
+    await t.test('market opening publishes persisted first-screen artwork without waiting for the rest', async () => {
+      const sourceId = 'opening-market-fixture'
+      const plugins = Array.from({ length: 26 }, (_, index) => {
+        const name = `opening-${index + 10}`
+        return { name, source: { source: 'git-subdir', url: 'https://github.com/example/opening-fixture.git', path: `plugins/${name}`, sha: '1234' } }
+      })
+      write(join(sourceCacheDir(sourceId), '.claude-plugin/marketplace.json'), JSON.stringify({ plugins }))
+      const { promise: released, resolve } = Promise.withResolvers()
+      globalThis.fetch = async url => {
+        if (url.includes('/opening-34/') || url.includes('/opening-35/')) await released
+        if (url.endsWith('.codex-plugin/plugin.json')) return Response.json({ interface: { logo: './real.svg' } })
+        if (url.endsWith('/real.svg')) return new Response(svg)
+        return new Response(null, { status: 404 })
+      }
+      const full = prepareMarketplaceArtwork(sourceId)
+      try {
+        const opening = await openingMarketplaceArtwork(sourceId)
+        assert.equal(Object.keys(opening.icons).length, 24)
+        assert.ok(opening.icons['opening-33'])
+        assert.equal(opening.icons['opening-34'], undefined)
+        const saved = JSON.parse(readFileSync(join(marketRoot(), 'catalog-artwork', 'v7', `${sourceId}.json`), 'utf8').split('\n')[1])
+        assert.equal(saved.revision, opening.revision)
+        assert.equal(saved.icons['opening-33'].src, opening.icons['opening-33'].src)
+        resolve()
+        assert.equal(Object.keys((await full).icons).length, 26)
+      } finally { resolve(); await full.catch(() => {}); globalThis.fetch = oldFetch }
+    })
+    await t.test('the verified Codex Exa tile wins over a bundled mark in a different marketplace', async () => {
+      const sourceId = 'exa-cross-market-fixture'
+      const checkout = sourceCacheDir(sourceId)
+      const repo = 'https://github.com/exa-labs/exa-mcp-server.git'
+      write(join(checkout, '.git/config'), `[remote "origin"]\n  url = ${repo}\n`)
+      write(join(checkout, '.claude-plugin/marketplace.json'), JSON.stringify({ plugins: [{ name: 'exa', source: { source: 'url', url: repo } }] }))
+      write(join(checkout, '.claude-plugin/plugin.json'), JSON.stringify({ name: 'exa', icon: './icon.svg' }))
+      write(join(checkout, 'icon.svg'), svg)
+      const assets = JSON.parse(readFileSync(new URL('../assets/catalog-brand-artwork.json', import.meta.url), 'utf8'))
+      const { icons } = await prepareMarketplaceArtwork(sourceId)
+      assert.deepEqual(icons.exa, { src: assets.Exa.src, product: true })
+    })
+    await t.test('site artwork uses declared neutral icons and excludes invalid resource URLs', () => {
+      const links = `<head><link href='/dark.svg' rel='icon' media='(prefers-color-scheme: dark)'>
+        <link rel='icon' href='/mark.svg?a=1&amp;b=2'><link rel='icon' sizes='96x96' href='/large.png'>
+        <link rel='icon' href='http://brand.test/http.png'><link rel='icon' href='https://127.0.0.1/bad'>
+        <script>"<link rel='icon' href='/misleading.svg'>"</script></head><link rel='icon' href='/other.svg'>`
+      assert.deepEqual(declaredWebsiteIcons(links, 'https://brand.test'), [
+        'https://brand.test/mark.svg?a=1&b=2', 'https://brand.test/large.png', 'https://brand.test/dark.svg',
+      ])
+    })
+    await t.test('manual refresh replaces a mutable icon at the same URL and keeps the last good image offline', async () => {
+      const sourceId = 'mutable-icon-market'
+      const name = 'mutable-icon-fixture'
+      const url = 'https://raw.githubusercontent.com/example/mutable-fixture/main/icon.svg'
+      const nextSvg = Buffer.from(svg.toString().replace('r="10"', 'r="9"'))
+      write(join(sourceCacheDir(sourceId), '.codex-plugin/plugin.json'), JSON.stringify({ name, interface: { logo: url } }))
+      const snapshots = join(marketRoot(), 'catalog-artwork', 'v7', `${sourceId}.json`)
+      const original = join(marketRoot(), 'icons', `icon_${createHash('md5').update(url).digest('hex')}.bin`)
+      const inline = (image) => `data:image/svg+xml;base64,${image.toString('base64')}`
+      let upstream = svg
+      let requests = 0
+      globalThis.fetch = async (target) => {
+        assert.equal(target, url)
+        requests++
+        return upstream ? new Response(upstream) : new Response(null, { status: 503 })
+      }
+      try {
+        const fresh = await prepareMarketplaceArtwork(sourceId)
+        assert.equal(fresh.icons[name].src, inline(svg))
+        upstream = nextSvg
+        const replaced = await prepareMarketplaceArtwork(sourceId, { rebuild: true })
+        assert.equal(requests, 2)
+        assert.notEqual(replaced.revision, fresh.revision)
+        assert.ok(replaced.updatedAt > fresh.updatedAt)
+        assert.equal(replaced.icons[name].src, inline(nextSvg))
+        assert.deepEqual(readFileSync(original), nextSvg)
+        const saved = JSON.parse(readFileSync(snapshots, 'utf8').split('\n')[1])
+        assert.equal(saved.icons[name].src, inline(nextSvg))
+        upstream = null
+        assert.equal((await prepareMarketplaceArtwork(sourceId, { rebuild: true })).icons[name].src, inline(nextSvg))
+        assert.deepEqual(readFileSync(original), nextSvg)
+      } finally { globalThis.fetch = oldFetch }
+    })
+    await t.test('an old writer cannot replace the active disk snapshot after cache migration', async () => {
+      const sourceId = 'isolated-generation-market'
+      const name = 'isolated-generation-plugin'
+      const checkout = sourceCacheDir(sourceId)
+      const old = { src: 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString('base64') }
+      const current = { src: 'data:image/svg+xml;base64,' + svg.toString('base64') }
+      write(join(checkout, '.codex-plugin/plugin.json'), JSON.stringify({ name, interface: { logo: './image.svg' } }))
+      write(join(checkout, 'image.svg'), svg)
+      writeState({ sources: [{ id: sourceId, name: 'Isolated cache' }], plugins: [] })
+      const legacyPath = join(marketRoot(), 'catalog-artwork', `${sourceId}.json`)
+      const oldWriter = (revision, updatedAt) => write(legacyPath,
+        JSON.stringify({ format: 6, updatedAt, icons: { [name]: old } }) + '\n' +
+        JSON.stringify({ format: 6, updatedAt, revision, icons: { [name]: old }, identities: {} }))
+      oldWriter('old-cache', 1)
+      const first = await prepareMarketplaceArtwork(sourceId)
+      assert.deepEqual(first.icons[name], current)
+      oldWriter('late-old-writer', Date.now() + 10000)
+      const afterRestart = await import('../src/catalog-artwork.js?isolated-generation')
+      assert.deepEqual(afterRestart.startupMarketplaceArtwork().icons[name], current)
+      const snapshot = await afterRestart.visibleMarketplaceArtwork(sourceId)
+      assert.deepEqual(snapshot.icons[name], current)
+      await afterRestart.prepareMarketplaceArtwork(sourceId)
     })
     await t.test('local endpoint delivers real SVG and refuses directory traversal', async () => {
       let handler
@@ -56,6 +324,42 @@ test('plugin icon parsing, delivery and caching', async (t) => {
       unsafe.searchParams.set('path', '../../../../state.json')
       assert.equal((await request(unsafe.pathname + unsafe.search)).status, 404)
       assert.throws(() => readLocalIcon(root, '../outside.svg'))
+    })
+    await t.test('catalog artwork opens from its checkout even with an older installed copy', async () => {
+      const sourceId = 'artwork-market'
+      const name = 'artwork-fixture'
+      const checkout = sourceCacheDir(sourceId)
+      const asset = 'assets/logo.svg'
+      const marketLogo = Buffer.from(svg.toString().replace('r="10"', 'r="11"'))
+      write(join(checkout, '.claude-plugin/plugin.json'), JSON.stringify({ name, icon: './' + asset }))
+      write(join(checkout, asset), marketLogo)
+      write(join(installedDir(name), asset), svg)
+      writeState({ sources: [{ id: sourceId, name: 'Artwork' }], plugins: [{ name, sourceId }] })
+
+      let handler
+      mountRoutes({ register(route) { handler = route.handler } })
+      const request = async (url) => {
+        const response = { writeHead(status) { this.status = status }, end(body) { this.body = body } }
+        await handler({ url, method: 'GET', headers: {} }, response)
+        assert.equal(response.status, 200)
+        return response.body
+      }
+      const [row] = readMarketplaceIconRows(sourceId, new Set([name]))
+      const marketIcon = row.icons.light.find(url => url.includes('/plugin-icon?'))
+      assert.deepEqual(await request(marketIcon), marketLogo)
+      const installedIcon = buildPluginIcons({ icon: asset }, { sourceId, name, dir: installedDir(name) }).light.find(url => url.includes('/plugin-icon?'))
+      assert.deepEqual(await request(installedIcon), svg)
+      const artworkEndpoint = `/universal-plugin-hub/api/market/artwork?sourceId=${sourceId}`
+      const first = JSON.parse(await request(artworkEndpoint))
+      assert.equal(first.icons[name].src, 'data:image/svg+xml;base64,' + marketLogo.toString('base64'))
+      write(join(checkout, asset), svg)
+      invalidateMarketplaceCache(sourceId)
+      await prepareMarketplaceArtwork(sourceId)
+      const fresh = JSON.parse(await request(artworkEndpoint))
+      assert.notEqual(fresh.revision, first.revision)
+      assert.equal(fresh.icons[name].src, 'data:image/svg+xml;base64,' + svg.toString('base64'))
+      const afterRestart = await import('../src/catalog-artwork.js?boot-payload')
+      assert.deepEqual(afterRestart.startupMarketplaceArtwork(), { sourceId, format: 7, updatedAt: fresh.updatedAt, icons: fresh.icons })
     })
     await t.test('self-referencing Codex catalog reads its own manifest, icon and full details before installation', async () => {
       const dir = sourceCacheDir('self-market')
@@ -270,7 +574,7 @@ test('plugin icon parsing, delivery and caching', async (t) => {
     await t.test('declared icons win, plugin brands precede publisher brands, and homepage fallback works', () => {
       const context = vm.createContext({ URL })
       const start = client.indexOf('const BRAND_ICONS')
-      const end = client.indexOf('function AnthropicIcon', start)
+      const end = client.indexOf('function renderCatalogIcon', start)
       vm.runInContext(client.slice(start, end) + '\nglobalThis.candidates = getPluginIconCandidates; globalThis.brands = BRAND_ICONS;', context)
       const result = context.candidates({ name: 'playwright', author: 'Microsoft', icons: { light: ['/universal-plugin-hub/api/plugin-icon?test=1'] } }, false)
       assert.equal(result[0], '/universal-plugin-hub/api/plugin-icon?test=1')

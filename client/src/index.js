@@ -28,7 +28,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	const ICON_SHAPE_CSS = `
 :root {
 	--cpm-icon-corner-shape: squircle;
-	--cpm-card-icon-radius: 12px;
+	--cpm-card-icon-radius: 15px;
 	--cpm-connector-icon-radius: calc(100% / 3);
 }
 `;
@@ -65,7 +65,11 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 
 	// @include icons/plugin-icons.js
 
+	// @include icons/catalog-icons.js
+
 	// @include market/plugin-card.js
+
+	// @include market/market-grid.js
 
 	// @include skills/skill-detail.js
 

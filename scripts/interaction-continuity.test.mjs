@@ -240,7 +240,6 @@ test('Skills warms only its first rows and reuses local image requests across re
   const local = '/universal-plugin-hub/api/skills/icon?id='
   const context = {
     useRef: () => ref, useEffect: fn => fn(), getPluginIconCandidates: skill => skill.icons || [],
-    getPluginBadge: () => ({ src: '/bundled' }),
     Image: class { set src(value) { warmed.push(value) } decode() { return Promise.resolve() } },
   }
   const warm = vm.runInNewContext(code(func('useWarmSkillIcons')) + '\nuseWarmSkillIcons', context)
@@ -248,7 +247,7 @@ test('Skills warms only its first rows and reuses local image requests across re
     ...Array.from({ length: 15 }, (_, id) => ({ icons: [local + id] }))]
   warm(rows, true)
   warm([...rows], false)
-  assert.deepEqual(warmed, ['/bundled', ...Array.from({ length: 9 }, (_, id) => local + id)])
+  assert.deepEqual(warmed, Array.from({ length: 9 }, (_, id) => local + id))
 })
 
 test('MCP tool chips fit the host preview radius without shrinking their corners', () => {

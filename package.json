@@ -78,6 +78,7 @@
     "scripts/postinstall.js",
     "cordis.patch.yml",
     "assets/icon.svg",
+    "assets/catalog-brand-artwork.json",
     "assets/licenses/fluent-emoji.txt",
     "assets/fluent-3d"
   ],

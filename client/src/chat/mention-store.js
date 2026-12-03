@@ -124,7 +124,7 @@
 				Comp = function AtPluginMenuIcon() {
 					const current = byLowerName.get(lower) || iconPluginRefs.get(lower) || plugin;
 					return h("span", { className: "cpm-at-plugin-icon", "aria-hidden": "true" },
-						h(PluginIcon, { plugin: current, isDark: readCurrentDark(), eager: true, preferPreview: true })
+							h(PluginIcon, { plugin: current, isDark: readCurrentDark(), eager: true, preferPreview: true, composer: true })
 					);
 				};
 				if (iconComponents.size >= 512) iconComponents.clear();

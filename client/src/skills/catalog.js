@@ -26,7 +26,7 @@
 			if (!skills?.length || typeof Image !== "function") return;
 			for (const skill of skills.slice(0, 12)) {
 				const first = getPluginIconCandidates(skill, isDark)[0];
-				const icon = first ? (first.startsWith("/universal-plugin-hub/api/skills/icon?") ? first : null) : getPluginBadge(skill).src;
+				const icon = first?.startsWith("/universal-plugin-hub/api/skills/icon?") ? first : null;
 				if (!icon || warmed.current.has(icon)) continue;
 				if (warmed.current.size >= 24) warmed.current.delete(warmed.current.keys().next().value);
 				const image = new Image();

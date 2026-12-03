@@ -58,7 +58,7 @@ test('the browse list is one grid element that skills and plugins share', () => 
   assert.match(body, /activeSourceId === "skills-local"/)
   assert.doesNotMatch(body, /activeSourceId !== "skills-local" && filter !== "installed"/)
   assert.match(body, /SkillSwitch/)
-  assert.match(body, /onManage/)
+  assert.match(body, /\bmarketCards\b/)
   // Each branch is gated by that three-way test, not by a bare source check.
   assert.match(body, /activeSourceId === "skills-local"\s*\?/)
 })

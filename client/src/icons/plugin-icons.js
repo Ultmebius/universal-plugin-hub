@@ -39,7 +39,7 @@
 		const identity = (plugin) => {
 			const source = plugin.source;
 			const relative = typeof source === "string" && /^\.(?:\/|$)/.test(source);
-			if (!relative && !["url", "git-subdir"].includes(source?.source)) return null;
+			if (!relative && !["url", "git-subdir", "github"].includes(source?.source)) return null;
 			const dir = relative ? source : (source.path ?? "");
 			if (typeof dir !== "string" || /^\/|[:\\]/.test(dir) || dir.split("/").includes("..")) return null;
 			try {
@@ -53,16 +53,18 @@
 		};
 		return plugin => {
 			const installed = installedByName.get(plugin.name);
-			if (!installed?.icons || installed.sourceId === plugin.sourceId) return plugin;
+			if (!installed?.icons) return plugin;
 			if (resolved.has(plugin)) return resolved.get(plugin);
 			const own = plugin.icons;
 			const missing = theme => !own?.[theme]?.length && !own?.portrait?.[theme]?.length && installed.icons[theme]?.length;
 			const light = missing("light"), dark = missing("dark");
 			const key = (light || dark) && identity(plugin);
-			const result = key && key === identity(installed) ? {
+			const samePlugin = installed.sourceId === plugin.sourceId || (key && key === identity(installed));
+			const result = samePlugin && (light || dark) ? {
 				...plugin,
 				icons: {
 					...own,
+					...(!own && installed.icons.themed ? { themed: true } : {}),
 					light: light ? installed.icons.light : own?.light,
 					dark: dark ? installed.icons.dark : own?.dark,
 					previews: { ...installed.icons.previews, ...own?.previews },
@@ -73,110 +75,134 @@
 		};
 	}
 
-		function getPluginIconCandidates(plugin, isDark) {
-			const declared = plugin?.icons?.[isDark ? "dark" : "light"] || [];
-			const name = String(plugin?.name || "").toLowerCase();
-			const author = String(typeof plugin?.author === "string" ? plugin.author : plugin?.author?.name || "").toLowerCase();
-			const nameText = ` ${name.replace(/[^a-z0-9]+/g, " ")} `;
-			const authorText = ` ${author.replace(/[^a-z0-9]+/g, " ")} `;
-			// Prefer the plugin's identity over its publisher (e.g. Playwright/Microsoft).
-			const brand = BRAND_ICON_KEYS.find((k) => nameText.includes(k.token)) || BRAND_ICON_KEYS.find((k) => authorText.includes(k.token) || author.replace(/[^a-z0-9]/g, "") === k.key.replace(/[^a-z0-9]/g, ""));
-			let favicon = null;
-			try {
-				const home = new URL(plugin?.homepage);
-				if (/^https?:$/.test(home.protocol) && !/(^|\.)github\.com$/i.test(home.hostname)) favicon = `/universal-plugin-hub/api/icon?u=${encodeURIComponent(home.origin + "/favicon.ico")}`;
-			} catch {}
-			// Portrait artwork (a logotype authored for the publisher's own
-			// background) is reported apart from the tile candidates. It goes after
-			// the brand mark the plugin can supply, so Exa gets its solid blue tile
-			// instead of blue line art that reads as a blank well — but it is still
-			// ahead of a guessed favicon.
-			const portrait = plugin?.icons?.portrait?.[isDark ? "dark" : "light"] || [];
-			return [...new Set([...declared, brand ? BRAND_ICONS[brand.key] : null, getGithubAvatarUrl(plugin), ...portrait, favicon].filter((url) => typeof url === "string" && (url.startsWith("/universal-plugin-hub/api/") || url.startsWith("data:image/"))))];
-		}
+	const pluginBrandArtwork = new WeakMap();
+	const ANTHROPIC_MARK = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 38 38"><path fill="#f4f1ea" d="M0 0h38v38H0z"/><path fill="#18181b" transform="translate(2.2 2.2) scale(1.4)" d="M11.98 5.95H8.33L3.63 18.07h3.69l.97-2.58h3.72l.97 2.58h3.69L11.98 5.95zm-2.82 7.15 1-2.66 1 2.66h-2zM16.68 5.95h-3.69l4.7 12.12h3.69l-4.7-12.12z"/></svg>');
+	const CONTEXT7_MARK = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 38 38"><path fill="#09090b" d="M0 0h38v38H0z"/><path fill="#fff" transform="translate(7 7)" d="M6 5h4v2H8v3l2.5 2L8 14v3h2v2H6V5zm12 0h-4v2h2v3l-2.5 2 2.5 2v3h-2v2h4V5zm-6.75 6h1.5v2h-1.5z"/></svg>');
+	// 64px derivatives of the bundled Fluent Emoji artwork. See assets/licenses/fluent-emoji.txt.
+	const CATALOG_FALLBACK_ART = /* @embed catalog-fallback-art */ {};
+	const VERIFIED_BRAND_ART = /* @embed verified-brand-art */ {};
+	const CATALOG_FALLBACK_STYLE = Object.entries(CATALOG_FALLBACK_ART)
+		.map(([name, image]) => `\n.cpm-market-artwork[data-cpm-graphic="${name}"] { --cpm-local-artwork: url("${image}"); }`).join("");
+	function getVerifiedPluginArtwork(plugin, name) {
+		if (!Object.hasOwn(VERIFIED_BRAND_ART, name)) return null;
+		const entry = VERIFIED_BRAND_ART[name];
+		const repository = String(plugin.source?.url || "").toLowerCase().replace(/\/$/, "").replace(/\.git$/, "");
+		const matches = entry.repositories.includes(repository)
+			|| (entry.directory ? !repository && entry.sources?.includes(plugin.sourceId) : plugin.sourceId === "anthropic");
+		return matches ? entry : null;
+	}
 
-	function AnthropicIcon({ isDark }) {
-		return h("span", {
-			className: "cpm-card-icon",
-			style: {
-				background: isDark ? "#18181b" : "#f4f1ea",
-				border: isDark ? "1px solid rgba(255, 255, 255, 0.12)" : "1px solid rgba(0, 0, 0, 0.08)",
-			},
+	function getBundledPluginBrand(plugin) {
+		if (!plugin || typeof plugin !== "object") return null;
+		if (pluginBrandArtwork.has(plugin)) return pluginBrandArtwork.get(plugin);
+		const name = String(plugin.name || "").toLowerCase();
+		const author = String(typeof plugin.author === "string" ? plugin.author : plugin.author?.name || "").toLowerCase();
+		const nameText = ` ${name.replace(/[^a-z0-9]+/g, " ")} `;
+		const authorText = ` ${author.replace(/[^a-z0-9]+/g, " ")} `;
+		const authorKey = author.replace(/[^a-z0-9]/g, "");
+		const brand = BRAND_ICON_KEYS.find((k) => nameText.includes(k.token))
+			|| BRAND_ICON_KEYS.find((k) => authorText.includes(k.token) || authorKey === k.key.replace(/[^a-z0-9]/g, ""));
+		const anthropic = (plugin.sourceId === "anthropic" || !plugin.sourceId) && (author === "anthropic" || name.startsWith("anthropic"));
+		const official = getVerifiedPluginArtwork(plugin, name);
+		const image = official?.src || (brand ? BRAND_ICONS[brand.key] : name === "context7" ? CONTEXT7_MARK : anthropic ? ANTHROPIC_MARK : null);
+		pluginBrandArtwork.set(plugin, image);
+		return image;
+	}
+
+	function getPluginIconCandidates(plugin, isDark, composer = false) {
+		const theme = isDark ? "dark" : "light";
+		const declared = listingIconCandidates(plugin, isDark);
+		const inputIcons = composer ? plugin?.icons?.composer?.[theme] || [] : [];
+		const verified = getVerifiedPluginArtwork(plugin || {}, String(plugin?.name || "").toLowerCase());
+		const directoryIcon = verified?.directory ? verified.src : null;
+		const brand = getBundledPluginBrand(plugin);
+		if (plugin?.iconsDeferred && !plugin.icons) return brand ? [brand] : [];
+		let favicon = null;
+		try {
+			const home = new URL(plugin?.homepage);
+			if (/^https?:$/.test(home.protocol) && !/(^|\.)github\.com$/i.test(home.hostname)) favicon = `/universal-plugin-hub/api/icon?u=${encodeURIComponent(home.origin + "/favicon.ico")}`;
+		} catch {}
+		// Display standalone tile artwork before logotypes meant for wider layouts.
+		const portrait = [...(plugin?.icons?.portrait?.light || []), ...(plugin?.icons?.portrait?.dark || [])];
+		return [...new Set([...inputIcons, directoryIcon, ...declared, brand, ...portrait, favicon, getGithubAvatarUrl(plugin)].filter((url) => typeof url === "string" && (url.startsWith("/universal-plugin-hub/api/") || url.startsWith("data:image/"))))];
+	}
+
+	function listingIconCandidates(plugin, isDark) {
+		const icons = plugin?.icons;
+		if (isDark && icons?.themed && icons.dark?.length) return icons.dark;
+		return icons?.light?.length ? icons.light : icons?.dark || [];
+	}
+
+	function renderCatalogIcon(plugin, artwork, eager, isDark) {
+		const local = listingIconCandidates(plugin, isDark)[0];
+		const installed = plugin.icons?.previews?.[local] || (local?.startsWith("data:image/") ? local : null);
+		const publisher = artwork?.publisher ? artwork.src : plugin.icons?.previews?.[getGithubAvatarUrl(plugin)];
+		const brand = getBundledPluginBrand(plugin) || publisher;
+		const verified = getVerifiedPluginArtwork(plugin, String(plugin.name || "").toLowerCase());
+		const configured = isDark && artwork?.dark ? artwork.dark : artwork?.src;
+		const selected = artwork?.publisher ? installed : artwork?.product ? installed || configured : configured || installed;
+		const image = (verified?.directory ? verified.src : selected) || verified?.src;
+		return h("span", { className: "cpm-card-icon cpm-market-artwork" + (brand ? " cpm-market-brand" : ""), "aria-hidden": true,
+			"data-cpm-brand": brand && brand === VERIFIED_BRAND_ART.figma?.src ? "figma" : undefined,
+			"data-cpm-graphic": brand ? undefined : getPluginBadge(plugin).icon,
+			style: brand ? { "--cpm-local-artwork": `url("${brand}")` } : undefined,
 		},
-			h("svg", {
-				width: 22,
-				height: 22,
-				viewBox: "0 0 24 24",
-				fill: isDark ? "#ffffff" : "#18181b",
-			},
-				h("path", { d: "M11.98 5.95H8.33L3.63 18.07h3.69l.97-2.58h3.72l.97 2.58h3.69L11.98 5.95zm-2.82 7.15 1-2.66 1 2.66h-2z" }),
-				h("path", { d: "M16.68 5.95h-3.69l4.7 12.12h3.69L16.68 5.95z" }),
-			)
+			image && h("img", { key: image, src: image, alt: "", decoding: eager ? "sync" : "async", width: 38, height: 38,
+				ref: markArtworkReady, onLoad: (event) => markArtworkReady(event.currentTarget),
+			}),
 		);
 	}
 
-	function Context7Icon({ isDark }) {
-		return h("span", {
-			className: "cpm-card-icon",
-			style: {
-				background: isDark ? "#09090b" : "#000000",
-				border: isDark ? "1px solid rgba(255, 255, 255, 0.15)" : "1px solid rgba(0, 0, 0, 0.1)",
-			},
-		},
-			h("svg", { width: 22, height: 22, viewBox: "0 0 24 24", fill: "#ffffff" },
-				h("path", { d: "M6 5h4v2H8v3l2.5 2L8 14v3h2v2H6V5z" }),
-				h("path", { d: "M18 5h-4v2h2v3l-2.5 2 2.5 2v3h-2v2h4V5z" }),
-				h("path", { d: "M11.25 11h1.5v2h-1.5z" }),
-			)
-		);
+	const fittedArtwork = new Map();
+	let artworkCanvas;
+	function fitArtwork(image) {
+		const { naturalWidth, naturalHeight, src } = image;
+		if (!src.startsWith("data:image/") || !naturalHeight || typeof document === "undefined") return null;
+		if (fittedArtwork.has(src)) return fittedArtwork.get(src);
+		const size = 48;
+		let fit = null;
+		try {
+			if (!artworkCanvas) {
+				artworkCanvas = document.createElement("canvas");
+				artworkCanvas.width = artworkCanvas.height = size;
+			}
+			const context = artworkCanvas.getContext("2d", { willReadFrequently: true });
+			const ratio = size / Math.max(naturalWidth, naturalHeight);
+			const width = naturalWidth * ratio, height = naturalHeight * ratio;
+			context.clearRect(0, 0, size, size);
+			context.drawImage(image, (size - width) / 2, (size - height) / 2, width, height);
+			const pixels = context.getImageData(0, 0, size, size).data;
+			let left = size, right = -1, top = size, bottom = -1, ink = 0, light = 0;
+			for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+				const offset = (y * size + x) * 4;
+				if (pixels[offset + 3] < 40) continue;
+				left = Math.min(left, x); right = Math.max(right, x);
+				top = Math.min(top, y); bottom = Math.max(bottom, y);
+				ink++;
+				if (pixels[offset] > 195 && pixels[offset + 1] > 195 && pixels[offset + 2] > 195) light++;
+			}
+			const visible = Math.max(right - left + 1, bottom - top + 1);
+			fit = {};
+			if (ink < size * size * .8 && light > ink * .82) fit.lightInk = true;
+			if (visible > 0 && visible < size * .7) {
+				const scale = Math.min(2.35, size * .82 / visible);
+				const shift = (a, b) => (size - a - b - 1) * scale * 50 / size;
+				fit.transform = `translate(${shift(left, right)}%, ${shift(top, bottom)}%) scale(${scale})`;
+			}
+		} catch {}
+		if (fittedArtwork.size >= 1024) fittedArtwork.delete(fittedArtwork.keys().next().value);
+		fittedArtwork.set(src, fit);
+		return fit;
 	}
 
-	// Original Microsoft Fluent Emoji 3D PNGs. MIT; see assets/licenses/fluent-emoji.txt.
-	const FLUENT_3D_ICONS = {
-		"brain": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FBrain%2F3D%2Fbrain_3d.png",
-		"compass-tool": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FCompass%2F3D%2Fcompass_3d.png",
-		"chat-circle-dots": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FSpeech%2520balloon%2F3D%2Fspeech_balloon_3d.png",
-		"microscope": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FMicroscope%2F3D%2Fmicroscope_3d.png",
-		"graduation-cap": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FGraduation%2520cap%2F3D%2Fgraduation_cap_3d.png",
-		"notebook": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FNotebook%2F3D%2Fnotebook_3d.png",
-		"translate": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FInput%2520latin%2520letters%2F3D%2Finput_latin_letters_3d.png",
-		"briefcase": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FBriefcase%2F3D%2Fbriefcase_3d.png",
-		"identification-card": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FIdentification%2520card%2F3D%2Fidentification_card_3d.png",
-		"scales": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FBalance%2520scale%2F3D%2Fbalance_scale_3d.png",
-		"handshake": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FHandshake%2F3D%2Fhandshake_3d.png",
-		"magnifying-glass": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FMagnifying%2520glass%2520tilted%2520left%2F3D%2Fmagnifying_glass_tilted_left_3d.png",
-		"puzzle-piece": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FPuzzle%2520piece%2F3D%2Fpuzzle_piece_3d.png",
-		"presentation-chart": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FBar%2520chart%2F3D%2Fbar_chart_3d.png",
-		"image-square": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FFramed%2520picture%2F3D%2Fframed_picture_3d.png",
-		"pen-nib": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FMemo%2F3D%2Fmemo_3d.png",
-		"code-block": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FLaptop%2F3D%2Flaptop_3d.png",
-		"tree-structure": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FWorld%2520map%2F3D%2Fworld_map_3d.png",
-		"question": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FRed%2520question%2520mark%2F3D%2Fred_question_mark_3d.png",
-		"ticket": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FTicket%2F3D%2Fticket_3d.png",
-		"blueprint": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FTriangular%2520ruler%2F3D%2Ftriangular_ruler_3d.png",
-		"kanban": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FClipboard%2F3D%2Fclipboard_3d.png",
-		"sliders-horizontal": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FControl%2520knobs%2F3D%2Fcontrol_knobs_3d.png",
-		"terminal-window": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FDesktop%2520computer%2F3D%2Fdesktop_computer_3d.png",
-		"database": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FCard%2520file%2520box%2F3D%2Fcard_file_box_3d.png",
-		"cloud": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FCloud%2F3D%2Fcloud_3d.png",
-		"shield-check": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FShield%2F3D%2Fshield_3d.png",
-		"music-notes": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FMusical%2520notes%2F3D%2Fmusical_notes_3d.png",
-		"film-strip": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FClapper%2520board%2F3D%2Fclapper_board_3d.png",
-		"globe": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FGlobe%2520with%2520meridians%2F3D%2Fglobe_with_meridians_3d.png",
-		"robot": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FRobot%2F3D%2Frobot_3d.png",
-		"calendar-blank": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FSpiral%2520calendar%2F3D%2Fspiral_calendar_3d.png",
-		"chart-line-up": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FChart%2520increasing%2F3D%2Fchart_increasing_3d.png",
-		"stack": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FBooks%2F3D%2Fbooks_3d.png",
-		"book-open-text": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FOpen%2520book%2F3D%2Fopen_book_3d.png",
-		"cpu": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FDesktop%2520computer%2F3D%2Fdesktop_computer_3d.png",
-		"bug": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FLady%2520beetle%2F3D%2Flady_beetle_3d.png",
-		"git-branch": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FGear%2F3D%2Fgear_3d.png",
-		"link-simple": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FLink%2F3D%2Flink_3d.png",
-		"lock-key": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FLocked%2F3D%2Flocked_3d.png",
-		"sparkle": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FSparkles%2F3D%2Fsparkles_3d.png",
-		"currency-circle-dollar": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FMoney%2520bag%2F3D%2Fmoney_bag_3d.png",
-		"shopping-bag-open": "/universal-plugin-hub/api/icon?u=https%3A%2F%2Fraw.githubusercontent.com%2Fmicrosoft%2Ffluentui-emoji%2F1ffb34c752ecf5d402f04cfb4b392c77f57c54bc%2Fassets%2FShopping%2520bags%2F3D%2Fshopping_bags_3d.png",
-	};
+	function markArtworkReady(image) {
+		if (!image?.complete || !image.naturalWidth || image.hasAttribute("data-ready")) return;
+		const fit = fitArtwork(image);
+		if (fit?.transform) image.style.transform = fit.transform;
+		if (fit?.lightInk) image.setAttribute("data-light-artwork", "");
+		image.setAttribute("data-ready", "");
+	}
+
 	const FALLBACK_RULES = [
 		[/\b(brainstorm|brainstorming|brain|mind)\b|头脑风暴|大脑/, "brain"],
 		[/\b(first principles|mental models?|reasoning|logic)\b|第一性原理|心智模型|逻辑/, "compass-tool"],
@@ -235,7 +261,7 @@
 		const rule = FALLBACK_RULES.find(([match]) => match.test(name + " " + display))
 			|| FALLBACK_RULES.find(([match]) => match.test(description));
 		const icon = rule?.[1] || "puzzle-piece";
-		const badge = { icon, src: FLUENT_3D_ICONS[icon] };
+		const badge = { icon, src: CATALOG_FALLBACK_ART[icon] };
 		if (BADGE_CACHE.size >= 1024) BADGE_CACHE.delete(BADGE_CACHE.keys().next().value);
 		BADGE_CACHE.set(key, badge);
 		return badge;
@@ -293,15 +319,16 @@
 		defer(persistLoadedAvatars);
 	}
 
-		function PluginIcon({ plugin, isDark, eager = false, preferPreview = false }) {
-			const candidates = useMemo(() => getPluginIconCandidates(plugin, isDark), [plugin, isDark]);
+			function PluginIcon({ plugin, isDark, eager = false, preferPreview = false, composer = false, artwork, catalog = false }) {
+				const candidates = useMemo(() => catalog ? [] : getPluginIconCandidates(plugin, isDark, composer), [plugin, isDark, composer, catalog]);
+				if (catalog) return renderCatalogIcon(plugin, artwork, eager, isDark);
 			const first = candidates[0];
 			const localPreview = preferPreview && first?.startsWith("/universal-plugin-hub/api/plugin-icon?") && plugin.icons?.previews?.[first];
 			if (localPreview) return h(PluginIconImage, {
 				key: `preview:${first}`, candidates: [localPreview, ...candidates], plugin, eager,
 				fallback: h(PluginIconFallback, { plugin, isDark, eager, underlay: true }),
 			});
-			const embedded = plugin?.icons?.previews?.[candidates[0]] || candidates.find((url) => url.startsWith("data:image/"));
+			const embedded = plugin?.icons?.previews?.[first];
 			const fallback = embedded ? h("img", { src: embedded, alt: "", width: 38, height: 38, decoding: "sync", style: { width: "100%", height: "100%", objectFit: "contain" } }) : h(PluginIconFallback, { plugin, isDark, eager, underlay: candidates.length > 0 });
 			return candidates.length ? h(PluginIconImage, { key: candidates.join("|"), candidates, plugin, fallback, eager }) : fallback;
 		}
@@ -332,7 +359,7 @@
 							setLoaded(avatarUrl);
 						}
 					},
-					style: { position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "contain", borderRadius: "inherit", opacity: imgLoaded ? 1 : 0 },
+					style: { position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "contain", opacity: imgLoaded ? 1 : 0 },
 					onLoad: () => { trackLoadedAvatar(avatarUrl); setLoaded(avatarUrl); },
 					onError: () => {
 						forgetLoadedAvatar(avatarUrl);
@@ -346,41 +373,7 @@
 		}
 
 	function PluginIconFallback({ plugin, isDark, eager = false, underlay = false }) {
-		const name = (plugin?.name || "").toLowerCase();
-		const author = (typeof plugin?.author === "string" ? plugin.author : (plugin?.author && plugin.author.name) || "").trim().toLowerCase();
 		const badge = getPluginBadge(plugin || {});
-
-		// 1. Context7 official icon
-		if (name.includes("context7")) {
-			return h(Context7Icon, { isDark });
-		}
-
-		// 3. Anthropic official plugins (when no specific third-party brand was matched)
-		const isAnthropic = (plugin && (!plugin.sourceId || plugin.sourceId === "anthropic")) && (
-			author === "anthropic" ||
-			author.includes("anthropic") ||
-			(typeof plugin?.source === "string" && plugin.source.startsWith("./plugins/")) ||
-			name.startsWith("claude-") ||
-			name.startsWith("agent-sdk") ||
-			name.startsWith("anthropic") ||
-			name.startsWith("code-") ||
-			name.startsWith("commit-") ||
-			name.startsWith("feature-") ||
-			name.startsWith("hookify") ||
-			name.startsWith("pr-review") ||
-			name.startsWith("skill-creator") ||
-			name.startsWith("security-guidance") ||
-			name.startsWith("session-report") ||
-			name.startsWith("evals") ||
-			name.startsWith("prompt-improver") ||
-			name.includes("claude-code")
-		);
-
-		if (isAnthropic) {
-			return h(AnthropicIcon, { isDark });
-		}
-
-		// Use the upstream 3D PNG unchanged; declared logos retain priority.
 		return h("span", {
 			className: "cpm-card-icon cpm-fallback-icon",
 			"aria-hidden": true,
@@ -390,6 +383,6 @@
 				boxShadow: isDark ? "inset 0 1px 0 rgba(255,255,255,.04)" : "inset 0 1px 0 #fff, 0 1px 2px rgba(27,31,49,.06)",
 			},
 		},
-			h("img", { src: badge.src, alt: "", width: 34, height: 34, loading: underlay ? "lazy" : (eager ? "eager" : "lazy"), decoding: underlay ? "async" : (eager ? "sync" : "async"), ...(underlay ? { fetchPriority: "low" } : {}), style: { objectFit: "contain" } }),
+				h("img", { src: badge.src, alt: "", width: 34, height: 34, loading: underlay ? "lazy" : (eager ? "eager" : "lazy"), decoding: underlay ? "async" : (eager ? "sync" : "async"), ...(underlay ? { fetchPriority: "low" } : {}), style: { objectFit: "contain" } }),
 		);
 	}

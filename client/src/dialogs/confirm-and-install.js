@@ -72,7 +72,7 @@
 	}
 
 	// ────────────────────────────── Modern Install Dialog ──────────────────────────────
-	function InstallDialog({ plugin, isDark, onCancel, onConfirm, onBusyChange }) {
+	function InstallDialog({ plugin, iconPlugin, artwork, isDark, onCancel, onConfirm, onBusyChange }) {
 		const [busy, setBusyState] = useState(false);
 		const busyRef = useRef(false);
 		const unmountedRef = useRef(false);
@@ -108,7 +108,7 @@
 				onClick: (e) => e.stopPropagation(),
 			},
 				h("div", { className: "cpm-install-dialog-header" },
-					h(PluginIcon, { plugin, isDark }),
+					h(PluginIcon, { plugin: iconPlugin || plugin, artwork, catalog: !!iconPlugin, isDark }),
 					h("div", { className: "cpm-install-dialog-header-info" },
 						h("div", { id: titleId, className: "cpm-install-dialog-title" }, `安装 ${plugin.displayName || plugin.name}`),
 						plugin.author && h("div", { className: "cpm-install-dialog-sub" }, `by ${plugin.author}`),

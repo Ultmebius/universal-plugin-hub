@@ -23,12 +23,18 @@ test('going back and reopening the naming step starts with a blank custom field'
   assert.ok(start >= 0 && end > start)
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
   const posted = []
+  const opened = []
   let finishAdd
+  let finishArtwork
   const context = {
     ...React,
     h: React.createElement,
     backdropDismissProps: () => ({}),
     ClearBtn: () => null,
+    loadCatalogOpeningArtwork: async (sourceId) => {
+      assert.equal(sourceId, 'knowledge-work')
+      return new Promise(resolve => { finishArtwork = resolve })
+    },
     api: async (path, options) => {
       if (path === '/sources/ensure') return { repoLabel: repo, suggestedName: suggestSourceName(repo) }
       assert.equal(path, '/sources')
@@ -39,7 +45,7 @@ test('going back and reopening the naming step starts with a blank custom field'
   }
   vm.runInNewContext(source.slice(start, end) + '\nglobalThis.Dialog = AddSourceDialog;', context)
   let view
-  await act(() => { view = create(React.createElement(context.Dialog, { onAdded() {}, showToast() {} })) })
+  await act(() => { view = create(React.createElement(context.Dialog, { onAdded: (...args) => opened.push(args), showToast() {} })) })
   const field = () => view.root.findByProps({ className: 'cpm-input cpm-source-custom-input' })
   const button = label => view.root.findAllByType('button').find(node => node.children.includes(label))
   const click = async label => { await act(async () => button(label).props.onClick()) }
@@ -61,11 +67,15 @@ test('going back and reopening the naming step starts with a blank custom field'
     let add
     await act(() => { add = button('确认添加').props.onClick() })
     try {
-      assert.equal(button('正在安装…')?.props.disabled, true)
+      assert.equal(button('正在准备市场…')?.props.disabled, true)
+      await act(async () => { finishAdd() })
+      assert.equal(button('正在准备市场…')?.props.disabled, true)
+      assert.deepEqual(opened, [])
     } finally {
-      await act(async () => { finishAdd(); await add })
+      await act(async () => { finishArtwork?.({ revision: 'ready' }); await add })
     }
     assert.deepEqual(posted, ['knowledge-work-plugins'])
+    assert.equal(opened[0][2].openingArtwork.revision, 'ready')
   } finally {
     await act(() => view.unmount())
   }

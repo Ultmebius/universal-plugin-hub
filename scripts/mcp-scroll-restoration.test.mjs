@@ -104,6 +104,7 @@ test('source scroll restoration runs on leaving MCP and never writes into the MC
   assert.ok(start > 0 && end > start)
   const refs = [], hooks = [], frames = new Map()
   const store = { scrollTops: { a: 560, b: 920 } }
+  const rows = { a: [] }
   const gridRef = { current: { scrollTop: 0 } }
   let cursor = 0, frameId = 0, work
   const effect = (callback, deps) => {
@@ -115,7 +116,7 @@ test('source scroll restoration runs on leaving MCP and never writes into the MC
   const render = (activeSourceId, isSourceBrowse) => {
     cursor = 0; work = []
     vm.runInNewContext(source.slice(start, end), {
-      activeSourceId, isSourceBrowse, filter: 'all', sortBy: 'default', SESSION_STORE: store, gridRef,
+      activeSourceId, isSourceBrowse, filter: 'all', query: '', sortBy: 'default', SESSION_STORE: store, gridRef, rows,
       useRef(initial) { const i = cursor++; return refs[i] ||= { current: initial } },
       useSafeLayoutEffect: effect, useEffect: effect,
       stopScrollTopAnim() {}, updateGridMask,
@@ -139,6 +140,9 @@ test('source scroll restoration runs on leaving MCP and never writes into the MC
   render('b', false)
   assert.equal(gridRef.current.scrollTop, 50)
   gridRef.current = { scrollTop: 0 }
+  render('b', true)
+  assert.equal(gridRef.current.scrollTop, 0, 'wait for a source with saved scroll and a cold catalog')
+  rows.b = []
   render('b', true)
   assert.equal(gridRef.current.scrollTop, 920, 'returning to a different source uses its own position')
 })

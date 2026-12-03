@@ -8,7 +8,7 @@ import { getOrFetchIcon } from '../src/icons.js'
 
 const source = fs.readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
 const ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'script' })
-const wanted = new Set(['FLUENT_3D_ICONS', 'FALLBACK_RULES', 'BADGE_CACHE', 'getPluginBadge', 'PluginIconFallback', 'PluginIcon', 'createMarketplaceIconResolver'])
+const wanted = new Set(['CATALOG_FALLBACK_ART', 'FALLBACK_RULES', 'BADGE_CACHE', 'getPluginBadge', 'PluginIconFallback', 'PluginIcon', 'createMarketplaceIconResolver'])
 const pieces = new Map()
 function walk(node) {
   if (!node || typeof node !== 'object') return
@@ -23,7 +23,7 @@ walk(ast)
 const context = vm.createContext({ h: (type, props, ...children) => ({ type, props, children }),
   useMemo: fn => fn(), getPluginIconCandidates: p => p.icons?.light || [], PluginIconImage() {}, URL,
 })
-vm.runInContext([...wanted].map(name => pieces.get(name)).join('\n') + '\nglobalThis.badge = getPluginBadge; globalThis.render = PluginIconFallback; globalThis.icon = PluginIcon; globalThis.images = FLUENT_3D_ICONS; globalThis.cache = BADGE_CACHE;', context)
+vm.runInContext([...wanted].map(name => pieces.get(name)).join('\n') + '\nglobalThis.badge = getPluginBadge; globalThis.render = PluginIconFallback; globalThis.icon = PluginIcon; globalThis.images = CATALOG_FALLBACK_ART; globalThis.cache = BADGE_CACHE;', context)
 
 test('fallback icons follow skill names before incidental description keywords', () => {
   const cases = [
@@ -55,7 +55,7 @@ test('original 3D PNGs remain decorative and fit both themes', () => {
   assert.equal(image.props.width, 34)
   assert.equal(image.props.alt, '')
   assert.equal(image.props.loading, 'lazy')
-  assert.match(new URL(image.props.src, 'http://localhost').searchParams.get('u'), /^https:\/\/raw\.githubusercontent\.com\/microsoft\/fluentui-emoji\/[^/]+\/assets\/.+\.png$/)
+  assert.match(image.props.src, /^data:image\/png;base64,/)
 })
 
 test('declared logos retain priority and the semantic cache includes descriptions', () => {
@@ -118,7 +118,9 @@ test('bundled originals match their source hashes and need no network', async ()
       assert.equal(buffer.subarray(1, 4).toString(), 'PNG')
       assert.equal(buffer.readUInt32BE(16), 256)
       assert.equal(buffer.readUInt32BE(20), 256)
-      assert.equal(new URL(context.images[name], 'http://localhost').searchParams.get('u'), item.url)
+      const tile = Buffer.from(context.images[name].split(',')[1], 'base64')
+      assert.equal(tile.readUInt32BE(16), 64)
+      assert.equal(tile.readUInt32BE(20), 64)
       const delivered = await getOrFetchIcon(item.url)
       assert.equal(delivered.contentType, 'image/png')
       assert.deepEqual(delivered.buffer, buffer)

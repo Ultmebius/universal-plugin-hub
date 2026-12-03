@@ -609,13 +609,17 @@
 				}
 				if (res.kind === "marketplace") {
 					const mergedIntoLocal = res.target === "local" || targetOverride === "local";
+					const sourceId = res.sourceId || (mergedIntoLocal ? "local" : undefined);
+					setImportProgress({ stage: "artwork", percent: 98, detail: "正在准备插件图标…" });
+					const openingArtwork = await loadCatalogOpeningArtwork(sourceId, isDark);
+					if (unmountedRef.current) return;
 					const tabLabel = res.source?.name || localPreview?.localTabName || localDuplicate?.localTabName || localName;
 					showToast(
 						mergedIntoLocal ? "插件已加入本地标签" : "插件市场已添加",
 						mergedIntoLocal ? `「${tabLabel}」已导入 ${res.plugins?.length || 1} 个插件` : `「${tabLabel}」已作为独立标签页加入`,
 						{ restart: false },
 					);
-					await onAdded(res.sourceId || (mergedIntoLocal ? "local" : undefined));
+					await onAdded(sourceId, undefined, { ...res, openingArtwork });
 					if (unmountedRef.current) return;
 					setUrl("");
 					setPhase(initialPhase || "url");
@@ -695,7 +699,11 @@
 			}
 			setBusy(true);
 			try {
-				const body = await api("/sources/ensure", { method: "POST", body: JSON.stringify({ url: raw }) });
+				const body = await api("/sources/ensure", {
+					method: "POST",
+					headers: { "X-UPH-Catalog-View": "compact" },
+					body: JSON.stringify({ url: raw }),
+				});
 				if (unmountedRef.current) return;
 				const finalRepoLabel = body.repoLabel || extractRepoLabel(raw);
 				setRepoLabel(finalRepoLabel);
@@ -727,12 +735,14 @@
 			try {
 				const res = await api("/sources", {
 					method: "POST",
+					headers: { "X-UPH-Catalog-View": "compact" },
 					body: JSON.stringify({ url: normalizedUrl || url.trim(), name }),
 				});
+				const openingArtwork = await loadCatalogOpeningArtwork(res.source?.id, isDark);
 				if (unmountedRef.current) return;
 				const count = res.pluginCount !== undefined ? res.pluginCount : pluginCount;
 				showToast("插件源已添加", `分类「${name}」已创建，成功导入 ${count} 个插件`, { restart: false });
-				await onAdded(res.source?.id, false, res);
+				await onAdded(res.source?.id, false, { ...res, openingArtwork });
 			} catch (e) {
 				if (unmountedRef.current) return;
 				showToast("添加源失败", cleanError(e), { restart: false });
@@ -1239,7 +1249,7 @@
 					),
 					h("div", { className: "cpm-dialog-actions", key: "a" },
 						h("button", { className: "cpm-btn cpm-btn-secondary", type: "button", disabled: busy, onClick: () => setPhase("url") }, "上一步"),
-						h("button", { className: "cpm-btn cpm-btn-primary", disabled: busy || (mode === "custom" && !customName.trim()), onClick: confirm }, busy ? "正在安装…" : "确认添加"),
+						h("button", { className: "cpm-btn cpm-btn-primary", disabled: busy || (mode === "custom" && !customName.trim()), onClick: confirm }, busy ? "正在准备市场…" : "确认添加"),
 					),
 				],
 			),

@@ -310,6 +310,20 @@
 .cpm-filter:hover, .cpm-sort:hover, .cpm-filter.open, .cpm-sort.open {
 	background: var(--cpm-icon-btn-hover);
 }
+.cpm-filter.has-new-updates {
+	position: relative;
+}
+.cpm-filter.has-new-updates::after {
+	content: "";
+	position: absolute;
+	inset-block-start: -2px;
+	inset-inline-end: -2px;
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: var(--cpm-accent);
+	pointer-events: none;
+}
 .cpm-filter-chevron {
 	display: inline-flex;
 	align-items: center;

@@ -563,7 +563,7 @@
 							entry.iconSlot?.isConnected
 								? ReactDOM.createPortal(
 									h("span", { className: "cpm-at-plugin-chip-icon" },
-										h(PluginIcon, { plugin: entry.plugin, isDark: overlayState.isDark, eager: true, preferPreview: true })
+										h(PluginIcon, { plugin: entry.plugin, isDark: overlayState.isDark, eager: true, preferPreview: true, composer: true })
 									),
 									entry.iconSlot,
 									entry.key

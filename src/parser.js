@@ -13,9 +13,9 @@ import { readdir, mkdir, copyFile, stat, realpath } from 'node:fs/promises'
 import { join, basename, dirname, isAbsolute, relative, resolve } from 'node:path'
 import { load as parseYaml } from 'js-yaml'
 import { sourceCacheDir, installedDir, pluginDataDir } from './store.js'
-import { safeSegment, pluginPath, sourceRepositoryDir, normalizeRemotePluginSource, remoteCheckoutDir } from './market.js'
+import { safeSegment, pluginPath, sourceRepositoryDir, snapshotSourceRepository, normalizeRemotePluginSource, remoteCheckoutDir } from './market.js'
 import { parseAgentDefinition } from './agents-map.js'
-import { buildPluginIcons, touchLru, setLru } from './icons.js'
+import { buildPluginIcons, supportsRemoteIconManifest, touchLru, setLru } from './icons.js'
 
 const DIR_PARSER_CACHE = new Map()
 const DIR_PARSER_CACHE_TTL = 20000 // 20s TTL for file scanning
@@ -284,8 +284,17 @@ function readPackageVersion(dir) {
 }
 
 export const MARKETPLACE_COMPONENT_KEYS = ['mcpServers', 'lspServers', 'hooks', 'skills', 'commands', 'agents', 'prompts']
+const CATALOG_ICON_INPUT = Symbol('catalog icon input')
 
-function normalizeRow(row, sourceId, dir, { skipIcons = false, pluginRootMeta = undefined } = {}) {
+function exactArtworkDirectory(dir, source) {
+  if (!dir || !source?.sha || !supportsRemoteIconManifest(source)) return dir
+  const checkout = remoteCheckoutDir(source.url, source.ref)
+  const subpath = relative(checkout, dir)
+  if (isAbsolute(subpath) || subpath === '..' || subpath.startsWith('../') || subpath.startsWith('..\\')) return dir
+  return sourceRepositoryDir(checkout, { ...source, ref: undefined }) ? dir : null
+}
+
+function normalizeRow(row, sourceId, dir, { skipIcons = false, compactCatalog = false, pluginRootMeta = undefined } = {}) {
   if (!row) return null
   const name = typeof row.name === 'string' ? row.name : (typeof row.identifier === 'string' ? row.identifier : '')
   if (!name || !VALID_PLUGIN_NAME.test(name)) return null
@@ -305,6 +314,7 @@ function normalizeRow(row, sourceId, dir, { skipIcons = false, pluginRootMeta = 
 
   const source = resolveMarketplacePluginSource(row.source, pluginRootMeta)
   if (source === null) return null
+  const artworkDir = skipIcons ? null : exactArtworkDirectory(dir, source)
 
   return {
     id: `${sourceId}/${cleanName}`,
@@ -324,23 +334,37 @@ function normalizeRow(row, sourceId, dir, { skipIcons = false, pluginRootMeta = 
     local: typeof source === 'string' && (source === './' || source.startsWith('./')),
     ...(row.strict !== undefined ? { strict: row.strict } : {}),
     ...Object.fromEntries(MARKETPLACE_COMPONENT_KEYS.filter((k) => row[k] !== undefined).map((k) => [k, row[k]])),
-    ...(skipIcons ? {} : { icons: buildPluginIcons(row, { sourceId, name: cleanName, dir, source }) }),
+    // Keep the inputs to the on-demand lookup on the row without sending them in JSON.
+    ...(compactCatalog ? { iconsDeferred: true, [CATALOG_ICON_INPUT]: { metadata: row, dir: artworkDir, staleCheckout: !!dir && !artworkDir } }
+      : skipIcons ? {} : { icons: buildPluginIcons(row, { sourceId, name: cleanName, dir: artworkDir, source, marketplace: true }) }),
   }
 }
 
 const MARKETPLACE_CACHE = new Map()
+const BROWSE_CATALOG_CACHE = new Map()
 const MARKETPLACE_SELECTION_CACHE = new Map()
 const PLUGIN_DIR_INDEX_CACHE = new Map()
 const PLUGIN_DIR_INDEX_LIMIT = 64
 const MARKETPLACE_CACHE_TTL = 30000 // 30 seconds
+const marketplaceArtworkRevisions = new Map()
+let marketplaceArtworkEpoch = 0
+
+export function marketplaceArtworkRevision(sourceId) {
+  return `${marketplaceArtworkEpoch}.${marketplaceArtworkRevisions.get(sourceId) || 0}`
+}
 
 export function invalidateMarketplaceCache(sourceId) {
   if (sourceId) {
+    marketplaceArtworkRevisions.set(sourceId, (marketplaceArtworkRevisions.get(sourceId) || 0) + 1)
     MARKETPLACE_CACHE.delete(sourceId)
+    BROWSE_CATALOG_CACHE.delete(sourceId)
     MARKETPLACE_SELECTION_CACHE.delete(sourceId)
     PLUGIN_DIR_INDEX_CACHE.delete(sourceId)
   } else {
+    marketplaceArtworkEpoch++
+    marketplaceArtworkRevisions.clear()
     MARKETPLACE_CACHE.clear()
+    BROWSE_CATALOG_CACHE.clear()
     MARKETPLACE_SELECTION_CACHE.clear()
     PLUGIN_DIR_INDEX_CACHE.clear()
   }
@@ -351,18 +375,19 @@ export function invalidateMarketplaceCache(sourceId) {
  * Universal Marketplace Reader.
  * Inspects a source repository cache and extracts all discoverable plugins.
  */
-export function readMarketplace(sourceId, names) {
+export function readMarketplace(sourceId, names, { compactCatalog = false } = {}) {
   safeSegment(sourceId, 'source id')
   const cache = sourceCacheDir(sourceId)
   if (!existsSync(cache)) return []
 
   const now = Date.now()
-  const cached = MARKETPLACE_CACHE.get(sourceId)
+  const catalogs = compactCatalog ? BROWSE_CATALOG_CACHE : MARKETPLACE_CACHE
+  const cached = catalogs.get(sourceId)
   if (cached && (now - cached.time < MARKETPLACE_CACHE_TTL)) {
     return names ? cached.data.filter(row => names.has(row.name)) : cached.data
   }
 
-  if (names) {
+  if (names && !compactCatalog) {
     const key = JSON.stringify([...names].sort())
     const selection = MARKETPLACE_SELECTION_CACHE.get(sourceId)
     if (selection?.key === key && now - selection.time < MARKETPLACE_CACHE_TTL) return selection.data
@@ -370,9 +395,9 @@ export function readMarketplace(sourceId, names) {
     MARKETPLACE_SELECTION_CACHE.set(sourceId, { key, time: now, data })
     return data
   }
-  const rows = parseMarketplaceFromDisk(sourceId, cache)
-  MARKETPLACE_CACHE.set(sourceId, { time: now, data: rows })
-  return rows
+  const rows = parseMarketplaceFromDisk(sourceId, cache, undefined, { compactCatalog })
+  catalogs.set(sourceId, { time: now, data: rows })
+  return names ? rows.filter(row => names.has(row.name)) : rows
 }
 
 function resolveMcpDict(content) {
@@ -382,14 +407,31 @@ function resolveMcpDict(content) {
   return null
 }
 
-function resolveCaseAEntryDir(sourceId, cache, r, pluginRootMeta) {
+export function readMarketplaceIconRows(sourceId, names) {
+  const rows = readMarketplace(sourceId, names, { compactCatalog: true })
+  return rows.map((row) => {
+    const { metadata, dir, staleCheckout } = row[CATALOG_ICON_INPUT]
+    const { name, source } = row
+    return {
+      name,
+      source,
+      metadata,
+      icons: buildPluginIcons(metadata, { sourceId, name, dir, source, marketplace: true, catalogArtwork: true }),
+      ...(!dir && supportsRemoteIconManifest(source) ? { iconManifestRemote: true } : {}),
+      ...(staleCheckout ? { staleCheckout } : {}),
+    }
+  })
+}
+
+function resolveCaseAEntryDir(sourceId, cache, r, pluginRootMeta, resolveOwnCheckout) {
   const source = resolveMarketplacePluginSource(r.source, pluginRootMeta)
   let dir = null
   if (typeof source === 'string' && source.startsWith('./')) {
     try { dir = pluginPath(cache, source) } catch { return { source: null, dir: null } }
   }
   if (source && typeof source === 'object' && r.name) {
-    dir = sourceRepositoryDir(cache, source) || pluginContentDir(sourceId, r.name, source, false)
+    const own = resolveOwnCheckout ? resolveOwnCheckout(source) : sourceRepositoryDir(cache, source)
+    dir = own || pluginContentDir(sourceId, r.name, source, false, { skipOwnCheckout: cache === sourceCacheDir(sourceId) })
   }
   return { source, dir }
 }
@@ -685,13 +727,14 @@ export function parseMarketplaceFromDisk(sourceId, cache, names, options = {}) {
     if (existsSync(manifestPath)) {
       try {
         const content = JSON.parse(readFileSync(manifestPath, 'utf8'))
+        const resolveOwnCheckout = snapshotSourceRepository(cache)
         // Case A: Claude / standard manifest with plugins array
         if (Array.isArray(content.plugins)) {
           let skipped = false
           const pluginRootMeta = content.metadata?.pluginRoot
           const marketVersion = normalizeVersion(content.metadata?.version) || normalizeVersion(content.version)
           const rows = content.plugins.map((r) => {
-            const { source, dir } = resolveCaseAEntryDir(sourceId, cache, r, pluginRootMeta)
+            const { source, dir } = resolveCaseAEntryDir(sourceId, cache, r, pluginRootMeta, resolveOwnCheckout)
             if (source === null) return null
             if (names && typeof r.name === 'string' && !names.has(r.name.toLowerCase())) {
               skipped = true
@@ -717,7 +760,7 @@ export function parseMarketplaceFromDisk(sourceId, cache, names, options = {}) {
         // Case B: Direct array of plugin descriptors
         if (Array.isArray(content)) {
           const rows = content.map((r) => {
-            const { source, dir } = resolveCaseAEntryDir(sourceId, cache, r)
+            const { source, dir } = resolveCaseAEntryDir(sourceId, cache, r, undefined, resolveOwnCheckout)
             if (source === null) return null
             const manifest = dir ? readPluginManifest(dir, false) : null
             const resolvedVersion =
@@ -823,7 +866,7 @@ export function readMarketplaceName(cache) {
 }
 
 /** Resolve the directory that holds a plugin's content (cache or remote checkout). */
-export function pluginContentDir(sourceId, pluginName, source, preferInstalled = true) {
+export function pluginContentDir(sourceId, pluginName, source, preferInstalled = true, { skipOwnCheckout = false } = {}) {
   safeSegment(sourceId, 'source id')
   safeSegment(pluginName, 'plugin name')
 
@@ -846,7 +889,7 @@ export function pluginContentDir(sourceId, pluginName, source, preferInstalled =
   const remoteSrc = normalizeRemotePluginSource(source)
   if (remoteSrc && typeof remoteSrc === 'object' && (remoteSrc.source === 'url' || remoteSrc.source === 'git-subdir' || remoteSrc.source === 'github')) {
     if (typeof remoteSrc.url === 'string' && remoteSrc.url) {
-      const ownDir = sourceRepositoryDir(sourceCacheDir(sourceId), remoteSrc)
+      const ownDir = !skipOwnCheckout && sourceRepositoryDir(sourceCacheDir(sourceId), remoteSrc)
       if (ownDir) return ownDir
       const checkout = remoteCheckoutDir(remoteSrc.url, remoteSrc.ref)
       const dir = remoteSrc.path ? pluginPath(checkout, remoteSrc.path) : checkout
@@ -1961,7 +2004,7 @@ export function pluginDetail(sourceId, pluginName, source, rowFallback) {
     description: effectiveManifest?.description || rowFallback?.description || '',
     author: effectiveManifest?.author?.name || (typeof effectiveManifest?.author === 'string' ? effectiveManifest.author : rowFallback?.author),
     version: effectiveManifest?.version || rowFallback?.version,
-    icons: buildPluginIcons(effectiveManifest, { sourceId, name: pluginName, dir, source }),
+    icons: buildPluginIcons(effectiveManifest, { sourceId, name: pluginName, dir: exactArtworkDirectory(dir, source), source }),
     skills: listSkills(dir, effectiveManifest),
     agents: listAgents(dir, effectiveManifest).map((a) => ({
       file: a.file,

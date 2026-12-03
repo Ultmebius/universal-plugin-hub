@@ -13,6 +13,7 @@ import {
 import { ensureSourceCloned, pullSource, safeSegment, materializePlugin } from './market.js'
 import { readMarketplace, readMarketplaceName, pluginDetail, invalidateMarketplaceCache, resolveMarketplacePluginDir } from './parser.js'
 import { getOrFetchIcon, readLocalIconCached, invalidateLocalIconCache } from './icons.js'
+import { ARTWORK_FORMAT, discardMarketplaceArtwork, markMarketplaceArtworkChanged, openingMarketplaceArtwork, prepareMarketplaceArtwork, visibleMarketplaceArtwork } from './catalog-artwork.js'
 import {
   installPlugin, uninstallPlugin, togglePlugin, updatePlugin, installedDetails, installedPluginDetail, isScanDirRegistered, toolCallIconGroups,
   toggleConnector, isConnectorActive, oauthConnectorStatus, verifyConnectorAuth, saveConnectorAuth, enableConnector, probeConnectorAuth, probeUserMcpUpdate,
@@ -258,7 +259,9 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
         const sourceId = safeSegment(url.searchParams.get('sourceId'), 'source id')
         const name = safeSegment(url.searchParams.get('name'), 'plugin name')
         const relPath = url.searchParams.get('path')
-        const dir = resolvePluginIconDir(sourceId, name)
+        const dir = url.searchParams.get('catalog') === '1'
+          ? resolveMarketplacePluginDir(sourceId, name)
+          : resolvePluginIconDir(sourceId, name)
         if (!dir) return sendJson(res, 404, { error: 'Plugin icon not found' })
         const { buffer, contentType, etag, fileVersion } = await readLocalIconCached(dir, relPath, [sourceId, name, relPath])
         const requestedVersion = url.searchParams.get('v')
@@ -351,12 +354,25 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
     }
 
     // ── market listing / refresh ─────────────────────────────────────────
+    if (method === 'GET' && path === '/market/artwork') {
+      const sourceId = safeSegment(url.searchParams.get('sourceId'), 'source id')
+      if (url.searchParams.get('opening') === '1') {
+        const artwork = await openingMarketplaceArtwork(sourceId)
+        return sendJson(res, 200, { format: ARTWORK_FORMAT, revision: artwork?.revision || 'opening', updatedAt: artwork?.updatedAt || 0,
+          icons: artwork?.icons || {}, openingNames: Object.keys(artwork?.head || {}).slice(0, 24) })
+      }
+      const { revision, updatedAt, icons, pending } = await visibleMarketplaceArtwork(sourceId)
+      const unchanged = revision && revision === url.searchParams.get('revision')
+      return sendJson(res, 200, { format: ARTWORK_FORMAT, revision, updatedAt, ...(unchanged ? {} : { icons }), ...(pending ? { pending } : {}) })
+    }
+
+    const compactCatalog = req.headers?.['x-uph-catalog-view'] === 'compact'
     if (method === 'GET' && path === '/market') {
       const rawSource = url.searchParams.get('sourceId') || url.searchParams.get('source') || 'anthropic'
       const sourceId = safeSegment(rawSource, 'source id')
       const rows = await withSourceLock(sourceId, async () => {
         await ensureMarketCheckout(sourceId, sourceUrlOf(sourceId))
-        let plugins = readMarketplace(sourceId)
+        let plugins = readMarketplace(sourceId, undefined, { compactCatalog })
         if (sourceId === 'local') {
           const names = new Set(plugins.map(r => r.name))
           plugins = [...plugins, ...installedDetails().filter(p => p.sourceId === 'local' && existsSync(installedDir(p.name)) && !names.has(p.name)).map(p => ({ ...p, sourceMissing: true }))]
@@ -378,13 +394,15 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
         invalidateMarketplaceCache(sourceId)
         invalidateLocalIconCache(sourceId)
         invalidateAtPluginsCache()
-        let rows = readMarketplace(sourceId)
+        markMarketplaceArtworkChanged(sourceId)
+        let rows = readMarketplace(sourceId, undefined, { compactCatalog })
         if (sourceId === 'local') {
           const names = new Set(rows.map(r => r.name))
           rows = [...rows, ...installedDetails().filter(p => p.sourceId === 'local' && existsSync(installedDir(p.name)) && !names.has(p.name)).map(p => ({ ...p, sourceMissing: true }))]
         }
         return rows
       })
+      if (req.headers?.['x-uph-refresh-artwork'] === '1') void prepareMarketplaceArtwork(sourceId, { rebuild: true }).catch(() => {})
       return sendJson(res, 200, { ok: true, plugins })
     }
 
@@ -401,7 +419,7 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
       const id = sourceIdFromGitUrl(url)
       if (!id) throw new Error('无法从该地址识别仓库')
 
-      const { pluginCount, marketName } = await withSourceLock(id, async () => {
+      const { plugins, marketName } = await withSourceLock(id, async () => {
         // Check duplicates BEFORE cloning
         const state = readState()
         const duplicate = findDuplicateSource(state, id, url)
@@ -410,17 +428,19 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
         }
         // Validate by cloning into the cache
         const checkout = await ensureMarketCheckout(id, url)
-        return { pluginCount: readMarketplace(id).length, marketName: readMarketplaceName(checkout) }
+        return { plugins: readMarketplace(id, undefined, { compactCatalog: true }), marketName: readMarketplaceName(checkout) }
       })
 
       const repoLabel = parsed ? `${parsed.owner}/${parsed.repo}` : (url.replace(/^https?:\/\//i, '').replace(/\.git$/i, ''))
+
+      if (plugins.length) void prepareMarketplaceArtwork(id).catch(() => {})
 
       return sendJson(res, 200, {
         ok: true,
         sourceId: id,
         repoLabel,
         normalizedUrl: url,
-        pluginCount,
+        pluginCount: plugins.length,
         suggestedName: suggestSourceName(url, marketName),
       })
     }
@@ -581,6 +601,8 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
         if (stagedId) discardStagedUpload(stagedId)
         if (result?.sourceId) {
           invalidateLocalIconCache(result.sourceId)
+          markMarketplaceArtworkChanged(result.sourceId)
+          void prepareMarketplaceArtwork(result.sourceId, { rebuild: true }).catch(() => {})
         }
         invalidateAtPluginsCache()
         if (Array.isArray(result?.refreshed) && result.refreshed.length > 0) {
@@ -622,7 +644,7 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
       return sendJson(res, 200, await withSourceLock(id, async () => {
         validateUnique(readState())
         await ensureMarketCheckout(id, url)
-        const plugins = readMarketplace(id)
+        const plugins = readMarketplace(id, undefined, { compactCatalog })
 
         // Re-read state after awaiting clone so concurrent mutations (e.g. plugin toggles) are preserved.
         const latestState = readState()
@@ -630,6 +652,7 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
         const source = { id, name, url, addedAt: Date.now() }
         latestState.sources.push(source)
         writeState(latestState)
+        if (plugins.length) void prepareMarketplaceArtwork(id).catch(() => {})
         return { ok: true, source, plugins, pluginCount: plugins.length }
       }))
     }
@@ -686,6 +709,7 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
         invalidateMarketplaceCache(sourceId)
         invalidateLocalIconCache(sourceId)
         invalidateAtPluginsCache()
+        await discardMarketplaceArtwork(sourceId)
       })
       return sendJson(res, 200, { ok: true })
     }
@@ -984,8 +1008,8 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
       const rawPlugin = slash < 0 ? rest : rest.slice(slash + 1)
       const sourceId = safeSegment(rawSource, 'source id')
       const pluginName = safeSegment(rawPlugin, 'plugin name')
-      const rows = readMarketplace(sourceId)
-      let row = rows.find((r) => r.name === pluginName)
+      const names = new Set([pluginName])
+      let [row] = readMarketplace(sourceId, names)
       let detail = pluginDetail(sourceId, pluginName, row ? row.source : undefined, row)
       // An external plugin may not have been installed or previewed before.
       // Fetch its content for the preview, then enrich the sparse marketplace row.
@@ -994,7 +1018,8 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
         invalidateMarketplaceCache(sourceId)
         invalidateLocalIconCache(sourceId)
         invalidateAtPluginsCache()
-        row = readMarketplace(sourceId).find((r) => r.name === pluginName) || row
+        markMarketplaceArtworkChanged(sourceId)
+        row = readMarketplace(sourceId, names)[0] || row
         detail = pluginDetail(sourceId, pluginName, row.source, row)
       }
       // One pass over the installed tree per request: `installedDetails()` re-reads
@@ -1075,7 +1100,7 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
       invalidateLocalIconCache()
       invalidateAtPluginsCache()
       await ensurePluginHostPackages(ensureHostPackages, pluginName, result)
-      return sendJson(res, 200, scheduledIfOk(result, applyProfile))
+      return sendJson(res, 200, scheduledIfOk(withPluginDetail(result, pluginName), applyProfile))
     }
 
     if (method === 'POST' && path === '/restart') {

@@ -1,12 +1,13 @@
 	function ensureCss() {
+		const styles = CSS + CATALOG_FALLBACK_STYLE;
 		let el = document.getElementById("cpm-style");
 		if (!el) {
 			el = document.createElement("style");
 			el.id = "cpm-style";
-			el.textContent = CSS;
+			el.textContent = styles;
 			document.head.appendChild(el);
-		} else if (el.textContent !== CSS) {
-			el.textContent = CSS;
+		} else if (el.textContent !== styles) {
+			el.textContent = styles;
 		}
 	}
 

@@ -53,3 +53,20 @@
 			toast("已保存", "DSH 仍在应用配置，稍后可在列表中确认。");
 		})();
 	}
+
+	async function performPluginUpdate(name, refreshState, showToast, patchPluginInState) {
+		try {
+			const result = await api(`/plugins/${encodeURIComponent(name)}/update`, { method: "POST" });
+			if (!result || result.ok === false) {
+				await refreshState();
+				showToast("更新失败", result?.error || "更新未能完成，请刷新后重试", { restart: false });
+				return;
+			}
+			clearMcpToolsCache((key) => key.startsWith(`${name}::`));
+			if (result.plugin) patchPluginInState?.(result.plugin);
+			await refreshState({ quiet: true });
+			void showApplicationToast(showToast, result, "更新完成", `${(result.skills || []).length} 个技能已实时重新就绪并生效。`);
+		} catch (error) {
+			showToast("更新失败", error.message, { restart: false });
+		}
+	}

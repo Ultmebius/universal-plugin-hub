@@ -18,7 +18,7 @@
 		return "";
 	}
 
-	function ManagePageContent({ record, state, rows, isDark, refreshState, patchPluginInState, showToast, onBack, onClose, initialTab, initialConnector, containerRef, scrollState }) {
+	function ManagePageContent({ record, state, rows, iconPlugin, artwork, isDark, refreshState, patchPluginInState, showToast, onBack, onClose, initialTab, initialConnector, containerRef, scrollState, updating = false, onUpdate }) {
 		const dark = typeof isDark === "boolean" ? isDark : (typeof isDarkMode === "function" ? isDarkMode() : false);
 		const [tab, setTabRaw] = useState(scrollState?.manageTab || initialTab || "skills");
 		const setTab = (next) => { if (scrollState) scrollState.manageTab = next; setTabRaw(next); };
@@ -26,7 +26,6 @@
 		const [tabQuery, setTabQuery] = useState("");
 		const searchInputRef = useRef(null);
 		const [busy, setBusy] = useState(false);
-		const [updating, setUpdating] = useState(false);
 		const [toggling, setToggling] = useState(false);
 		const [togglingConn, setTogglingConn] = useState(null);
 		const [optimisticEnabled, setOptimisticEnabled] = useState(null);
@@ -368,37 +367,24 @@
 			}
 		}, [record?.name, connectorToolsData, loadConnectorTools]);
 
-		const [marketPlugin, setMarketPlugin] = useState(() => {
-			if (!record) return null;
-			const sourceRows = (rows && rows[record.sourceId]) || [];
-			return sourceRows.find((p) => p.name === record.name)
-				|| Object.values(rows || {}).flat().find((p) => p && p.name === record.name)
-				|| null;
-		});
+		const sourceRows = rows?.[record.sourceId];
+		const source = state.sources.find((item) => item.id === record.sourceId);
+		const [lookedUpPlugin, setLookedUpPlugin] = useState(null);
+		const marketPlugin = Array.isArray(sourceRows)
+			? sourceRows.find((p) => p.name === record.name)
+			: source && lookedUpPlugin?.sourceId === record.sourceId && lookedUpPlugin.name === record.name ? lookedUpPlugin : null;
 
 		useEffect(() => {
-			if (!record) return;
+			if (!source || Array.isArray(sourceRows)) return;
 			let alive = true;
-			const sourceRows = (rows && rows[record.sourceId]) || [];
-			const found = sourceRows.find((p) => p.name === record.name)
-				|| Object.values(rows || {}).flat().find((p) => p && p.name === record.name);
-			if (found) {
-				setMarketPlugin(found);
-			} else {
-				api("/plugins/" + encodeURIComponent(record.sourceId) + "/" + encodeURIComponent(record.name))
-					.then((res) => {
-						if (alive && res && res.plugin) {
-							setMarketPlugin(res.plugin);
-						}
-					})
-					.catch(() => {});
-			}
+			api("/plugins/" + encodeURIComponent(record.sourceId) + "/" + encodeURIComponent(record.name))
+				.then((res) => { if (alive) setLookedUpPlugin(res?.plugin || null); })
+				.catch(() => {});
 			return () => { alive = false; };
-		}, [record?.name, record?.sourceId, rows]);
+		}, [record.name, record.sourceId, source?.id, sourceRows]);
 
-		const installedVersion = record ? (record.version || "1.0.0") : "1.0.0";
-		const latestVersion = (marketPlugin && (marketPlugin.version || (marketPlugin.detail && marketPlugin.detail.version))) || null;
-		const hasUpdate = !!(latestVersion && compareSemver(latestVersion, installedVersion) > 0);
+		const installedVersion = record.version || "1.0.0";
+		const latestVersion = source ? getPluginUpdateVersion(record, marketPlugin) : null;
 
 		const localManageRef = useRef(null);
 		const manageRef = containerRef || localManageRef;
@@ -460,7 +446,6 @@
 			refreshState();
 		}, []);
 
-		const source = state.sources.find((s) => s.id === record.sourceId);
 		const authorName = resolveKnownAuthor(record?.author, marketPlugin?.author, marketPlugin?.detail?.author);
 		const skills = (Array.isArray(record.skills) && record.skills.length > 0)
 			? record.skills
@@ -591,26 +576,6 @@
 			} finally {
 				setOptimisticConn((prev) => { const n = { ...prev }; delete n[connectorName]; return n; });
 				setTogglingConn(null);
-			}
-		};
-
-		const update = async () => {
-			if (toggling || updating || busy || togglingConn) return;
-			setUpdating(true);
-			try {
-				const result = await api(`/plugins/${encodeURIComponent(record.name)}/update`, { method: "POST" });
-				if (result?.ok === false) {
-					await refreshState();
-					showToast("更新失败", result.error || "更新未能完成，请刷新后重试", { restart: false });
-					return;
-				}
-				clearMcpToolsCache((k) => k.startsWith(`${record.name}::`));
-				await refreshState();
-				void showApplicationToast(showToast, result, "更新完成", `${(result.skills || []).length} 个技能已实时重新就绪并生效。`);
-			} catch (e) {
-				showToast("更新失败", e.message, { restart: false });
-			} finally {
-				setUpdating(false);
 			}
 		};
 
@@ -774,7 +739,9 @@
 			h("div", { className: "cpm-title-row" },
 				h("div", { className: "cpm-title-group" },
 					h(PluginIcon, {
-						plugin: marketPlugin ? {
+						artwork,
+						catalog: !!iconPlugin,
+						plugin: iconPlugin || (marketPlugin ? {
 							...marketPlugin,
 							...record,
 							icons: (record?.icons && (record.icons.light?.length || record.icons.dark?.length)) ? record.icons : marketPlugin.icons,
@@ -783,7 +750,7 @@
 							description: record?.description || marketPlugin.description,
 							displayName: record?.displayName || marketPlugin.displayName,
 							source: record?.source || marketPlugin.source,
-						} : { ...record, author: authorName || undefined },
+						} : { ...record, author: authorName || undefined }),
 						isDark: dark,
 						eager: true,
 					}),
@@ -791,9 +758,9 @@
 				),
 				h("button", {
 					className: "cpm-btn cpm-btn-secondary",
-					disabled: busy || updating || toggling || Boolean(togglingConn) || !hasUpdate,
-					"data-cpm-tip": updating ? "正在更新…" : (hasUpdate ? `可更新至 v${latestVersion}` : `当前已是最新版本 (v${installedVersion})`),
-					onClick: () => { if (hasUpdate && !(busy || updating || toggling || togglingConn)) update(); },
+					disabled: busy || updating || toggling || Boolean(togglingConn) || !latestVersion,
+					"data-cpm-tip": updating ? "正在更新…" : (latestVersion ? `可更新至 v${latestVersion}` : `已安装版本 v${installedVersion}`),
+					onClick: () => { if (latestVersion && !(busy || updating || toggling || togglingConn)) onUpdate(record.name); },
 				}, updating ? "Updating…" : "Update"),
 				h("button", {
 					type: "button", className: "cpm-btn cpm-btn-danger",

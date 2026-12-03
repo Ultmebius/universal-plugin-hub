@@ -4,8 +4,9 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'node:
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { Readable } from 'node:stream'
+import { setTimeout as pause } from 'node:timers/promises'
 import { mountRoutes } from '../src/routes.js'
-import { readState, writeState, sourceCacheDir, statePath, normalizeGitRepoUrl, sourceIdFromGitUrl } from '../src/store.js'
+import { marketRoot, readState, writeState, sourceCacheDir, statePath, normalizeGitRepoUrl, sourceIdFromGitUrl } from '../src/store.js'
 import { createSkillsManager } from '../src/skills.js'
 
 function write(file, data) {
@@ -48,6 +49,29 @@ test('DELETE /sources/:sourceId cleans up state.tabOrder and preserves remaining
   }
 
   try {
+    await t.test('market artwork is prepared during naming and removed with the source', async () => {
+      const sourceId = 'example-prefetch-market'
+      const url = 'https://github.com/example/prefetch-market.git'
+      const checkout = sourceCacheDir(sourceId)
+      write(join(checkout, '.git', 'uph-clone-complete'), '')
+      write(join(checkout, '.git', 'config'), `[remote "origin"]\n  url = ${url}\n`)
+      write(join(checkout, '.claude-plugin', 'marketplace.json'), { plugins: [{ name: 'tile', source: './tiles/tile' }] })
+      write(join(checkout, 'tiles', 'tile', '.antigravity-plugin', 'plugin.json'), { name: 'tile', logo: './icon.svg' })
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle fill="#55aaff" cx="8" cy="8" r="6"/></svg>'
+      write(join(checkout, 'tiles', 'tile', 'icon.svg'), svg)
+      const snapshotFile = join(marketRoot(), 'catalog-artwork', 'v7', `${sourceId}.json`)
+      const headers = { 'x-uph-catalog-view': 'compact' }
+      assert.equal((await request('POST', '/sources/ensure', headers, { url })).body.pluginCount, 1)
+      for (let attempt = 0; attempt < 50 && !existsSync(snapshotFile); attempt++) await pause(20)
+      assert.ok(existsSync(snapshotFile), 'preview warms artwork before the user confirms the source')
+      const added = await request('POST', '/sources', headers, { url, name: 'Artwork test market' })
+      assert.equal(added.body.plugins[0].iconsDeferred, true)
+      const artwork = await request('GET', `/market/artwork?sourceId=${sourceId}`)
+      assert.deepEqual(artwork.body.icons.tile, { src: 'data:image/svg+xml;base64,' + Buffer.from(svg).toString('base64') })
+      assert.equal((await request('DELETE', `/sources/${sourceId}`)).status, 200)
+      assert.equal(existsSync(snapshotFile), false)
+    })
+
     await t.test('fresh state seeds Anthropic once', async () => {
       const initial = readState()
       assert.deepEqual(initial.sources.map((source) => source.id), ['anthropic'])

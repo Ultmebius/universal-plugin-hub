@@ -441,9 +441,13 @@ test('UI guards: App.onTogglePlugin, DetailView, and ManagePageContent handle re
   assert.match(manageToggleMatch[0], /if\s*\(\s*toggling\s*\|\|\s*updating\s*\|\|\s*busy\s*\|\|\s*togglingConn\s*\)\s*return/, 'ManagePageContent.toggle must guard against concurrent operations')
   assert.match(manageToggleMatch[0], /encodeURIComponent\(record\.name\)/, 'ManagePageContent.toggle must encodeURIComponent(record.name)')
 
-  const manageUpdateMatch = manageCode.match(/const update = async \(\)\s*=>\s*\{[\s\S]{0,900}?\n\t\t\};/)
-  assert.ok(manageUpdateMatch, 'ManagePageContent.update found')
-  assert.match(manageUpdateMatch[0], /result\?\.ok\s*===\s*false/, 'ManagePageContent.update must handle result.ok === false')
+  assert.match(manageCode, /if \(latestVersion && !\(busy \|\| updating \|\| toggling \|\| togglingConn\)\) onUpdate\(record\.name\)/)
+  const coordinator = findPropertyOrFn('updateInstalledPlugin')
+  assert.ok(coordinator, 'The list and management share one in-flight update guard')
+  assert.match(clientSource.slice(coordinator.start, coordinator.end), /if \(pending\.has\(name\)\) return/)
+  const sharedUpdate = findPropertyOrFn('performPluginUpdate')
+  assert.ok(sharedUpdate, 'Shared update handler found')
+  assert.match(clientSource.slice(sharedUpdate.start, sharedUpdate.end), /result\.ok\s*===\s*false/, 'Plugin updates must handle result.ok === false')
 
   assert.match(manageCode, /disabled:\s*busy\s*\|\|\s*updating\s*\|\|\s*toggling\s*\|\|\s*Boolean\(togglingConn\)/, 'ManagePageContent action buttons must cross-disable across busy/updating/toggling/togglingConn')
   assert.match(manageCode, /if\s*\(\s*confirmRemove\s*&&\s*!busy\s*\)\s*setConfirmRemove\(false\)/, 'ManagePageContent must prevent Escape closing confirmRemove while busy')

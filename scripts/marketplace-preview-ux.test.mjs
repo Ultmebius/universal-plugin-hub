@@ -29,6 +29,7 @@ async function mount({ localTabName = '', inspect, imports = [], toasts = [] }) 
     h: React.createElement,
     backdropDismissProps: () => ({}),
     ClearBtn: () => null,
+    loadCatalogOpeningArtwork: async () => null,
     UploadDropIcon: () => null,
     PluginIcon: () => null,
     Promise,

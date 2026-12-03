@@ -116,7 +116,7 @@
 	}
 
 	// ────────────────────────────── Detail View ──────────────────────────────
-	function DetailView({ plugin, pluginRecord, isDark, installing = false, canDeleteLocal = false, localSourceName = "Local Plugins", onBack, onInstall, onRemove, onDeleteLocal, onManage, onTogglePlugin, showToast, containerRef, scrollState }) {
+	function DetailView({ plugin, pluginRecord, iconPlugin, artwork, isDark, installing = false, canDeleteLocal = false, localSourceName = "Local Plugins", onBack, onInstall, onRemove, onDeleteLocal, onManage, onTogglePlugin, showToast, containerRef, scrollState }) {
 		const [busy, setBusy] = useState(false);
 		const [confirmRemove, setConfirmRemove] = useState(false);
 		const [confirmDeleteLocal, setConfirmDeleteLocal] = useState(false);
@@ -211,7 +211,9 @@
 				h("div", { className: "cpm-title-row" },
 					h("div", { className: "cpm-title-group" },
 						h(PluginIcon, {
-							plugin: pluginRecord ? {
+							artwork,
+							catalog: !!iconPlugin,
+							plugin: iconPlugin || (pluginRecord ? {
 								...pluginRecord,
 								...plugin,
 								icons: (plugin?.icons && (plugin.icons.light?.length || plugin.icons.dark?.length)) ? plugin.icons : pluginRecord.icons,
@@ -220,7 +222,7 @@
 								description: plugin?.description || plugin?.detail?.description || pluginRecord.description,
 								displayName: plugin?.displayName || plugin?.detail?.displayName || pluginRecord.displayName,
 								source: plugin?.source || pluginRecord.source,
-							} : plugin,
+							} : plugin),
 							isDark: dark,
 							eager: true,
 						}),

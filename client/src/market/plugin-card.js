@@ -11,16 +11,22 @@
 		onManage,
 		onInstall,
 		action,
+		marketplaceIndex,
+		artwork,
+		paged = false,
+		catalog = false,
 	}) {
 		return h("div", {
 			className: "cpm-card",
-			onMouseEnter,
-			onMouseLeave,
-			onClick,
+			"data-market-index": marketplaceIndex,
+			role: paged ? "listitem" : undefined,
+			onMouseEnter: onMouseEnter ? (event) => onMouseEnter(event, plugin) : undefined,
+			onMouseLeave: onMouseLeave ? (event) => onMouseLeave(event, plugin) : undefined,
+			onClick: onClick ? (event) => onClick(event, plugin) : undefined,
 		},
-			h(PluginIcon, { plugin: iconPlugin, isDark, eager: eagerIcon, preferPreview: true }),
+			h(PluginIcon, { plugin: iconPlugin, artwork, catalog, isDark, eager: eagerIcon, preferPreview: true }),
 			h(action ? "button" : "div", { className: "cpm-card-body" + (action ? " cpm-card-open" : ""), type: action ? "button" : undefined,
-				onClick: action ? (e) => { e.stopPropagation(); onClick?.(e); } : undefined },
+			onClick: action ? (event) => { event.stopPropagation(); onClick?.(event, plugin); } : undefined },
 				h("div", { className: "cpm-card-name" },
 					h("span", { className: "cpm-card-name-text" }, plugin.displayName || plugin.name),
 				),
@@ -29,12 +35,14 @@
 			action || (installed
 				? h("button", {
 					className: "cpm-card-pill cpm-card-pill-installed",
-					onClick: onManage,
+				onClick: onManage ? (event) => onManage(event, plugin) : undefined,
 				}, "管理")
 				: h("button", {
 					className: "cpm-card-pill",
 					disabled: installing,
-					onClick: installing ? (e) => e.stopPropagation() : onInstall,
+				onClick: installing ? (event) => event.stopPropagation() : onInstall ? (event) => onInstall(event, plugin) : undefined,
 				}, installing ? "安装中…" : "安装")),
 		);
 	}
+
+	const MarketplaceCard = typeof React !== "undefined" && typeof React.memo === "function" ? React.memo(PluginCard) : PluginCard;

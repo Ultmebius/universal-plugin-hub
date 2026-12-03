@@ -15,7 +15,6 @@
 		const [activeSourceId, setActiveSourceIdRaw] = useState(() => SESSION_STORE.activeSourceId);
 		const [rows, setRowsRaw] = useState(() => SESSION_STORE.rows || loadCachedRows());
 		const [state, setStateRaw] = useState(() => SESSION_STORE.state || loadCachedState());
-		const scrollTopRef = useRef(SESSION_STORE.scrollTop);
 
 		const setView = useCallback((v) => {
 			SESSION_STORE.view = v;
@@ -48,9 +47,7 @@
 				const next = typeof r === "function" ? r(prev) : r;
 				if (next === prev) return prev;
 				SESSION_STORE.rows = next || {};
-				try {
-					localStorage.setItem(STORAGE_KEY_ROWS, JSON.stringify(SESSION_STORE.rows));
-				} catch {}
+				scheduleBrowseRowsCache();
 				return next;
 			});
 		}, []);
@@ -330,6 +327,33 @@
 			refreshState();
 		}, [refreshState]);
 
+		const marketRefreshesRef = useRef(new Map());
+		const marketReadsRef = useRef(new Map());
+		const loadMarketSource = useCallback((sourceId) => {
+			const pending = marketReadsRef.current;
+			if (pending.has(sourceId)) return pending.get(sourceId);
+			const request = api("/market?sourceId=" + encodeURIComponent(sourceId), {
+				headers: { "X-UPH-Catalog-View": "compact" },
+			}).finally(() => pending.delete(sourceId));
+			pending.set(sourceId, request);
+			return request;
+		}, []);
+		const refreshMarketSource = useCallback((sourceId, refreshArtwork = false) => {
+			const inFlight = marketRefreshesRef.current;
+			const pending = inFlight.get(sourceId);
+			if (pending && (!refreshArtwork || pending.refreshArtwork)) return pending.promise;
+			const refresh = () => api("/market/refresh", {
+				method: "POST",
+				headers: { "X-UPH-Catalog-View": "compact", ...(refreshArtwork && { "X-UPH-Refresh-Artwork": "1" }) },
+				body: JSON.stringify({ sourceId }),
+			});
+			const entry = { refreshArtwork, promise: pending ? pending.promise.then(refresh, refresh) : refresh() };
+			inFlight.set(sourceId, entry);
+			const clear = () => { if (inFlight.get(sourceId) === entry) inFlight.delete(sourceId); };
+			entry.promise.then(clear, clear);
+			return entry.promise;
+		}, []);
+
 		// Read cached catalogs immediately, then update Git sources in the background.
 		const addedGitSourceIds = useRef(new Set());
 		// Markets added in this panel already returned their catalog. Keep them
@@ -341,19 +365,19 @@
 			let isMounted = true;
 			(async () => {
 				await Promise.allSettled(sourcesToWarm.map(async (s) => {
+					const previous = SESSION_STORE.rows?.[s.id];
 					try {
-						const res = await api("/market?sourceId=" + encodeURIComponent(s.id));
-						if (isMounted && Array.isArray(res?.plugins)) setRows((prev) => ({ ...(prev || {}), [s.id]: res.plugins }));
+						const res = await loadMarketSource(s.id);
+						if (isMounted && Array.isArray(res?.plugins)) {
+							setRows((prev) => prev?.[s.id] === previous ? { ...prev, [s.id]: res.plugins } : prev);
+						}
 					} catch {}
 				}));
 				for (const s of sourcesToWarm) {
 					if (!isMounted) break;
 					if (s.id === "local") continue;
 					try {
-						const res = await api("/market/refresh", {
-							method: "POST",
-							body: JSON.stringify({ sourceId: s.id }),
-						});
+						const res = await refreshMarketSource(s.id);
 						if (isMounted && res && Array.isArray(res.plugins)) {
 							setRows((prev) => ({ ...(prev || {}), [s.id]: res.plugins }));
 						}
@@ -361,7 +385,7 @@
 				}
 			})();
 			return () => { isMounted = false; };
-		}, [sourceIdsKey]);
+		}, [sourceIdsKey, loadMarketSource, refreshMarketSource]);
 
 		const onInstalled = useCallback(() => {
 			refreshState();
@@ -402,6 +426,8 @@
 				state,
 				setState,
 				refreshState,
+				loadMarketSource,
+				refreshMarketSource,
 				patchPluginInState,
 				showToast,
 				openManage,
@@ -416,7 +442,6 @@
 				rows,
 				setRows,
 				addedGitSourceIds,
-				scrollTopRef,
 			}),
 			toast && h("div", {
 				className: "cpm-toast", role: "status", "aria-live": "polite", "aria-atomic": "true",

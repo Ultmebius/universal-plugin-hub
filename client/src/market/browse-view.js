@@ -4,6 +4,8 @@
 		state,
 		setState,
 		refreshState,
+		loadMarketSource,
+		refreshMarketSource,
 		patchPluginInState,
 		showToast,
 		openManage,
@@ -18,20 +20,30 @@
 		rows,
 		setRows,
 		addedGitSourceIds,
-		scrollTopRef,
 	}) {
 		const [installedFilterSources, setInstalledFilterSourcesRaw] = useState(() => SESSION_STORE.installedFilterSources);
-		const filter = installedFilterSources.has(activeSourceId) ? "installed" : "all";
-		const setInstalledFilterSources = (sourceIds) => {
+		const [showingUpdates, setShowingUpdates] = useState(() => SESSION_STORE.showingUpdates);
+		const [seenPluginUpdates, setSeenPluginUpdates] = useState(() => SESSION_STORE.seenPluginUpdates);
+		const availableUpdates = useMemo(() => getAvailablePluginUpdates(state.sources, state.plugins, rows), [state.sources, state.plugins, rows]);
+		const totalUpdates = availableUpdates.size;
+		const hasNewUpdates = Array.from(availableUpdates.values()).some(({ key, version }) => compareSemver(version, seenPluginUpdates.get(key)) > 0);
+		const filter = showingUpdates
+			? (totalUpdates && activeSourceId !== "skills-local" ? "updates" : "all")
+			: (installedFilterSources.has(activeSourceId) ? "installed" : "all");
+		const filterLabel = { all: "全部插件", installed: "已安装", updates: "可更新" }[filter];
+		const setInstalledFilterSources = useCallback((sourceIds) => {
 			SESSION_STORE.installedFilterSources = sourceIds;
 			setInstalledFilterSourcesRaw(sourceIds);
-		};
+		}, []);
+		const filterButtonRef = useRef(null);
 		const [openTopMenu, setOpenTopMenu] = useState(null);
 		const showFilter = openTopMenu === "filter";
 		const showSort = openTopMenu === "sort";
 		const showAddMenu = openTopMenu === "add";
 		const [busy, setBusy] = useState(null);
 		const [isRefreshing, setIsRefreshing] = useState(false);
+		const [updatingPlugins, setUpdatingPlugins] = useState(() => new Set());
+		const updatingPluginsRef = useRef(new Set());
 		const [skillBusy, setSkillBusy] = useState(null);
 		const [loadingSourceId, setLoadingSourceId] = useState(null);
 		const skillsLoadFailed = useSkillsCatalog(state.sources.some(source => source.id === "skills-local"), setRows);
@@ -500,6 +512,35 @@
 			}
 		}, [updateGridMask]);
 
+		const selectPluginFilter = useCallback((next, restoreFocus = true) => {
+			setOpenTopMenu(null);
+			if (restoreFocus) filterButtonRef.current?.focus?.();
+			if (next === "all" && !showingUpdates && !installedFilterSources.has(activeSourceId)) return;
+			const scrollTops = SESSION_STORE.scrollTops ||= {};
+			if (next === "all") {
+				for (const sourceId of installedFilterSources) delete scrollTops[sourceId];
+				setInstalledFilterSources(new Set());
+			} else if (next === "installed") {
+				setInstalledFilterSources(new Set(installedFilterSources).add(activeSourceId));
+			} else if (hasNewUpdates) {
+				const seen = new Map(seenPluginUpdates);
+				for (const { key, version } of availableUpdates.values()) {
+					if (compareSemver(version, seen.get(key)) > 0) seen.set(key, version);
+				}
+				SESSION_STORE.seenPluginUpdates = seen;
+				setSeenPluginUpdates(seen);
+				try { localStorage.setItem(STORAGE_KEY_SEEN_UPDATES, JSON.stringify([...seen])); } catch {}
+			}
+			SESSION_STORE.showingUpdates = next === "updates";
+			setShowingUpdates(SESSION_STORE.showingUpdates);
+			scrollTops[activeSourceId] = 0;
+			scrollContentToTop();
+		}, [showingUpdates, installedFilterSources, activeSourceId, setInstalledFilterSources, hasNewUpdates, availableUpdates, seenPluginUpdates, scrollContentToTop]);
+
+		useEffect(() => {
+			if (showingUpdates && totalUpdates === 0) selectPluginFilter("all", false);
+		}, [showingUpdates, totalUpdates, selectPluginFilter]);
+
 		// Measure the committed rows before paint, including navigation back to
 		// a remounted grid. A timer/rAF here exposes the previous view's mask.
 		useSafeLayoutEffect(() => { updateGridMask(); });
@@ -516,6 +557,7 @@
 		}, [activeSourceId, rows, filter, query, view?.type, mcpsOpen, updateGridMask]);
 
 		const isScrollingRef = useRef(false);
+		const lastCatalogScrollRef = useRef(0);
 		const scrollTimerRef = useRef(null);
 		const pendingHoverRef = useRef(null);
 
@@ -1199,6 +1241,7 @@
 		}, [hoveredPreview, triggerPendingHover]);
 
 		const onGridScroll = useCallback((e) => {
+			lastCatalogScrollRef.current = Date.now();
 			pluginHover.suspend();
 			isScrollingRef.current = true;
 			if (hoveredPreview) closePluginHover();
@@ -1212,12 +1255,13 @@
 			}, 180);
 
 			updateGridMask();
-			if (e && e.target && isBrowse) {
+			const waitingForCatalog = filter === "all" && pendingScrollTopRef.current?.type === "restore" && !Array.isArray(rows?.[activeSourceId]);
+			if (e && e.target && isBrowse && !waitingForCatalog) {
 				const top = e.target.scrollTop;
 				if (!SESSION_STORE.scrollTops) SESSION_STORE.scrollTops = {};
 				SESSION_STORE.scrollTops[activeSourceId] = top;
 			}
-		}, [isBrowse, activeSourceId, hoveredPreview, updateGridMask, triggerPendingHover]);
+		}, [isBrowse, activeSourceId, filter, rows, hoveredPreview, updateGridMask, triggerPendingHover]);
 
 		// Per-source scroll state.
 		//
@@ -1243,6 +1287,7 @@
 		const pendingScrollTopRef = useRef(null);
 		const lastActiveSourceRef = useRef(activeSourceId);
 		const lastFilterRef = useRef(filter);
+		const lastQueryRef = useRef(query);
 		const prevIsBrowseRef = useRef(isSourceBrowse);
 		const firstBrowseRenderRef = useRef(true);
 
@@ -1261,9 +1306,13 @@
 				pendingScrollTopRef.current = { type: "reset", filter };
 			}
 		}
+		if (lastQueryRef.current !== query) {
+			lastQueryRef.current = query;
+			pendingScrollTopRef.current = { type: "reset", filter };
+		}
 		// Details and MCP both unmount the source grid. Returning to either the
 		// same source or another source must restore that source's saved position.
-		if (isSourceBrowse && prevIsBrowseRef.current === false && pendingScrollTopRef.current?.type !== "restore") {
+		if (isSourceBrowse && prevIsBrowseRef.current === false && !pendingScrollTopRef.current) {
 			pendingScrollTopRef.current = { type: "restore" };
 		}
 		prevIsBrowseRef.current = isSourceBrowse;
@@ -1292,6 +1341,7 @@
 		// so a spurious re-render (install-triggered refreshState) won't
 		// fire this.
 		const appliedScrollTopRef = useRef(null);
+		const hasSourceCatalog = filter !== "all" || Array.isArray(rows?.[activeSourceId]);
 		useSafeLayoutEffect(() => {
 			if (!isSourceBrowse || !gridRef.current) return;
 			const pending = pendingScrollTopRef.current;
@@ -1300,6 +1350,7 @@
 			const target = pending.type === "restore"
 				? ((SESSION_STORE.scrollTops && SESSION_STORE.scrollTops[activeSourceId]) || 0)
 				: 0;
+			if (target && !hasSourceCatalog) return;
 			// A scroll-to-top still animating from the source we are leaving
 			// writes this shared container's scrollTop on every frame. It used
 			// to stop itself by detecting that its container had been detached
@@ -1314,7 +1365,7 @@
 			gridRef.current.scrollTop = target;
 			pendingScrollTopRef.current = null;
 			updateGridMask();
-		}, [isSourceBrowse, activeSourceId, updateGridMask]);
+		}, [isSourceBrowse, activeSourceId, filter, query, hasSourceCatalog, updateGridMask]);
 
 		useEffect(() => {
 			if (!isSourceBrowse) return;
@@ -1337,7 +1388,7 @@
 				}
 			});
 			return () => cancelAnimationFrame(raf);
-		}, [isSourceBrowse, activeSourceId, updateGridMask]);
+		}, [isSourceBrowse, activeSourceId, filter, query, hasSourceCatalog, updateGridMask]);
 
 		useEffect(() => {
 			const onDocClick = (e) => {
@@ -1347,6 +1398,7 @@
 			};
 			const onKeyDown = (e) => {
 				if (e.key === "Escape") {
+					if (openTopMenu === "filter") filterButtonRef.current?.focus?.();
 					setOpenTopMenu(null);
 				}
 			};
@@ -1370,10 +1422,10 @@
 			const epoch = detailEpochRef.current[sourceId] || 0;
 			if (!previous) setLoadingSourceId(sourceId);
 			try {
-				const body = await api("/market?sourceId=" + encodeURIComponent(sourceId));
+				const body = await loadMarketSource(sourceId);
 				if ((detailEpochRef.current[sourceId] || 0) !== epoch) return;
 				const plugins = body.plugins || [];
-				setRows(prev => prev?.[sourceId] !== previous || JSON.stringify(previous) === JSON.stringify(plugins)
+				setRows(prev => prev?.[sourceId] !== previous || previous === plugins
 					? prev : { ...prev, [sourceId]: plugins });
 			} catch (e) {
 				if ((detailEpochRef.current[sourceId] || 0) !== epoch) return;
@@ -1382,7 +1434,7 @@
 			} finally {
 				setLoadingSourceId(current => current === sourceId ? null : current);
 			}
-		}, [showToast, setRows]);
+		}, [showToast, setRows, loadMarketSource]);
 
 		useEffect(() => {
 			if (!activeSourceId || activeSourceId === "skills-local") return;
@@ -1425,12 +1477,12 @@
 		const currentSourcePlugins = useMemo(() => (rows && rows[activeSourceId]) || [], [rows, activeSourceId]);
 		const totalSourcePluginsCount = currentSourcePlugins.length;
 
-		// Grouped installed plugins across all sources. The active source's
+		// Grouped installed plugins and available updates across all sources. The active source's
 		// installed plugins pin to the top of the manage view (mirroring the
 		// browse view, where the active source is also foregrounded); the
 		// remaining sources keep their stored order in `state.sources`.
 		const installedSourceGroups = useMemo(() => {
-			if (filter !== "installed") return [];
+			if (filter === "all") return [];
 
 			const orderedSources = state.sources || [];
 			const activeFirstSources = activeSourceId
@@ -1443,7 +1495,7 @@
 			const groups = [];
 
 			for (const src of activeFirstSources) {
-				let srcInstalled = state.plugins.filter((p) => p.sourceId === src.id);
+				let srcInstalled = state.plugins.filter((p) => p.sourceId === src.id && (filter === "installed" || availableUpdates.has(p.name)));
 				if (srcInstalled.length === 0) continue; // If 0 installed, do NOT display this section!
 
 				// Enrich each installed plugin record with market metadata if present
@@ -1477,7 +1529,7 @@
 			}
 
 			return groups;
-		}, [filter, state.sources, state.plugins, activeSourceId, rows, query, sortBy]);
+		}, [filter, state.sources, state.plugins, activeSourceId, rows, query, sortBy, availableUpdates]);
 
 		useEffect(() => {
 			if (!view || view.type !== "detail" || !view.plugin) {
@@ -1652,6 +1704,46 @@
 			return list;
 		}, [currentSourcePlugins, query, sortBy, sortInstalledNames, crossSourceInstalledNames]);
 
+		const marketGridOpen = isSourceBrowse && filter === "all" && activeSourceId !== "skills-local";
+		const pagedMarket = marketGridOpen && visible.length >= MARKET_PAGE_THRESHOLD;
+		useMarketGridResize(gridRef, activeSourceId, marketGridOpen);
+		const currentDetailPlugin = detail || (view && view.type === "detail" ? view.plugin : null);
+		const manageRecord = view.type === "manage" ? state.plugins.find(r => r.name === view.pluginName) : null;
+		const artworkDetailKey = view.type === "detail" ? currentDetailPlugin : manageRecord?.name;
+		const [openingArtwork, setOpeningArtwork] = useState(null);
+		const initialArtwork = openingArtwork?.sourceId === activeSourceId ? openingArtwork : null;
+		useEffect(() => {
+			if (openingArtwork && openingArtwork.sourceId !== activeSourceId) setOpeningArtwork(null);
+		}, [activeSourceId, openingArtwork]);
+		const { icons: sourceArtwork, ready: artworkReady, updatedAt: artworkUpdatedAt } = useCatalogArtwork(activeSourceId, rows?.[activeSourceId], lastCatalogScrollRef, artworkDetailKey, initialArtwork);
+		const [otherArtwork, setOtherArtwork] = useState(() => new Map());
+		const rememberOtherArtwork = useCallback((id, icons) => {
+			setOtherArtwork(previous => {
+				if (previous.get(id) === icons) return previous;
+				const recent = new Map(previous);
+				recent.delete(id);
+				if (recent.size >= 12) recent.delete(recent.keys().next().value);
+				return recent.set(id, icons);
+			});
+		}, []);
+		const relatedSources = new Set(isBrowse && filter !== "all" && !mcpsOpen ? installedSourceGroups.map(group => group.source.id) : []);
+		if (!mcpsOpen && view.type === "manage" && manageRecord?.sourceId) relatedSources.add(manageRecord.sourceId);
+		relatedSources.delete(activeSourceId);
+		relatedSources.delete("skills-local");
+		const artworkBySource = useMemo(() => new Map(state.sources.map(({ id }) => [id, id === activeSourceId ? sourceArtwork
+			: catalogArtwork.get(id)?.icons || otherArtwork.get(id) || readCatalogArtworkSeed(id)?.icons])), [state.sources, activeSourceId, sourceArtwork, otherArtwork]);
+		const artworkFor = (plugin) => artworkBySource.get(plugin?.sourceId || activeSourceId)?.[plugin?.name];
+		const iconFor = (plugin) => {
+			if (!plugin) return undefined;
+			const listed = rows?.[plugin.sourceId || activeSourceId]?.find(row => row.name === plugin.name);
+			return resolveMarketplaceIcon(listed || plugin);
+		};
+		useEffect(() => {
+			if (marketGridOpen && artworkReady && visible.length && !query.trim() && sortBy === "default") {
+				saveCatalogArtworkHead(activeSourceId, sourceArtwork, visible, artworkUpdatedAt);
+			}
+		}, [marketGridOpen, artworkReady, artworkUpdatedAt, activeSourceId, sourceArtwork, visible, query, sortBy]);
+
 		const refresh = async () => {
 			if (isRefreshing) return;
 			if (mcpsOpen) {
@@ -1736,7 +1828,6 @@
 				}
 				for (const id of seen) detailEpochRef.current[id] = (detailEpochRef.current[id] || 0) + 1;
 			}
-			const refreshEpoch = (refreshSourceId && detailEpochRef.current?.[refreshSourceId]) || 0;
 			if (detailCacheRef.current) detailCacheRef.current = {};
 			try {
 				if (!refreshSourceId) {
@@ -1750,13 +1841,37 @@
 					showToast("已刷新", "Skills 列表已更新", { restart: false });
 					return;
 				}
-				const body = await api("/market/refresh", {
-					method: "POST",
-					body: JSON.stringify({ sourceId: refreshSourceId }),
+				const installedSources = new Set(state.plugins.map((plugin) => plugin.sourceId));
+				const targets = new Set([refreshSourceId]);
+				for (const source of state.sources) {
+					if (!source.virtual && installedSources.has(source.id)) targets.add(source.id);
+				}
+				const epochs = new Map(Array.from(targets, (id) => [id, detailEpochRef.current[id] || 0]));
+				const results = await runWithConcurrency([...targets], 3, async (id) => {
+					try {
+						const body = await refreshMarketSource(id, id === refreshSourceId);
+						if (body?.ok === false || !Array.isArray(body?.plugins)) throw new Error(body?.error || "未收到插件列表");
+						return { id, plugins: body.plugins };
+					} catch (error) {
+						return { id, error };
+					}
 				});
-				if (refreshSourceId && (detailEpochRef.current?.[refreshSourceId] || 0) !== refreshEpoch) return;
-				setRows((prev) => ({ ...(prev || {}), [refreshSourceId]: body.plugins || [] }));
-				showToast("已刷新", "市场清单已更新", { restart: false });
+				if (browseUnmountedRef.current) return;
+				const current = results.filter(({ id }) => (detailEpochRef.current[id] || 0) === epochs.get(id));
+				const loaded = current.filter((result) => !result.error);
+				if (loaded.length) {
+					if (loaded.some(({ id }) => id === refreshSourceId)) setOpeningArtwork(null);
+					const catalogs = Object.fromEntries(loaded.map(({ id, plugins }) => [id, plugins]));
+					setRows((prev) => ({ ...prev, ...catalogs }));
+				}
+				const failures = current.filter((result) => result.error);
+				if (failures.length) {
+					const title = loaded.length ? "部分来源刷新失败" : "刷新失败";
+					const message = failures.length === 1 ? failures[0].error.message : `${failures.length} 个插件来源未能刷新`;
+					showToast(title, message, { restart: false });
+				} else if (loaded.length) {
+					showToast("已刷新", "市场清单已更新", { restart: false });
+				}
 			} catch (e) {
 				showToast("刷新失败", e.message, { restart: false });
 			} finally {
@@ -1829,25 +1944,71 @@
 			}
 		};
 
-		const currentDetailPlugin = detail || (view && view.type === "detail" ? view.plugin : null);
-		const manageRecord = view.type === "manage" ? state.plugins.find(r => r.name === view.pluginName) : null;
 		const closeManage = () => {
 			// A removal can finish after the user has switched to another tab.
 			if (SESSION_STORE.view !== view) return;
 			setView(view.returnView || { type: "browse", sourceId: activeSourceId });
 		};
-		const openPlugin = (plugin) => {
+		const openPlugin = useCallback((plugin) => {
 			closePluginHover();
 			if (gridRef.current) {
 				if (!SESSION_STORE.scrollTops) SESSION_STORE.scrollTops = {};
 				SESSION_STORE.scrollTops[activeSourceId] = gridRef.current.scrollTop;
 			}
-			const record = state.plugins.find(r => r.name === plugin.name);
+			const record = installedByName.get(plugin.name);
 			if (record) openManage(record);
 			else setView({ type: "detail", sourceId: activeSourceId, plugin });
+		}, [activeSourceId, installedByName, openManage, setView, closePluginHover]);
+		const onMarketHover = useCallback((event, plugin) => handleCardMouseEnter(plugin, event.currentTarget, {
+			x: event.clientX, y: event.clientY, buttons: event.buttons,
+		}), [handleCardMouseEnter]);
+		const onMarketLeave = useCallback((_event, plugin) => handleCardMouseLeave(plugin), [handleCardMouseLeave]);
+		const onMarketOpen = useCallback((_event, plugin) => openPlugin(plugin), [openPlugin]);
+		const onMarketManage = useCallback((event, plugin) => { event.stopPropagation(); openPlugin(plugin); }, [openPlugin]);
+		const onMarketInstall = useCallback((event, plugin) => {
+			event.stopPropagation();
+			closePluginHover();
+			if (!installDialogBusyRef.current && !installingNamesRef.current.has(plugin.name.toLowerCase())) setInstallFor(plugin);
+		}, [closePluginHover]);
+		const marketCards = useMemo(() => marketGridOpen ? renderMarketCards(visible, (plugin, index) => {
+			const installKey = plugin.name.toLowerCase();
+			return h(MarketplaceCard, {
+				key: "plugin:" + plugin.id,
+				plugin,
+				marketplaceIndex: index,
+				catalog: true,
+				paged: pagedMarket,
+				iconPlugin: resolveMarketplaceIcon(plugin),
+				artwork: sourceArtwork?.[plugin.name],
+				eagerIcon: index < 12,
+				installed: installedNames.has(plugin.name),
+				installing: installingNames.has(installKey),
+				isDark,
+				onMouseEnter: onMarketHover,
+				onMouseLeave: onMarketLeave,
+				onClick: onMarketOpen,
+				onManage: onMarketManage,
+				onInstall: onMarketInstall,
+			});
+		}) : null, [marketGridOpen, pagedMarket, visible, sourceArtwork, resolveMarketplaceIcon, installedNames, installingNames, isDark, onMarketHover, onMarketLeave, onMarketOpen, onMarketManage, onMarketInstall]);
+		const updateInstalledPlugin = async (name) => {
+			const pending = updatingPluginsRef.current;
+			if (pending.has(name)) return;
+			closePluginHover();
+			pending.add(name);
+			setUpdatingPlugins(new Set(pending));
+			try {
+				await performPluginUpdate(name, refreshState, showToast, patchPluginInState);
+			} finally {
+				pending.delete(name);
+				if (!browseUnmountedRef.current) setUpdatingPlugins(new Set(pending));
+			}
 		};
 
 		return h("div", { className: "cpm-main" },
+			[...relatedSources].map(sourceId => h(CatalogArtworkSubscription, {
+				key: sourceId, sourceId, rows: rows?.[sourceId], lastScroll: lastCatalogScrollRef, onChange: rememberOtherArtwork,
+			})),
 			// Top bar matching Claude official: Row 1 (Full width search) & Row 2 (Tabs on Left + Filter & Sort on Right)
 			h("div", { className: "cpm-topbar" },
 				h("div", { className: "cpm-topbar-row1" },
@@ -1960,29 +2121,36 @@
 						}),
 					),
 					h("div", { className: "cpm-topbar-right" },
-						h("button", { className: "cpm-icon-btn" + (isRefreshing ? " is-refreshing" : ""), onClick: refresh, disabled: isRefreshing }, h(IconRefresh)),
+						h("button", { className: "cpm-icon-btn" + (isRefreshing ? " is-refreshing" : ""), "aria-label": "刷新", onClick: refresh, disabled: isRefreshing }, h(IconRefresh)),
 						activeSourceId && activeSourceId !== "skills-local" && h("div", { style: { position: "relative" } },
-							h("button", { type: "button", className: "cpm-filter" + (showFilter ? " open" : ""), "aria-expanded": showFilter, onClick: () => setOpenTopMenu((cur) => cur === "filter" ? null : "filter") },
-								h("span", null, filter === "installed" ? "已安装" : "全部插件"),
+							h("button", {
+								ref: filterButtonRef,
+								type: "button",
+								className: "cpm-filter" + (showFilter ? " open" : "") + (hasNewUpdates ? " has-new-updates" : ""),
+								"aria-expanded": showFilter,
+								"aria-label": hasNewUpdates ? `${filterLabel}，有新更新` : undefined,
+								onClick: () => setOpenTopMenu((cur) => cur === "filter" ? null : "filter"),
+							},
+								h("span", null, filterLabel),
 								h("span", { className: "cpm-filter-chevron" }, h(IconArrow)),
 							),
-							showFilter && h("div", { className: "cpm-menu-pop", style: { top: 34, right: 0, minWidth: 120 } },
-								h("div", { className: "cpm-menu-item", onClick: () => {
-									setOpenTopMenu(null);
-									if (filter !== "installed") return;
-									if (!SESSION_STORE.scrollTops) SESSION_STORE.scrollTops = {};
-									for (const sourceId of installedFilterSources) delete SESSION_STORE.scrollTops[sourceId];
-									setInstalledFilterSources(new Set());
-									SESSION_STORE.scrollTops[activeSourceId] = 0;
-									scrollContentToTop();
-								} }, `全部插件 (${totalSourcePluginsCount})`),
-								h("div", { className: "cpm-menu-item", onClick: () => {
-									setInstalledFilterSources(new Set(installedFilterSources).add(activeSourceId));
-									setOpenTopMenu(null);
-									if (!SESSION_STORE.scrollTops) SESSION_STORE.scrollTops = {};
-									SESSION_STORE.scrollTops[activeSourceId] = 0;
-									scrollContentToTop();
-								} }, `已安装 (${totalInstalledCount})`),
+							showFilter && h("div", { className: "cpm-menu-pop cpm-filter-menu", role: "group", "aria-label": "筛选插件" },
+								h("button", { type: "button", className: "cpm-menu-item", "aria-pressed": filter === "all", onClick: () => selectPluginFilter("all") }, `全部插件 (${totalSourcePluginsCount})`),
+								h("button", { type: "button", className: "cpm-menu-item", "aria-pressed": filter === "installed", onClick: () => selectPluginFilter("installed") }, `已安装 (${totalInstalledCount})`),
+								totalUpdates > 0 && h("button", {
+									type: "button",
+									className: "cpm-menu-item cpm-updates-menu-item" + (hasNewUpdates ? " is-unread" : ""),
+									"aria-pressed": filter === "updates",
+									"aria-label": `可更新 (${totalUpdates})`,
+									"aria-description": hasNewUpdates ? "有新更新" : undefined,
+									onClick: () => selectPluginFilter("updates"),
+								},
+									h("span", null, "可更新"),
+									h("span", { className: "cpm-updates-count" },
+										hasNewUpdates && h("span", { className: "cpm-updates-signal", "aria-hidden": true }),
+										totalUpdates,
+									),
+								),
 							),
 						),
 						h("div", { style: { position: "relative" } },
@@ -2050,6 +2218,7 @@
 					enabled: state.plugins.find((r) => r.name === currentDetailPlugin.name)?.enabled !== false,
 				},
 				pluginRecord: state.plugins.find((r) => r.name === currentDetailPlugin.name),
+				iconPlugin: iconFor(currentDetailPlugin), artwork: artworkFor(currentDetailPlugin),
 				scrollState: view,
 				isDark,
 				installing: Boolean(currentDetailPlugin && isPluginInstalling(currentDetailPlugin.name)),
@@ -2085,20 +2254,23 @@
 			!mcpsOpen && view.type === "manage" && h(ManagePage, {
 				key: view.pluginName || manageRecord?.name,
 				record: manageRecord || null, state, rows, isDark, refreshState, patchPluginInState, showToast,
+				iconPlugin: iconFor(manageRecord), artwork: artworkFor(manageRecord),
+				updating: updatingPlugins.has(view.pluginName), onUpdate: updateInstalledPlugin,
 				containerRef: detailContainerRef,
 				initialTab: view.initialTab, initialConnector: view.initialConnector,
 				scrollState: view,
 				onBack: closeManage, onClose: closeManage,
 			}),
 
-			// Browse View — Mode A: Grouped Installed across all sources (Selected active tab source displayed first)
-			isBrowse && activeSourceId !== "skills-local" && filter === "installed" && !mcpsOpen && h("div", {
+			// Installed and update lists share the same grouped grid.
+			isBrowse && activeSourceId !== "skills-local" && filter !== "all" && !mcpsOpen && h("div", {
 				ref: gridRef,
 				onWheel: onGridWheel,
 				onScroll: onGridScroll,
 				className: "cpm-grid-container" + gridMaskClass,
 			},
-				installedSourceGroups.length === 0 && h("div", { className: "cpm-empty", style: { textAlign: "center", padding: "40px 16px" } }, query.trim() ? "未找到匹配的已安装插件" : "暂无已安装插件"),
+				installedSourceGroups.length === 0 && h("div", { className: "cpm-empty", style: { textAlign: "center", padding: "40px 16px" } },
+					filter === "updates" ? "未找到匹配的可更新插件" : (query.trim() ? "未找到匹配的已安装插件" : "暂无已安装插件")),
 				installedSourceGroups.map((grp, idx) => {
 					return h("div", { key: grp.source.id, className: "cpm-installed-group" },
 						h("div", { className: "cpm-installed-group-header" },
@@ -2110,22 +2282,29 @@
 						),
 						h("div", { className: "cpm-grid-installed" },
 							grp.plugins.map((p) => {
+								const updating = updatingPlugins.has(p.name);
 								return h(PluginCard, {
 									key: p.id || `${grp.source.id}/${p.name}`,
 									plugin: p,
+									catalog: true, iconPlugin: iconFor(p), artwork: artworkFor(p),
 									installed: true,
 									isDark,
 							onMouseEnter: (e) => handleCardMouseEnter(p, e.currentTarget, { x: e.clientX, y: e.clientY, buttons: e.buttons }),
 									onMouseLeave: () => handleCardMouseLeave(p),
 									onClick: () => openPlugin(p),
+									action: filter === "updates" ? h("button", {
+										type: "button",
+										className: "cpm-card-pill cpm-card-pill-installed",
+										"aria-label": `${updating ? "正在更新" : "更新"} ${p.displayName || p.name}`,
+										disabled: updating,
+										onClick: (e) => {
+											e.stopPropagation();
+											if (availableUpdates.has(p.name)) return updateInstalledPlugin(p.name);
+										},
+									}, updating ? "更新中…" : "更新") : undefined,
 									onManage: (e) => {
 										e.stopPropagation();
 										openPlugin(p);
-									},
-									onInstall: (e) => {
-										e.stopPropagation();
-										closePluginHover();
-										setInstallFor(p);
 									},
 								});
 							}),
@@ -2143,11 +2322,11 @@
 			// read as a flash. One element keeps the container, its scroll
 			// position and the card nodes alive across sources — only the rows
 			// change, exactly like switching between two plugin sources.
-			isBrowse && (activeSourceId === "skills-local" || filter !== "installed") && !mcpsOpen && h("div", {
+			isBrowse && (activeSourceId === "skills-local" || filter === "all") && !mcpsOpen && h("div", {
 				ref: gridRef,
 				onWheel: onGridWheel,
 				onScroll: onGridScroll,
-				className: "cpm-grid" + gridMaskClass,
+				className: "cpm-grid" + (pagedMarket ? " cpm-paged-grid" : "") + gridMaskClass,
 			},
 				activeSourceId === "skills-local"
 					? [
@@ -2166,32 +2345,7 @@
 						visible.length === 0 && h("div", { key: "empty", className: "cpm-empty", style: { gridColumn: "1 / -1", textAlign: "center", padding: "30px" } },
 							loadingSourceId === activeSourceId ? "正在加载插件…" : (query.trim() ? "没有找到匹配的插件" : "该插件源暂无插件")
 						),
-						visible.map((p, index) => {
-							const installed = installedNames.has(p.name);
-							return h(PluginCard, {
-								key: "plugin:" + p.id,
-								plugin: p,
-									iconPlugin: resolveMarketplaceIcon(p),
-								eagerIcon: index < 12,
-								installed,
-								installing: isPluginInstalling(p.name),
-								isDark,
-								onMouseEnter: (e) => handleCardMouseEnter(p, e.currentTarget, { x: e.clientX, y: e.clientY, buttons: e.buttons }),
-								onMouseLeave: () => handleCardMouseLeave(p),
-								onClick: () => openPlugin(p),
-								onManage: (e) => {
-									e.stopPropagation();
-									openPlugin(p);
-								},
-								onInstall: (e) => {
-									e.stopPropagation();
-									closePluginHover();
-									if (!installDialogBusyRef.current && !installingNamesRef.current.has(String(p.name || "").toLowerCase())) {
-										setInstallFor(p);
-									}
-								},
-							});
-						}),
+						marketCards,
 					],
 			),
 
@@ -2235,7 +2389,8 @@
 
 			hoveredPreview && isBrowse && h(PluginPreviewPopover, {
 				preview: hoveredPreview,
-				iconPlugin: resolveMarketplaceIcon(hoveredPreview.plugin),
+					iconPlugin: iconFor(hoveredPreview.plugin), artwork: artworkFor(hoveredPreview.plugin),
+					catalog: hoveredPreview.plugin.sourceId !== "skills-local",
 				session: pluginHover,
 				isDark,
 				installed: installedNames.has(hoveredPreview.plugin.name),
@@ -2243,6 +2398,7 @@
 
 			installFor && h(InstallDialog, {
 				plugin: installFor,
+				iconPlugin: iconFor(installFor), artwork: artworkFor(installFor),
 				isDark,
 				onBusyChange: (v) => { installDialogBusyRef.current = !!v; },
 				onCancel: () => { if (!installDialogBusyRef.current) setInstallFor(null); },
@@ -2255,8 +2411,12 @@
 				onBusyChange: (v) => { addDialogBusyRef.current = !!v; },
 				onCancel: () => { if (!addDialogBusyRef.current) setAddDialog(false); },
 				onAdded: async (newSourceId, keepOpen, market) => {
+					const opening = market?.openingArtwork;
+					const hasOpening = !!opening && opening.sourceId === newSourceId;
+					if (hasOpening) rememberCatalogArtwork(newSourceId, opening);
 					if (!keepOpen) setAddDialog(false);
-					if (newSourceId && market?.source?.id === newSourceId && Array.isArray(market.plugins)) {
+					if (newSourceId && market?.kind !== "marketplace" && market?.source?.id === newSourceId && Array.isArray(market.plugins)) {
+						if (hasOpening) setOpeningArtwork(opening);
 						addedGitSourceIds.current.add(newSourceId);
 						(SESSION_STORE.checkedCatalogs ||= new Set()).add(newSourceId);
 						setRows((prev) => ({ ...prev, [newSourceId]: market.plugins }));
@@ -2286,6 +2446,7 @@
 								}
 							} catch {}
 						};
+						if (hasOpening) setOpeningArtwork(opening);
 						if (isMcpTab || newSourceId !== activeSourceId) setActiveSourceId(newSourceId);
 						// A tab that is already active has no effect to re-run for the
 						// same id, and the Skills tab has no browse effect at all, so

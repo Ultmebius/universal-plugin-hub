@@ -125,12 +125,9 @@
 	align-content: start;
 	contain: content;
 }
-.cpm-grid.mask-bottom, .cpm-grid-container.mask-bottom {
+.cpm-grid.mask-bottom:not(.cpm-paged-grid), .cpm-grid-container.mask-bottom {
 	mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 60px), rgba(0,0,0,0.98) calc(100% - 50px), rgba(0,0,0,0.92) calc(100% - 40px), rgba(0,0,0,0.76) calc(100% - 30px), rgba(0,0,0,0.52) calc(100% - 20px), rgba(0,0,0,0.28) calc(100% - 12px), rgba(0,0,0,0.12) calc(100% - 6px), rgba(0,0,0,0.03) calc(100% - 2px), transparent 100%);
 	-webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 60px), rgba(0,0,0,0.98) calc(100% - 50px), rgba(0,0,0,0.92) calc(100% - 40px), rgba(0,0,0,0.76) calc(100% - 30px), rgba(0,0,0,0.52) calc(100% - 20px), rgba(0,0,0,0.28) calc(100% - 12px), rgba(0,0,0,0.12) calc(100% - 6px), rgba(0,0,0,0.03) calc(100% - 2px), transparent 100%);
-}
-.cpm-grid.cpm-hidden {
-	display: none !important;
 }
 .cpm-grid-installed {
 	display: grid;
@@ -179,6 +176,33 @@
 @media (max-width: 480px) {
 	.cpm-grid, .cpm-grid-installed {
 		grid-template-columns: 1fr;
+	}
+}
+.cpm-grid.cpm-paged-grid {
+	display: block;
+}
+.cpm-market-pages {
+	display: grid;
+	row-gap: 10px;
+	max-width: var(--cpm-grid-width);
+	margin-inline: auto;
+}
+.cpm-market-page {
+	--cpm-market-rows: var(--cpm-market-double-rows);
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	grid-auto-rows: 52px;
+	gap: 10px var(--cpm-grid-gap);
+	block-size: calc(62px * var(--cpm-market-rows) - 10px);
+	contain: layout style paint;
+}
+.cpm-market-page > .cpm-card {
+	content-visibility: visible;
+}
+@media (max-width: 480px) {
+	.cpm-market-page {
+		--cpm-market-rows: var(--cpm-market-single-rows);
+		grid-template-columns: minmax(0, 1fr);
 	}
 }
 
@@ -239,7 +263,31 @@
 	height: 100%;
 	object-fit: cover;
 	display: block;
-	border-radius: 10px;
+}
+.cpm-card-icon.cpm-market-artwork {
+	background-color: #f6f6f8;
+	background-image: var(--cpm-local-artwork);
+	background-repeat: no-repeat;
+	background-position: center;
+	background-size: 30px 30px;
+}
+.cpm-card-icon.cpm-market-brand {
+	background-size: contain;
+}
+.cpm-card-icon.cpm-market-brand[data-cpm-brand="figma"] {
+	background-size: 131% auto;
+}
+.cpm-card-icon.cpm-market-artwork:has(img[data-ready]) {
+	background-image: none;
+}
+.cpm-card-icon.cpm-market-artwork:has(img[data-light-artwork]) {
+	background-color: #25252a;
+}
+.cpm-market-artwork img {
+	object-fit: contain;
+}
+.cpm-market-artwork img:not([data-ready]) {
+	opacity: 0;
 }
 .cpm-card-body {
 	flex: 1 1 auto;

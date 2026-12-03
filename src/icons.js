@@ -1,7 +1,7 @@
 import { statSync, realpathSync, readFileSync, readdirSync, openSync, readSync, closeSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
-import { mkdir, readFile, writeFile, stat, realpath } from 'node:fs/promises'
+import { mkdir, readFile, writeFile, stat, realpath, rename, rm } from 'node:fs/promises'
 import { join, relative, isAbsolute, posix } from 'node:path'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { PNG } from 'pngjs'
 import { marketRoot } from './store.js'
 import { pluginPath } from './market.js'
@@ -16,6 +16,7 @@ const LOCAL_ICON_MAX_CACHE_BYTES = 256 * 1024
 const LOCAL_ICON_MEMORY_MAX_BYTES = 32 * 1024 * 1024
 const memory = new Map()
 const pending = new Map()
+const downloads = new Map()
 const failures = new Map()
 const bundledCache = new Map()
 const bundledPending = new Map()
@@ -25,6 +26,9 @@ let localIconMemoryBytes = 0
 let localIconCacheRevisionCounter = 0
 const bundledIconRoot = new URL('../assets/fluent-3d/', import.meta.url)
 const bundledIconFiles = new Map(Object.values(JSON.parse(readFileSync(new URL('manifest.json', bundledIconRoot), 'utf8')).icons).map(icon => [icon.url, icon.file]))
+const ICON_MANIFEST_PATHS = ['.codex-plugin/plugin.json', 'plugin.json', '.antigravity-plugin/plugin.json', '.claude-plugin/plugin.json']
+const remoteManifestCache = new Map()
+const remoteManifestRequests = new Map()
 
 /** Compute a strong HTTP ETag from raw bytes. */
 export function computeEtag(buffer) {
@@ -156,9 +160,8 @@ export function invalidateLocalIconCache(sourceId) {
   }
 }
 
-// Claude's plugin manifest has no icon field and marketplace entries do not
-// carry one either, so a plugin's artwork can only be found on disk. Matching a
-// fixed list of nine filenames missed most of it, which sent those rows to the
+// For packages without usable icon declarations, matching a fixed list of
+// nine filenames missed most artwork, which sent those rows to the
 // network for the author's GitHub avatar: the wrong picture, and a round trip
 // on every cold start.
 const ICON_FILE = /\.(?:svg|png|webp|jpe?g|ico)$/i
@@ -290,7 +293,7 @@ const PREVIEW_LIMIT = 64 * 1024
 // Decoding runs synchronously inside catalog parsing, once per row, so the
 // bound has to cover the decode itself and not just the file size.
 const PREVIEW_MAX_PIXELS = 262144
-const LOCAL_PREVIEW_MAX_PIXELS = 1024 * 1024
+const LOCAL_PREVIEW_MAX_PIXELS = 1536 * 1536
 const PREVIEWS_DIR = 'previews'
 const PREVIEW_CACHE_KEEP = 200
 const previewMemory = new Map()
@@ -397,6 +400,30 @@ function inlinePreview(buffer, maxPixels = PREVIEW_MAX_PIXELS) {
   return buffer.length <= PREVIEW_LIMIT ? `data:${contentType};base64,${buffer.toString('base64')}` : null
 }
 
+export function compactWebsiteArtwork(buffer) {
+  if (imageContentType(buffer) === 'image/x-icon' && buffer.length > INLINE_LIMIT && buffer.length >= 22) {
+    const frames = []
+    const count = Math.min(buffer.readUInt16LE(4), Math.floor((buffer.length - 6) / 16))
+    for (let i = 0; i < count; i++) {
+      const entry = buffer.subarray(6 + i * 16, 22 + i * 16)
+      const bytes = entry.readUInt32LE(8), offset = entry.readUInt32LE(12)
+      if (!bytes || offset < 6 + count * 16 || offset + bytes > buffer.length || bytes + 22 > INLINE_LIMIT) continue
+      frames.push({ entry, bytes, offset, size: Math.min(entry[0] || 256, entry[1] || 256) })
+    }
+    frames.sort((a, b) => Math.abs(64 - a.size) - Math.abs(64 - b.size) || b.bytes - a.bytes)
+    const best = frames[0]
+    if (best) {
+      const header = Buffer.alloc(22)
+      buffer.copy(header, 0, 0, 4)
+      header.writeUInt16LE(1, 4)
+      best.entry.copy(header, 6)
+      header.writeUInt32LE(22, 18)
+      buffer = Buffer.concat([header, buffer.subarray(best.offset, best.offset + best.bytes)])
+    }
+  }
+  return inlinePreview(buffer, LOCAL_PREVIEW_MAX_PIXELS)
+}
+
 /** Content-addressed thumbnails are never overwritten, so they need pruning. */
 function prunePreviewCache(directory) {
   const now = Date.now()
@@ -439,78 +466,147 @@ function cachedIconPreview(url) {
   return previewFile(iconCacheFile(url))
 }
 
-/**
- * Carry manifest assets through marketplace rows without exposing filesystem paths.
- *
- * Local artwork is inlined as a data URL so a cold start paints it in the same
- * frame as the row itself. Rows still carry a `/api/plugin-icon` URL for the
- * full-size copy and for the installed-plugin route, but the first candidate is
- * always something the client can draw without a round trip.
- */
-export function buildPluginIcons(meta, { sourceId, name, dir, source } = {}) {
-  const ui = meta?.interface || {}
+function remoteRepositoryFiles(source) {
+  let repo
+  try { repo = new URL(typeof source === 'string' ? source : source?.url) } catch { return null }
+  if (repo.protocol !== 'https:' || repo.username || repo.password || repo.port || repo.search || repo.hash) return null
+  const project = repo.pathname.replace(/^\/|\/$/g, '').replace(/\.git$/i, '').split('/')
+  if (project.length < 2 || project.some(part => !/^[a-z0-9_.-]+$/i.test(part) || part === '.' || part === '..')) return null
+  const ref = source?.sha || source?.ref || 'HEAD'
+  const folder = String(source?.path || '').split('/').filter(part => part && part !== '.')
+  if (typeof ref !== 'string' || ref.split('/').some(part => !part || part === '.' || part === '..')
+    || folder.some(part => part === '..' || /[\\:\0]/.test(part))) return null
+  const projectPath = project.map(encodeURIComponent).join('/')
+  const pathAt = file => [...folder, ...file.split('/')]
+  const ordinaryPath = file => pathAt(file).map(encodeURIComponent).join('/')
+  const revision = encodeURIComponent(ref)
+  if (repo.hostname === 'github.com' && project.length === 2) {
+    return file => `https://raw.githubusercontent.com/${projectPath}/${revision}/${ordinaryPath(file)}`
+  }
+  if (repo.hostname === 'gitlab.com') {
+    return file => `https://gitlab.com/api/v4/projects/${encodeURIComponent(project.join('/'))}/repository/files/${encodeURIComponent(pathAt(file).join('/'))}/raw?ref=${revision}`
+  }
+  if (repo.hostname === 'codeberg.org' && project.length === 2) {
+    const suffix = ref === 'HEAD' ? '' : `?ref=${revision}`
+    return file => `https://codeberg.org/api/v1/repos/${projectPath}/raw/${ordinaryPath(file)}${suffix}`
+  }
+  return null
+}
+
+export function isRepositoryArtworkUrl(url) {
+  return /^(?:https:\/\/raw\.githubusercontent\.com\/|https:\/\/gitlab\.com\/api\/v4\/projects\/[^/]+\/repository\/files\/[^/]+\/raw\?ref=|https:\/\/codeberg\.org\/api\/v1\/repos\/[^/]+\/[^/]+\/raw\/)/i.test(url)
+}
+
+function readIconManifest(dir, path) {
+  try {
+    const file = realpathSync(pluginPath(dir, path))
+    const rel = relative(realpathSync(dir), file)
+    if (isAbsolute(rel) || rel === '..' || rel.startsWith('../') || rel.startsWith('..\\')) return null
+    const info = statSync(file)
+    if (info.isFile() && info.size <= 256 * 1024) return JSON.parse(readFileSync(file, 'utf8'))
+  } catch {}
+  return null
+}
+
+function manifestIconGroups(manifest, composer) {
+  const ui = manifest?.interface || {}
+  const fields = composer ? [[ui, 'composerIcon']] : [
+    [ui, 'logo'], [ui, 'icon'], [manifest, 'icon'], [manifest, 'logo'],
+    [ui, 'iconSmall'], [ui, 'iconLarge'], [manifest, 'iconUrl'],
+  ]
+  return fields.map(([object, key]) => {
+    const value = object?.[key]
+    const common = typeof value === 'string' ? value : value?.default || value?.url || value?.src
+    return { light: [object?.[key + 'Light'], value?.light, common], dark: [object?.[key + 'Dark'], value?.dark] }
+  })
+}
+
+// Resolve the plugin's authored artwork before using marketplace hints or guesses.
+export function buildPluginIcons(meta, { sourceId, name, dir, source, marketplace = false, manifests, catalogArtwork = false } = {}) {
+  const [codex, root, antigravity, claude] = manifests || (dir ? ICON_MANIFEST_PATHS.map(path => readIconManifest(dir, path)) : [])
+  const portable = root?.extensions?.['com.openai']
+  const portableManifest = portable && typeof portable === 'object' ? portable : null
+  const authored = [portableManifest || codex, antigravity || (!portableManifest ? root : null), claude, meta]
   const proxy = (url) => `/universal-plugin-hub/api/icon?v=2&u=${encodeURIComponent(url)}`
   // Local files are stat'd once here and the same File is reused for the inline
   // copy, so discovering artwork and inlining it is one pass over the disk.
   const files = new Map()
+  const resolved = new Map()
+  const inlineImages = new Map()
+  let realRoot
   const previews = {}
-  const toUrl = (value) => {
+  const remoteFile = !dir && remoteRepositoryFiles(source)
+  const resolveUrl = (value) => {
     if (typeof value !== 'string' || !value.trim()) return null
+    value = value.trim()
     if (/^https?:\/\//i.test(value)) return proxy(value)
     if (/^data:image\/(png|jpeg|gif|webp|avif|svg\+xml);/i.test(value) && value.length <= MAX_BYTES) return value
     if (dir) {
       try {
-        const file = pluginPath(dir, value)
+        realRoot ??= realpathSync(dir)
+        const file = realpathSync(pluginPath(dir, value))
+        const rel = relative(realRoot, file)
+        if (isAbsolute(rel) || rel === '..' || rel.startsWith('../') || rel.startsWith('..\\')) return null
         const info = statSync(file)
         if (!info.isFile() || info.size > MAX_BYTES) return null
-        const url = `/universal-plugin-hub/api/plugin-icon?sourceId=${encodeURIComponent(sourceId)}&name=${encodeURIComponent(name)}&path=${encodeURIComponent(value)}&v=${info.mtimeMs}-${info.size}`
+        const url = `/universal-plugin-hub/api/plugin-icon?sourceId=${encodeURIComponent(sourceId)}&name=${encodeURIComponent(name)}&path=${encodeURIComponent(value)}&v=${info.mtimeMs}-${info.size}${marketplace ? '&catalog=1' : ''}`
         files.set(url, file)
         return url
       } catch { return null }
     }
-    const repo = source?.url?.match(/^https:\/\/github\.com\/([^/]+)\/([^/#?]+?)(?:\.git)?\/?$/i)
-    if (repo && !isAbsolute(value) && !/^[a-z]:|^\\/i.test(value)) {
-      const path = posix.normalize(posix.join(source.path || '', value))
-      if (path === '..' || path.startsWith('../')) return null
-      const ref = source.sha || source.ref || 'HEAD'
-      return proxy(`https://raw.githubusercontent.com/${repo[1]}/${repo[2]}/${encodeURIComponent(ref)}/${path.split('/').map(encodeURIComponent).join('/')}`)
-    }
-    return null
+    if (isAbsolute(value) || /[\\:\0]/.test(value) || value.split('/').includes('..')) return null
+    return remoteFile ? proxy(remoteFile(posix.normalize(value))) : null
   }
-  const common = [ui.composerIcon, ui.icon, ui.iconSmall, ui.iconLarge, ui.logo, meta?.icon, meta?.iconUrl, meta?.logo]
-  const values = (theme) => common.flatMap((v) => typeof v === 'object' && v ? [v[theme], v.default, v.url, v.src, v[theme === 'dark' ? 'light' : 'dark']] : [v])
+  const toUrl = (value) => {
+    if (typeof value !== 'string') return null
+    if (!resolved.has(value)) resolved.set(value, resolveUrl(value))
+    return resolved.get(value)
+  }
   const found = discoverIconFiles(dir, name)
   // Portrait artwork is not a tile candidate: it leaves the normal ranking
   // entirely and is reported separately, so nothing can arrange it back into
   // the lead position.
   const tiles = found.filter((f) => !f.portrait)
-  const plain = tiles.filter((f) => !f.dark).map((f) => f.path)
-  // A dark-mode variant is a bonus, not a requirement: a plugin that ships only
-  // one dark-named logo still needs a light-mode picture.
-  const shade = tiles.filter((f) => f.dark).map((f) => f.path)
+  const guesses = [...tiles.filter(file => !file.dark), ...tiles.filter(file => file.dark)].map(file => toUrl(file.path)).filter(Boolean)
   const portrait = found.filter((f) => f.portrait).map((f) => f.path)
-  const build = (theme) => {
-    const declared = theme === 'dark'
-      ? [ui.iconDark, ui.logoDark, meta?.iconDark, ...values('dark'), ...shade, ...plain]
-      : [ui.iconLight, ui.logoLight, meta?.iconLight, ...values('light'), ...plain, ...shade]
-    const urls = [...new Set(declared.map(toUrl).filter(Boolean))]
-    // The inline copy leads, so the first candidate needs no request at all.
-    // Only local files lead with their bytes. The separately carried preview
-    // never changes candidate priority or replaces the normal refresh request.
-    const inline = urls.map((url) => files.get(url) && inlineFile(files.get(url))).find(Boolean)
-    if (!inline && urls[0]) {
-      const first = urls[0]
-      const remote = first.startsWith('/universal-plugin-hub/api/icon?') ? new URL(first, 'http://localhost').searchParams.get('u') : null
-      const preview = files.has(first) ? previewFile(files.get(first), LOCAL_PREVIEW_MAX_PIXELS) : remote && cachedIconPreview(remote)
-      if (preview) previews[first] = preview
+  const declared = (composer) => authored.flatMap(item => manifestIconGroups(item, composer)).flatMap(group => {
+    const resolve = (values) => values.find(value => toUrl(value))
+    const light = toUrl(resolve(group.light))
+    const dark = toUrl(resolve(group.dark))
+    if (!light && !dark) return []
+    return [{ light: light || dark, ...(light && dark && light !== dark ? { dark } : {}) }]
+  })
+  const listing = declared(false)
+  const input = declared(true)
+  // Older packages sometimes provide only composerIcon. Its default image is
+  // still useful as a shared tile when there is no listing declaration.
+  const shared = listing.length ? listing : input.map(({ light }) => ({ light }))
+  const previewFor = (url) => {
+    if (!url) return null
+    if (files.has(url) && !inlineImages.has(url)) inlineImages.set(url, inlineFile(files.get(url)))
+    const inline = inlineImages.get(url)
+    if (inline) return inline
+    if (!Object.hasOwn(previews, url)) {
+      const target = remoteIconTarget(url)
+      const preview = files.has(url) ? previewFile(files.get(url), LOCAL_PREVIEW_MAX_PIXELS) : target && cachedIconPreview(target)
+      if (preview) previews[url] = preview
     }
-    return inline ? [inline, ...urls.filter((url) => url !== inline)] : urls
+    return previews[url] || null
+  }
+  const build = (groups, isDark = false) => {
+    const urls = [...new Set([...groups.map(group => isDark ? group.dark || group.light : group.light), ...guesses])]
+    const first = urls[0]
+    previewFor(first)
+    const inline = inlineImages.get(first)
+    return inline ? [inline, ...urls] : urls
   }
   const served = (paths) => [...new Set(paths.map(toUrl).filter(Boolean))]
   // Reported apart from the tile candidates so the client can try them after
   // the brand artwork it knows about, instead of leading every row with them.
-  const light = build('light')
-  const dark = build('dark')
+  const light = build(shared)
+  const dark = build(shared, true)
+  const composer = input.length ? { light: build([...input, ...shared]), dark: build([...input, ...shared], true) } : undefined
+  const distinctComposer = composer && (composer.light.join('\n') !== light.join('\n') || composer.dark.join('\n') !== dark.join('\n'))
   // Avatar-only rows already have reusable bytes in the proxy's disk cache.
   // Expose those as a preview without starting network work during parsing;
   // the normal image request still refreshes expired cache entries.
@@ -528,9 +624,107 @@ export function buildPluginIcons(meta, { sourceId, name, dir, source } = {}) {
   return {
     light,
     dark,
+    ...(shared.some(group => group.dark) ? { themed: true } : {}),
+    ...(catalogArtwork ? {
+      listing: shared.map(({ light, dark }) => {
+        const ready = (url) => {
+          const preview = previewFor(url)
+          // Keep the URL alongside its cached preview so an explicit refresh
+          // can still ask the publisher for an image at the same address.
+          return remoteIconTarget(url) ? url : preview || url
+        }
+        return { light: ready(light), ...(dark ? { dark: ready(dark) } : {}) }
+      }),
+      discovered: guesses.slice(0, 3).map(url => previewFor(url) || url),
+      websites: authored.flatMap(item => [item?.interface?.websiteURL, item?.homepage, item?.author?.url]).filter(value => typeof value === 'string'),
+    } : {}),
+    ...(distinctComposer ? { composer } : {}),
     portrait: { light: served(portrait), dark: served(portrait) },
     ...(Object.keys(previews).length ? { previews } : {}),
   }
+}
+
+export function supportsRemoteIconManifest(source) {
+  return remoteRepositoryFiles(source) !== null
+}
+
+async function fetchIconManifest(url) {
+  try {
+    const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(2200) })
+    if (!response.ok) {
+      await response.body?.cancel()
+      return null
+    }
+    const parts = []
+    let bytes = 0
+    for await (const part of response.body) {
+      bytes += part.length
+      if (bytes > 256 * 1024) return null
+      parts.push(part)
+    }
+    return JSON.parse(Buffer.concat(parts).toString('utf8'))
+  } catch { return null }
+}
+
+/** Read only small icon declarations at the marketplace's exact repository/ref. */
+export async function fetchRemotePluginIcons(source, { refresh = false } = {}) {
+  const fileUrl = remoteRepositoryFiles(source)
+  if (!fileUrl) return null
+  const manifestUrls = ICON_MANIFEST_PATHS.map(fileUrl)
+  const key = manifestUrls[0]
+  const cached = remoteManifestCache.get(key)
+  if ((!refresh || source?.sha) && cached?.until > Date.now()) return touchLru(remoteManifestCache, key, cached).icons
+  const pending = remoteManifestRequests.get(key)
+  if (pending) return pending
+  const request = Promise.all(manifestUrls.map(fetchIconManifest)).then(manifests => {
+    const icons = manifests.some(Boolean) ? buildPluginIcons({}, { source, manifests, catalogArtwork: true }) : null
+    return setLru(remoteManifestCache, 1024, key, { icons, until: Date.now() + (icons ? 3600_000 : 180_000) }).icons
+  }).finally(() => remoteManifestRequests.delete(key))
+  remoteManifestRequests.set(key, request)
+  return request
+}
+
+function remoteIconTarget(url) {
+  return url?.startsWith('/universal-plugin-hub/api/icon?') ? new URL(url, 'http://localhost').searchParams.get('u') : null
+}
+
+/** Only an explicit pair from the same manifest field may switch with theme. */
+export async function readyCatalogIcon(icons, { loadRemote, discoveries = false, refresh = false } = {}) {
+  const candidates = discoveries
+    ? (icons?.discovered || []).map(light => ({ light }))
+    : icons?.listing || []
+  const read = async (url) => {
+    if (url?.startsWith('data:image/') && url.length <= 96 * 1024) return url
+    const target = remoteIconTarget(url)
+    if (!target) return null
+    if (refresh && loadRemote) {
+      const fresh = await loadRemote(target)
+      if (fresh) return fresh
+    }
+    return cachedIconPreview(target) || (!refresh && loadRemote ? await loadRemote(target) : null)
+  }
+  for (const { light, dark } of candidates) {
+    const src = await read(light)
+    const alternative = dark ? await read(dark) : null
+    if (src || alternative) return { src: src || alternative, ...(src && alternative && src !== alternative ? { dark: alternative } : {}) }
+  }
+  return null
+}
+
+export function githubPublisherIcon(source, metadata) {
+  const owner = [source?.url, metadata?.repository?.url || metadata?.repository, metadata?.homepage].map(value => {
+    if (typeof value !== 'string') return null
+    return value.match(/^https:\/\/github\.com\/([a-z0-9-]+)\/[a-z0-9_.-]+(?:[/?#]|$)/i)?.[1]
+  }).find(Boolean)
+  return owner && `https://github.com/${owner.toLowerCase()}.png?size=80`
+}
+
+export async function readyPublisherIcon(url, remote = false) {
+  if (!url) return null
+  try {
+    const src = cachedIconPreview(url) || (remote && compactWebsiteArtwork((await getOrFetchIcon(url)).buffer))
+    return src ? { src, publisher: true } : null
+  } catch { return null }
 }
 
 function remember(key, value) {
@@ -548,8 +742,7 @@ function iconCacheFile(url) {
   return join(marketRoot(), 'icons', `icon_${createHash('md5').update(url).digest('hex')}.bin`)
 }
 
-/** Fetch one icon from upstream and store it. Throws so callers can decide. */
-async function downloadIcon(url, file) {
+async function fetchIconBytes(url) {
   const response = await fetch(url, { signal: AbortSignal.timeout(4000), headers: { Accept: 'image/avif,image/webp,image/svg+xml,image/*;q=0.8' } })
   if (!response.ok) throw new Error(`Icon request failed: ${response.status}`)
   if (Number(response.headers.get('content-length')) > MAX_BYTES) { await response.body?.cancel(); throw new Error('Icon too large') }
@@ -560,15 +753,35 @@ async function downloadIcon(url, file) {
     if (size > MAX_BYTES) throw new Error('Icon too large')
     chunks.push(chunk)
   }
-  const buffer = Buffer.concat(chunks)
+  return Buffer.concat(chunks)
+}
+
+/** Fetch one icon from upstream and store it. Throws so callers can decide. */
+async function downloadIcon(url, file, fetchBytes) {
+  const buffer = await fetchBytes(url)
   const contentType = imageContentType(buffer)
   if (!contentType) throw new Error('Unsupported icon content')
-  try { await mkdir(join(marketRoot(), 'icons'), { recursive: true }); await writeFile(file, buffer) } catch {}
+  const temporary = `${file}.${randomUUID()}.tmp`
+  try {
+    await mkdir(join(marketRoot(), 'icons'), { recursive: true })
+    await writeFile(temporary, buffer)
+    await rename(temporary, file)
+  } catch {
+  } finally {
+    await rm(temporary, { force: true }).catch(() => {})
+  }
   return { buffer, contentType }
 }
 
+function fetchAndRememberIcon(url, fetchBytes = fetchIconBytes) {
+  if (downloads.has(url)) return downloads.get(url)
+  const task = downloadIcon(url, iconCacheFile(url), fetchBytes).then(fresh => remember(url, fresh)).finally(() => downloads.delete(url))
+  downloads.set(url, task)
+  return task
+}
+
 /** Share concurrent loads, cache successful images, and briefly suppress failed URLs. */
-export async function getOrFetchIcon(url) {
+export async function getOrFetchIcon(url, { refresh = false, fetchBytes } = {}) {
   if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) throw new Error('Invalid icon URL')
   // Named paths on the avatar CDN return a generic image; GitHub resolves the
   // account name to the actual numeric avatar URL before redirecting.
@@ -590,6 +803,7 @@ export async function getOrFetchIcon(url) {
     bundledPending.set(url, load)
     try { return await load } finally { bundledPending.delete(url) }
   }
+  if (refresh) return fetchAndRememberIcon(url, fetchBytes)
   const now = Date.now()
   const cached = memory.get(url)
   if (cached) {
@@ -627,14 +841,13 @@ export async function getOrFetchIcon(url) {
       // Record the failure in the same cooldown the foreground path uses, or a
       // permanently dead URL launches a fresh 4s fetch on every request while
       // continuing to serve the stale bytes.
-      downloadIcon(url, file)
-        .then((fresh) => remember(url, fresh))
+      fetchAndRememberIcon(url)
         .catch(() => {
           setLru(failures, FAILURES_LIMIT, url, Date.now() + 60_000)
         })
       return remember(url, expired)
     }
-    return remember(url, await downloadIcon(url, file))
+    return fetchAndRememberIcon(url)
   })()
   pending.set(url, task)
   try { return await task } catch (error) {

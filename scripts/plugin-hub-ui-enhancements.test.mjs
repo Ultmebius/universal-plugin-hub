@@ -132,7 +132,7 @@ test('R1 & R2: Sidebar market icon is a black-and-white squircle without text an
 
 test('R3: Playwright brand icon is the vector masks SVG and matches across list, detail, and manage views', () => {
   const brandStart = clientSource.indexOf('const BRAND_ICONS = {');
-  const brandEnd = clientSource.indexOf('function AnthropicIcon', brandStart);
+  const brandEnd = clientSource.indexOf('function renderCatalogIcon', brandStart);
   const context = { URL };
   vm.runInNewContext(clientSource.slice(brandStart, brandEnd) + '\nglobalThis.BRAND_ICONS = BRAND_ICONS; globalThis.getPluginIconCandidates = getPluginIconCandidates;', context);
 
@@ -220,7 +220,7 @@ test('R3: DetailView displays matched icon (Playwright & 3D fallback) to the lef
   const fbIconContainer = fbTitleGroup.children[0];
   assert.ok(fbIconContainer.props.className.includes('cpm-fallback-icon'), 'Fallback plugin uses fallback 3D icon');
   const fbImg = fbIconContainer.children.find((c) => c && c.type === 'img');
-  assert.ok(fbImg.props.src.includes('compass_3d.png'), 'Fallback plugin in detail view uses 3D fluent icon');
+  assert.match(fbImg.props.src, /^data:image\/png;base64,/, 'Fallback plugin in detail view uses local 3D artwork');
 });
 
 test('R3: ManagePage displays matched icon (Playwright & 3D fallback) to the left of plugin title', () => {
@@ -251,7 +251,7 @@ test('R3: ManagePage displays matched icon (Playwright & 3D fallback) to the lef
     saveMcpToolsCache: () => {},
     useOauthVerification: () => ({ pending: null, start: () => {}, cancel: () => {} }),
     useConnectionProbe: () => ({ start: () => {}, abort: () => {} }),
-    compareSemver: () => 0,
+    getPluginUpdateVersion: () => null,
     cleanMcpError: (e) => e.message,
     isRemoteTransport: () => false,
     IconChevronLeft: () => React.createElement('span', null, '<'),
@@ -343,7 +343,7 @@ test('R3: ManagePage displays matched icon (Playwright & 3D fallback) to the lef
   const fbIconContainer = fbTitleGroup.children[0];
   assert.ok(fbIconContainer.props.className.includes('cpm-fallback-icon'), 'Fallback plugin in manage view uses 3D icon');
   const fbImg = fbIconContainer.children.find((c) => c && c.type === 'img');
-  assert.ok(fbImg.props.src.includes('microscope_3d.png'), 'Fallback plugin in manage view uses 3D fluent icon');
+  assert.match(fbImg.props.src, /^data:image\/png;base64,/, 'Fallback plugin in manage view uses local 3D artwork');
   // A refresh may remove the installed record before the remove handler closes
   // the page. This is a real React update, so Hook-order regressions surface.
   act(() => viewPw.update(React.createElement(context.ManagePage, {
@@ -425,7 +425,7 @@ test('Edge cases: Theme resolution fallback, missing record handling, name-only 
     saveMcpToolsCache: () => {},
     useOauthVerification: () => ({ pending: null, start: () => {}, cancel: () => {} }),
     useConnectionProbe: () => ({ start: () => {}, abort: () => {} }),
-    compareSemver: () => 0,
+    getPluginUpdateVersion: () => null,
     cleanMcpError: (e) => e.message,
     isRemoteTransport: () => false,
     IconChevronLeft: () => React.createElement('span', null, '<'),
@@ -587,7 +587,7 @@ function loadManagePageContext() {
     saveMcpToolsCache: () => {},
     useOauthVerification: () => ({ pending: null, start: () => {}, cancel: () => {} }),
     useConnectionProbe: () => ({ start: () => {}, abort: () => {} }),
-    compareSemver: () => 0,
+    getPluginUpdateVersion: () => null,
     cleanMcpError: (e) => e.message,
     isRemoteTransport: () => false,
     IconChevronLeft: () => React.createElement('span', null, '<'),

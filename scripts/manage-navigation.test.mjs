@@ -66,20 +66,21 @@ test('opening management keeps the shared browser shell and stores it as the sou
 
 test('normal and grouped installed cards use the same entry for their body and Manage button', () => {
   const cards = nodes.filter(node => node.type === 'CallExpression' && node.callee.name === 'h'
-    && node.arguments[0]?.name === 'PluginCard'
-    && node.arguments[1]?.properties.some(prop => prop.key.name === 'plugin' && prop.value.name === 'p'))
+    && ['PluginCard', 'MarketplaceCard'].includes(node.arguments[0]?.name)
+    && node.arguments[1]?.properties.some(prop => prop.key.name === 'onManage'))
   assert.equal(cards.length, 2)
   for (const installed of [true, false]) {
     const plugin = { name: 'example', sourceId: 'a' }, record = { name: 'example', sourceId: 'knowledge-work' }
     const store = {}, opened = []
-    const context = { state: { plugins: installed ? [record] : [] }, SESSION_STORE: store,
+    const context = { installedByName: new Map(installed ? [[record.name, record]] : []), useCallback: fn => fn, SESSION_STORE: store,
       gridRef: { current: { scrollTop: 640 } }, activeSourceId: 'a', closePluginHover() {},
-      openManage: value => opened.push(['manage', value]), setView: value => opened.push(['view', value]), p: plugin }
+      openManage: value => opened.push(['manage', value]), setView: value => opened.push(['view', value]), p: plugin, plugin }
     vm.runInNewContext('const ' + code(declaration('openPlugin')) + '; globalThis.open = openPlugin;', context)
+    const handler = (prop) => prop.type === 'Identifier' ? code(declaration(prop.name).init) : code(prop)
     for (const card of cards) {
       const props = card.arguments[1].properties
       const click = props.find(prop => prop.key.name === 'onClick').value
-      vm.runInNewContext('(' + code(click) + ')()', context)
+      vm.runInNewContext('(' + handler(click) + ')(undefined, plugin)', context)
       assert.equal(opened.at(-1)[0], installed ? 'manage' : 'view')
       assert.equal(store.scrollTops.a, 640)
       if (installed) {
@@ -87,7 +88,7 @@ test('normal and grouped installed cards use the same entry for their body and M
         let stopped = false
         context.event = { stopPropagation() { stopped = true } }
         const manage = props.find(prop => prop.key.name === 'onManage').value
-        vm.runInNewContext('(' + code(manage) + ')(event)', context)
+        vm.runInNewContext('(' + handler(manage) + ')(event, plugin)', context)
         assert.equal(stopped, true)
         assert.equal(opened.at(-1)[0], 'manage')
         assert.equal(opened.at(-1)[1], record)
@@ -98,6 +99,7 @@ test('normal and grouped installed cards use the same entry for their body and M
 
 test('the installed view lists a cross-listed plugin once, under its original marketplace', () => {
   const context = { filter: 'installed', activeSourceId: 'anthropic', sortBy: 'default', query: '', useMemo: fn => fn(),
+    availableUpdates: new Map(),
     rows: { anthropic: [{ name: 'exa' }], 'knowledge-work': [{ name: 'exa' }] },
     state: { sources: [{ id: 'anthropic' }, { id: 'knowledge-work' }], plugins: [{ name: 'exa', sourceId: 'knowledge-work' }] } }
   const groups = vm.runInNewContext(code(declaration('installedSourceGroups').init), context)

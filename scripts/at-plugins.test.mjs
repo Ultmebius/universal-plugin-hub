@@ -1740,7 +1740,7 @@ test('client @ plugins review fixes: fetchSeq order, live icon snapshot, display
     })
     assert.equal(composerChip.getAttribute('data-uph-plugin-name'), 'beta', 'reused chip DOM updates to newly matching plugin name')
 
-    // 4. Sent PluginMentionChip updates icon immediately on dark-theme toggle
+    // 4. Sent mentions keep the same logo across the theme toggle.
     let sentRenderer
     act(() => {
       sentRenderer = create(React.createElement(chipSlot.comp, { node: { data: { name: 'alpha', label: 'Alpha' } } }))
@@ -1751,7 +1751,7 @@ test('client @ plugins review fixes: fetchSeq order, live icon snapshot, display
     act(() => {
       themeObserver.trigger([{ type: 'attributes', attributeName: 'data-ds-dark-theme', target: fakeDoc.body }])
     })
-    assert.match(JSON.stringify(sentRenderer.toJSON()), /alpha&v=dark-v2/, 'sent message chip tracks light/dark toggle')
+    assert.match(JSON.stringify(sentRenderer.toJSON()), /alpha&v=light-v2/, 'sent message chip keeps the same artwork across themes')
 
     // 5. Microtask queued right before dispose must NOT create orphan icon slot after teardown
     composerChip.children.find(c => c.hasAttribute('data-uph-chip-icon'))?.remove()
