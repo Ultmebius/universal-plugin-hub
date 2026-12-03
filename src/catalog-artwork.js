@@ -43,10 +43,14 @@ function artworkWebsites(links) {
   return [...new Set(links.filter(isArtworkWebsite))].slice(0, 2)
 }
 
-function snapshotPath(sourceId, { previous = false } = {}) {
+function snapshotPath(sourceId, { legacy = false } = {}) {
   const filename = `${safeSegment(sourceId, 'source id')}.json`
   const root = join(marketRoot(), 'catalog-artwork')
-  return previous ? join(root, filename) : join(root, `v${ARTWORK_FORMAT}`, filename)
+  return legacy ? join(root, filename) : join(root, `v${ARTWORK_FORMAT}`, filename)
+}
+
+function retireLegacyArtwork(sourceId) {
+  return rm(snapshotPath(sourceId, { legacy: true }), { force: true }).catch(() => {})
 }
 
 async function readCheckoutRevision(sourceId) {
@@ -69,7 +73,9 @@ async function saveArtwork(file, artwork, job) {
     const { head, scannedRevision, ...snapshot } = artwork
     // Keep the bounded boot payload and the full snapshot in one atomic file.
     await writeFile(temporary, JSON.stringify({ format: ARTWORK_FORMAT, updatedAt: snapshot.updatedAt, icons: head }) + '\n' + JSON.stringify(snapshot))
-    if (!job.obsolete) await rename(temporary, file)
+    if (job.obsolete) return false
+    await rename(temporary, file)
+    return true
   } finally {
     await rm(temporary, { force: true }).catch(() => {})
   }
@@ -124,14 +130,14 @@ function makeStartupPreview(rows, icons) {
   return head
 }
 
-async function readSavedArtwork(file, format) {
+async function readSavedArtwork(file) {
   try {
     const contents = await readFile(file, 'utf8')
     const index = contents.indexOf('\n')
     if (index < 0) return null
     const header = JSON.parse(contents.slice(0, index))
     const snapshot = JSON.parse(contents.slice(index + 1))
-    if (header.format === format && snapshot.format === format && header.icons && snapshot.icons && snapshot.identities) {
+    if (header.format === ARTWORK_FORMAT && snapshot.format === ARTWORK_FORMAT && header.icons && snapshot.icons && snapshot.identities) {
       return { ...snapshot, head: header.icons }
     }
   } catch {}
@@ -139,23 +145,25 @@ async function readSavedArtwork(file, format) {
 }
 
 async function buildArtwork(sourceId, job) {
+  const file = snapshotPath(sourceId)
+  let cached = artworkCache.get(sourceId)
+  if (!cached) {
+    cached = await readSavedArtwork(file)
+    if (cached && !job.obsolete) {
+      // A restarted host can show the saved artwork while the checkout is revalidated.
+      job.showLocal(cached)
+      await retireLegacyArtwork(sourceId)
+    }
+  }
   const rows = readMarketplace(sourceId, undefined, { compactCatalog: true })
   const fingerprint = createHash('sha256').update(await readCheckoutRevision(sourceId)).update(JSON.stringify(rows.map(artworkIdentity))).digest('hex')
-  const file = snapshotPath(sourceId)
-  let saved = artworkCache.get(sourceId)
-  if (!saved) {
-    saved = await readSavedArtwork(file, ARTWORK_FORMAT)
-      || await readSavedArtwork(snapshotPath(sourceId, { previous: true }), 6)
-  }
-  const compatibleCache = saved
-  const currentFormat = saved?.format === ARTWORK_FORMAT
   const scannedRevision = job.sourceRevision
-  if (!job.rebuild && currentFormat && compatibleCache.fingerprint === fingerprint && compatibleCache.scannedRevision === scannedRevision
-    && compatibleCache.retryAfter > Date.now()) {
-    job.showLocal(compatibleCache)
-    return setLru(artworkCache, ARTWORK_CACHE_LIMIT, sourceId, compatibleCache)
+  if (!job.rebuild && cached?.fingerprint === fingerprint && cached.scannedRevision === scannedRevision
+    && cached.retryAfter > Date.now()) {
+    job.showLocal(cached)
+    return setLru(artworkCache, ARTWORK_CACHE_LIMIT, sourceId, cached)
   }
-  if (currentFormat && compatibleCache.fingerprint === fingerprint) job.showLocal(compatibleCache)
+  if (cached?.fingerprint === fingerprint) job.showLocal(cached)
 
   const installedNames = new Set(readState().plugins.map(plugin => plugin.name))
   const sorted = [...rows].sort((a, b) => Number(installedNames.has(b.name)) - Number(installedNames.has(a.name))
@@ -181,7 +189,7 @@ async function buildArtwork(sourceId, job) {
     const rowsByName = new Map(batch.map(row => [row.name, row]))
     for (const item of readMarketplaceIconRows(sourceId, new Set(rowsByName.keys()))) {
       const identity = artworkIdentity(rowsByName.get(item.name))
-      const preserved = compatibleCache?.identities?.[item.name] === identity && compatibleCache.icons[item.name]
+      const preserved = cached?.identities?.[item.name] === identity && cached.icons[item.name]
       const manifest = await readyCatalogIcon(item.icons)
       const discovery = !manifest && await readyCatalogIcon(item.icons, { discoveries: true })
       const publisher = githubPublisherIcon(item.source, item.metadata)
@@ -203,7 +211,7 @@ async function buildArtwork(sourceId, job) {
       selected ||= preserved || await readyPublisherIcon(publisher)
       identities[item.name] = identity
       add(item.name, selected)
-      const retry = job.rebuild || !compatibleCache || compatibleCache.retryAfter <= Date.now() || compatibleCache.identities?.[item.name] !== identity
+      const retry = job.rebuild || !cached || cached.retryAfter <= Date.now() || cached.identities?.[item.name] !== identity
       const hasUnreadyListing = item.icons.listing.some(({ light, dark }) => [light, dark].some(url =>
         url?.startsWith('/universal-plugin-hub/api/icon?') && (job.rebuild || !item.icons.previews?.[url])))
       const needsManifest = !fromDirectory && (hasUnreadyListing || (item.iconManifestRemote && !manifest))
@@ -213,12 +221,12 @@ async function buildArtwork(sourceId, job) {
       }
     }
   }
-  if (job.obsolete) return currentFormat ? saved : { icons: {} }
+  if (job.obsolete) return cached || { icons: {} }
   const loadRemote = async (url) => {
     if (!isRepositoryArtworkUrl(url)) return readPublicArtwork(url, undefined, { save: true })
     try { return compactWebsiteArtwork((await getOrFetchIcon(url, { refresh: job.rebuild })).buffer) } catch { return null }
   }
-  let current = compatibleCache
+  let current = cached
   const publish = (retryAfter) => {
     const names = Object.keys(icons)
     const unchanged = current?.format === ARTWORK_FORMAT && current.fingerprint === fingerprint && Object.keys(current.icons).length === names.length && names.every(name => {
@@ -239,8 +247,14 @@ async function buildArtwork(sourceId, job) {
   const persist = (snapshot) => {
     pendingWrite = pendingWrite.then(async () => {
       if (job.obsolete) return
-      await saveArtwork(file, snapshot, job).catch(() => {})
-      if (!job.obsolete) job.persisted = snapshot
+      try {
+        if (await saveArtwork(file, snapshot, job)) {
+          job.persisted = snapshot
+          await retireLegacyArtwork(sourceId)
+        }
+      } catch {
+        snapshot.retryAfter = 0
+      }
     })
     return pendingWrite
   }
@@ -345,6 +359,8 @@ export async function discardMarketplaceArtwork(sourceId) {
   markMarketplaceArtworkChanged(sourceId)
   await pending?.promise.catch(() => {})
   artworkCache.delete(sourceId)
-  await Promise.all([snapshotPath(sourceId), snapshotPath(sourceId, { previous: true })]
-    .map(file => rm(file, { force: true }).catch(() => {})))
+  await Promise.all([
+    rm(snapshotPath(sourceId), { force: true }).catch(() => {}),
+    retireLegacyArtwork(sourceId),
+  ])
 }

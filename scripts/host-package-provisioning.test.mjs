@@ -8,6 +8,7 @@ import { EventEmitter } from 'node:events'
 import { Readable } from 'node:stream'
 
 const TEST_HOME = mkdtempSync(join(tmpdir(), 'uph-host-pkg-'))
+const TEST_HOST_MODULES = join(TEST_HOME, 'profiles', 'node_modules')
 process.env.DSH_HOME = TEST_HOME
 process.env.DSH_PROFILE = 'desktop'
 
@@ -21,10 +22,15 @@ test.after(() => {
   try { rmSync(TEST_HOME, { recursive: true, force: true }) } catch {}
 })
 
-function resetHome() {
+function resetHome(diskDshVersion = '0.2.2-rc.5') {
   try { rmSync(TEST_HOME, { recursive: true, force: true }) } catch {}
   mkdirSync(join(TEST_HOME, 'profiles', 'desktop'), { recursive: true })
   writeFileSync(join(TEST_HOME, 'profiles', 'desktop', 'cordis.patch.yml'), '[]\n', 'utf8')
+  // Keep host discovery within the fixture regardless of installed DSH copies.
+  const bootDir = join(TEST_HOST_MODULES, '@deepseek-ai', 'dsh-app-boot')
+  mkdirSync(bootDir, { recursive: true })
+  writeFileSync(join(bootDir, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-app-boot', version: diskDshVersion }))
+  assert.equal(install.findDshMainNodeModules(), TEST_HOST_MODULES)
   store.writeState({ sources: [], plugins: [] })
   parser.invalidateMarketplaceCache()
   parser.invalidateParserCaches()
@@ -271,14 +277,25 @@ test('apply() logs warning when startup provisioning returns ok:false and routes
   })
 
   const fake = createFakeCtx()
+  const [missingPackage] = install.LSP_HOST_PACKAGES
+  const version = install.findDshVersion(TEST_HOST_MODULES)
+  const tarball = 'https://example.test/host-package.tgz'
+  const requested = []
   const prevFetch = globalThis.fetch
-  globalThis.fetch = async () => ({ ok: false, status: 503 })
+  globalThis.fetch = async (url) => {
+    requested.push(String(url))
+    if (url === tarball) return { ok: false, status: 503 }
+    return { ok: true, json: async () => ({ versions: { [version]: { version, dist: { tarball } } } }) }
+  }
   try {
     apply(fake.ctx)
     const onProfile = fake.listeners.get('profileContext')
     assert.ok(onProfile, 'profileContext listener must register')
     await onProfile({ profileContext: { name: 'desktop' } })
-    await apply.provisioned()
+    const result = await apply.provisioned()
+    assert.equal(result.ok, false)
+    assert.match(result.error, /HTTP 503/)
+    assert.deepEqual(requested, [`https://registry.npmjs.org/${encodeURIComponent(missingPackage)}`, tarball])
     assert.equal(
       fake.warnings.some((w) => w.includes('host package provisioning skipped')),
       true,
@@ -356,14 +373,6 @@ test('apply() logs warning when startup provisioning returns ok:false and routes
 
 test('concurrent ensureHostPackages calls serialize and avoid duplicate package fetches', async () => {
   resetHome()
-  // Isolate findDshMainNodeModules() inside TEST_HOME/profiles/node_modules
-  const sharedNm = join(TEST_HOME, 'profiles', 'node_modules')
-  mkdirSync(join(sharedNm, '@deepseek-ai', 'dsh-app-boot'), { recursive: true })
-  writeFileSync(
-    join(sharedNm, '@deepseek-ai', 'dsh-app-boot', 'package.json'),
-    JSON.stringify({ name: '@deepseek-ai/dsh-app-boot', version: '0.2.2-rc.5' }),
-    'utf8',
-  )
 
   for (const name of ['lsp-concurrent-1', 'lsp-concurrent-2']) {
     const dir = join(store.sourceCacheDir('local'), name)
@@ -773,13 +782,7 @@ test('installProfilePackages upgrades same-patch rc.3 -> rc.5 and rc.5 -> stable
 
 test('hasHostPackagesInstalled and ensureHostPackages reject stale host packages and repair before applyProfile', async () => {
   resetHome()
-  const sharedNm = join(TEST_HOME, 'profiles', 'node_modules')
-  mkdirSync(join(sharedNm, '@deepseek-ai', 'dsh-app-boot'), { recursive: true })
-  writeFileSync(
-    join(sharedNm, '@deepseek-ai', 'dsh-app-boot', 'package.json'),
-    JSON.stringify({ name: '@deepseek-ai/dsh-app-boot', version: '0.2.2-rc.5' }),
-    'utf8',
-  )
+  const sharedNm = TEST_HOST_MODULES
   for (const pkg of install.LSP_HOST_PACKAGES) {
     mkdirSync(join(sharedNm, pkg), { recursive: true })
     writeFileSync(
@@ -921,8 +924,8 @@ test('installProfilePackages removes stale profiles/node_modules shadow when nat
 })
 
 test('apply() reads live DSH version from pluginPackages service to upgrade stale host packages', async () => {
-  resetHome()
-  const sharedNm = join(TEST_HOME, 'profiles', 'node_modules')
+  resetHome('0.2.2-rc.3')
+  const sharedNm = TEST_HOST_MODULES
   for (const pkg of install.LSP_HOST_PACKAGES) {
     mkdirSync(join(sharedNm, pkg), { recursive: true })
     writeFileSync(

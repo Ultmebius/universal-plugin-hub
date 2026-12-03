@@ -1710,12 +1710,8 @@
 		const currentDetailPlugin = detail || (view && view.type === "detail" ? view.plugin : null);
 		const manageRecord = view.type === "manage" ? state.plugins.find(r => r.name === view.pluginName) : null;
 		const artworkDetailKey = view.type === "detail" ? currentDetailPlugin : manageRecord?.name;
-		const [openingArtwork, setOpeningArtwork] = useState(null);
-		const initialArtwork = openingArtwork?.sourceId === activeSourceId ? openingArtwork : null;
-		useEffect(() => {
-			if (openingArtwork && openingArtwork.sourceId !== activeSourceId) setOpeningArtwork(null);
-		}, [activeSourceId, openingArtwork]);
-		const { icons: sourceArtwork, ready: artworkReady, updatedAt: artworkUpdatedAt } = useCatalogArtwork(activeSourceId, rows?.[activeSourceId], lastCatalogScrollRef, artworkDetailKey, initialArtwork);
+		const { icons: sourceArtwork, ready: artworkReady, updatedAt: artworkUpdatedAt } = useCatalogArtwork(activeSourceId, rows?.[activeSourceId], lastCatalogScrollRef, artworkDetailKey);
+		useMarketArtworkPaint(gridRef, activeSourceId, marketGridOpen, visible.length, sourceArtwork, artworkReady);
 		const [otherArtwork, setOtherArtwork] = useState(() => new Map());
 		const rememberOtherArtwork = useCallback((id, icons) => {
 			setOtherArtwork(previous => {
@@ -1860,7 +1856,6 @@
 				const current = results.filter(({ id }) => (detailEpochRef.current[id] || 0) === epochs.get(id));
 				const loaded = current.filter((result) => !result.error);
 				if (loaded.length) {
-					if (loaded.some(({ id }) => id === refreshSourceId)) setOpeningArtwork(null);
 					const catalogs = Object.fromEntries(loaded.map(({ id, plugins }) => [id, plugins]));
 					setRows((prev) => ({ ...prev, ...catalogs }));
 				}
@@ -1980,7 +1975,7 @@
 				paged: pagedMarket,
 				iconPlugin: resolveMarketplaceIcon(plugin),
 				artwork: sourceArtwork?.[plugin.name],
-				eagerIcon: index < 12,
+				eagerIcon: index < 24,
 				installed: installedNames.has(plugin.name),
 				installing: installingNames.has(installKey),
 				isDark,
@@ -2416,7 +2411,6 @@
 					if (hasOpening) rememberCatalogArtwork(newSourceId, opening);
 					if (!keepOpen) setAddDialog(false);
 					if (newSourceId && market?.kind !== "marketplace" && market?.source?.id === newSourceId && Array.isArray(market.plugins)) {
-						if (hasOpening) setOpeningArtwork(opening);
 						addedGitSourceIds.current.add(newSourceId);
 						(SESSION_STORE.checkedCatalogs ||= new Set()).add(newSourceId);
 						setRows((prev) => ({ ...prev, [newSourceId]: market.plugins }));
@@ -2446,7 +2440,6 @@
 								}
 							} catch {}
 						};
-						if (hasOpening) setOpeningArtwork(opening);
 						if (isMcpTab || newSourceId !== activeSourceId) setActiveSourceId(newSourceId);
 						// A tab that is already active has no effect to re-run for the
 						// same id, and the Skills tab has no browse effect at all, so

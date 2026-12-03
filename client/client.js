@@ -1309,29 +1309,46 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	display: block;
 }
 .cpm-card-icon.cpm-market-artwork {
-	background-color: #f6f6f8;
+	background-color: var(--cpm-market-icon-bg, #fff);
 	background-image: var(--cpm-local-artwork);
 	background-repeat: no-repeat;
 	background-position: center;
 	background-size: 30px 30px;
+	border: 0;
+	transition: none;
+}
+.cpm-dark .cpm-market-artwork {
+	--cpm-market-icon-bg: #25252a;
+	box-shadow: none;
 }
 .cpm-card-icon.cpm-market-brand {
 	background-size: contain;
 }
-.cpm-card-icon.cpm-market-brand[data-cpm-brand="figma"] {
-	background-size: 131% auto;
-}
-.cpm-card-icon.cpm-market-artwork:has(img[data-ready]) {
+.cpm-card-icon.cpm-market-artwork:has(> img[data-ready]) {
 	background-image: none;
 }
-.cpm-card-icon.cpm-market-artwork:has(img[data-light-artwork]) {
+.cpm-card-icon.cpm-market-artwork:has(> :nth-last-child(1 of img[data-ready])[data-artwork-ink="light"]) {
 	background-color: #25252a;
 }
-.cpm-market-artwork img {
+.cpm-dark .cpm-card-icon.cpm-market-artwork:has(> :nth-last-child(1 of img[data-ready])[data-artwork-ink="dark"]) {
+	background-color: #e4e4e7;
+}
+.cpm-market-artwork > img {
+	position: absolute;
+	inset: 0;
 	object-fit: contain;
 }
-.cpm-market-artwork img:not([data-ready]) {
+.cpm-market-artwork > img[data-artwork-fill] {
+	object-fit: cover;
+}
+.cpm-dark .cpm-market-artwork > img[data-artwork-ink="dark-monochrome"] {
+	filter: invert(1);
+}
+.cpm-market-artwork > img:not(:nth-last-child(1 of img[data-ready])) {
 	opacity: 0;
+}
+.cpm-grid[data-artwork-loading] > * {
+	visibility: hidden;
 }
 .cpm-card-body {
 	flex: 1 1 auto;
@@ -5821,23 +5838,29 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		return icons?.light?.length ? icons.light : icons?.dark || [];
 	}
 
-	function renderCatalogIcon(plugin, artwork, eager, isDark) {
+	function CatalogPluginIcon({ plugin, artwork, eager, isDark }) {
+		const [shown, setShown] = useState(null);
 		const local = listingIconCandidates(plugin, isDark)[0];
 		const installed = plugin.icons?.previews?.[local] || (local?.startsWith("data:image/") ? local : null);
 		const publisher = artwork?.publisher ? artwork.src : plugin.icons?.previews?.[getGithubAvatarUrl(plugin)];
-		const brand = getBundledPluginBrand(plugin) || publisher;
+		const bundledBrand = getBundledPluginBrand(plugin);
+		const brand = bundledBrand || publisher;
 		const verified = getVerifiedPluginArtwork(plugin, String(plugin.name || "").toLowerCase());
 		const configured = isDark && artwork?.dark ? artwork.dark : artwork?.src;
 		const selected = artwork?.publisher ? installed : artwork?.product ? installed || configured : configured || installed;
-		const image = (verified?.directory ? verified.src : selected) || verified?.src;
+		const image = (verified?.directory ? verified.src : selected) || bundledBrand;
+		const renderImage = (src, pending) => h("img", {
+			key: src, src, alt: "", decoding: eager ? "sync" : "async", loading: eager ? "eager" : "lazy",
+			width: 38, height: 38,
+			ref: (img) => { markArtworkReady(img); },
+			onLoad: (event) => { if (markArtworkReady(event.currentTarget) && pending) setShown(src); },
+			onError: (event) => event.currentTarget.setAttribute("data-failed", ""),
+		});
 		return h("span", { className: "cpm-card-icon cpm-market-artwork" + (brand ? " cpm-market-brand" : ""), "aria-hidden": true,
-			"data-cpm-brand": brand && brand === VERIFIED_BRAND_ART.figma?.src ? "figma" : undefined,
 			"data-cpm-graphic": brand ? undefined : getPluginBadge(plugin).icon,
 			style: brand ? { "--cpm-local-artwork": `url("${brand}")` } : undefined,
 		},
-			image && h("img", { key: image, src: image, alt: "", decoding: eager ? "sync" : "async", width: 38, height: 38,
-				ref: markArtworkReady, onLoad: (event) => markArtworkReady(event.currentTarget),
-			}),
+			image && (shown && shown !== image ? [renderImage(shown, false), renderImage(image, true)] : renderImage(image, true)),
 		);
 	}
 
@@ -5860,22 +5883,40 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 			context.clearRect(0, 0, size, size);
 			context.drawImage(image, (size - width) / 2, (size - height) / 2, width, height);
 			const pixels = context.getImageData(0, 0, size, size).data;
-			let left = size, right = -1, top = size, bottom = -1, ink = 0, light = 0;
+			let left = size, right = -1, top = size, bottom = -1;
+			let ink = 0, opaque = 0, light = 0, dark = 0, neutral = 0;
 			for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
 				const offset = (y * size + x) * 4;
-				if (pixels[offset + 3] < 40) continue;
+				const alpha = pixels[offset + 3];
+				if (alpha < 40) continue;
 				left = Math.min(left, x); right = Math.max(right, x);
 				top = Math.min(top, y); bottom = Math.max(bottom, y);
 				ink++;
-				if (pixels[offset] > 195 && pixels[offset + 1] > 195 && pixels[offset + 2] > 195) light++;
+				if (alpha >= 225) opaque++;
+				const red = pixels[offset], green = pixels[offset + 1], blue = pixels[offset + 2];
+				const min = Math.min(red, green, blue), max = Math.max(red, green, blue);
+				if (min > 195) light++;
+				if (max < 110) dark++;
+				if (max - min < 16) neutral++;
 			}
-			const visible = Math.max(right - left + 1, bottom - top + 1);
-			fit = {};
-			if (ink < size * size * .8 && light > ink * .82) fit.lightInk = true;
-			if (visible > 0 && visible < size * .7) {
-				const scale = Math.min(2.35, size * .82 / visible);
+			if (!ink) {
+				fit = { empty: true };
+			} else if (opaque >= size * size * .9) {
+				// Nearly opaque tiles already have a backdrop and can fill the rounded box.
+				fit = { fill: true };
+			} else {
+				const visibleWidth = right - left + 1, visibleHeight = bottom - top + 1;
+				const longest = Math.max(visibleWidth, visibleHeight);
+				const shortest = Math.min(visibleWidth, visibleHeight);
+				// Give wordmarks a little more room while keeping transparent logo bounds centered.
+				const target = shortest < longest / 2 ? .9 : .82;
+				const scale = Math.min(2.35, size * target / longest);
 				const shift = (a, b) => (size - a - b - 1) * scale * 50 / size;
-				fit.transform = `translate(${shift(left, right)}%, ${shift(top, bottom)}%) scale(${scale})`;
+				fit = { transform: `translate(${shift(left, right)}%, ${shift(top, bottom)}%) scale(${scale})` };
+				if (light > ink * .82) fit.ink = "light";
+				if (ink < size * size * .75 && dark > ink * .72) {
+					fit.ink = neutral > ink * .98 ? "dark-monochrome" : "dark";
+				}
 			}
 		} catch {}
 		if (fittedArtwork.size >= 1024) fittedArtwork.delete(fittedArtwork.keys().next().value);
@@ -5884,11 +5925,18 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 	}
 
 	function markArtworkReady(image) {
-		if (!image?.complete || !image.naturalWidth || image.hasAttribute("data-ready")) return;
+		if (!image?.complete || !image.naturalWidth || image.hasAttribute("data-failed")) return false;
+		if (image.hasAttribute("data-ready")) return true;
 		const fit = fitArtwork(image);
+		if (fit?.empty) {
+			image.setAttribute("data-failed", "");
+			return false;
+		}
 		if (fit?.transform) image.style.transform = fit.transform;
-		if (fit?.lightInk) image.setAttribute("data-light-artwork", "");
+		if (fit?.fill) image.setAttribute("data-artwork-fill", "");
+		if (fit?.ink) image.setAttribute("data-artwork-ink", fit.ink);
 		image.setAttribute("data-ready", "");
+		return true;
 	}
 
 	const FALLBACK_RULES = [
@@ -6009,7 +6057,7 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 
 			function PluginIcon({ plugin, isDark, eager = false, preferPreview = false, composer = false, artwork, catalog = false }) {
 				const candidates = useMemo(() => catalog ? [] : getPluginIconCandidates(plugin, isDark, composer), [plugin, isDark, composer, catalog]);
-				if (catalog) return renderCatalogIcon(plugin, artwork, eager, isDark);
+				if (catalog) return h(CatalogPluginIcon, { plugin, artwork, eager, isDark });
 			const first = candidates[0];
 			const localPreview = preferPreview && first?.startsWith("/universal-plugin-hub/api/plugin-icon?") && plugin.icons?.previews?.[first];
 			if (localPreview) return h(PluginIconImage, {
@@ -6080,6 +6128,7 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 	const CATALOG_ARTWORK_HEAD = `cpm_catalog_artwork_head_v${CATALOG_ARTWORK_HEAD_VERSION}`;
 	const catalogArtwork = new Map();
 	const artworkRequests = new Map();
+	const warmedCatalogImages = new Map();
 	let artworkStorageChecked = false;
 
 	function cleanCatalogArtworkStorage() {
@@ -6112,7 +6161,14 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		try {
 			cleanCatalogArtworkStorage();
 			const saved = readCatalogStorage(CATALOG_ARTWORK_HEAD + ":" + sourceId, null);
-			if (saved?.icons && Number.isFinite(saved.updatedAt) && (!fromServer || saved.updatedAt > fromServer.updatedAt)) return saved;
+			if (saved?.icons && Number.isFinite(saved.updatedAt)) {
+				if (!fromServer || saved.updatedAt > fromServer.updatedAt) return saved;
+				if (saved.updatedAt === fromServer.updatedAt) {
+					// The server's standard ordering and the last rendered grid
+					// can cover different cards from the same artwork revision.
+					return { ...fromServer, icons: { ...saved.icons, ...fromServer.icons } };
+				}
+			}
 		} catch {}
 		return fromServer;
 	}
@@ -6139,9 +6195,27 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 			const oldSources = Array.isArray(storedSources) ? storedSources : [];
 			const recent = [sourceId, ...oldSources.filter(id => id !== sourceId)];
 			for (const expired of recent.slice(4)) localStorage.removeItem(CATALOG_ARTWORK_HEAD + ":" + expired);
-			localStorage.setItem(key, JSON.stringify({ updatedAt, icons: head }));
-			localStorage.setItem(CATALOG_ARTWORK_HEAD, JSON.stringify(recent.slice(0, 4)));
+			const payload = JSON.stringify({ updatedAt, icons: head });
+			if (payload !== JSON.stringify(previous)) localStorage.setItem(key, payload);
+			if (oldSources[0] !== sourceId) localStorage.setItem(CATALOG_ARTWORK_HEAD, JSON.stringify(recent.slice(0, 4)));
 		} catch {}
+	}
+
+	function warmCatalogImages(assets) {
+		if (typeof Image !== "function" || typeof Image.prototype.decode !== "function") return Promise.resolve();
+		return Promise.allSettled([...new Set(assets)].filter(src => typeof src === "string" && src.startsWith("data:image/")).map(src => {
+			const existing = warmedCatalogImages.get(src);
+			if (existing) return existing.ready;
+			const image = new Image();
+			image.src = src;
+			const ready = image.decode().then(() => { markArtworkReady(image); }, (error) => {
+				if (warmedCatalogImages.get(src)?.ready === ready) warmedCatalogImages.delete(src);
+				throw error;
+			});
+			if (warmedCatalogImages.size >= 64) warmedCatalogImages.delete(warmedCatalogImages.keys().next().value);
+			warmedCatalogImages.set(src, { image, ready });
+			return ready;
+		}));
 	}
 
 	async function loadCatalogOpeningArtwork(sourceId, isDark) {
@@ -6149,31 +6223,26 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		try {
 			const snapshot = await api("/market/artwork?opening=1&sourceId=" + encodeURIComponent(sourceId));
 			if (snapshot?.format !== CATALOG_ARTWORK_FORMAT || !snapshot.icons || typeof snapshot.revision !== "string") return null;
-			if (typeof Image === "function" && typeof Image.prototype?.decode === "function") {
-				const assets = new Set((snapshot.openingNames || []).slice(0, 24).map(name => {
+			if (typeof Image === "function") {
+				const assets = (snapshot.openingNames || []).slice(0, 24).map(name => {
 					const icon = snapshot.icons[name];
 					return (isDark && icon?.dark) || icon?.src;
-				}).filter(src => typeof src === "string" && src.startsWith("data:image/")));
+				});
 				let deadline;
 				const limit = new Promise(resolve => { deadline = setTimeout(resolve, 180); });
 				try {
-					const decoded = Promise.allSettled([...assets].map(src => {
-						const img = new Image();
-						img.src = src;
-						return img.decode();
-					}));
-					await Promise.race([decoded, limit]);
+					await Promise.race([warmCatalogImages(assets), limit]);
 				} finally { clearTimeout(deadline); }
 			}
 			return { ...snapshot, sourceId };
 		} catch { return null; }
 	}
 
-	function useCatalogArtwork(sourceId, rows, lastScroll, detailKey, openingSnapshot) {
+	function useCatalogArtwork(sourceId, rows, lastScroll, detailKey) {
 		const seed = useMemo(() => readCatalogArtworkSeed(sourceId), [sourceId]);
 		const [current, setCurrent] = useState(null);
 		useEffect(() => {
-			if (!sourceId || sourceId === "skills-local" || openingSnapshot || (!Array.isArray(rows) && rows !== true)) return;
+			if (!sourceId || sourceId === "skills-local" || (!Array.isArray(rows) && rows !== true)) return;
 			let active = true;
 			let publishTimer;
 			let pollTimer;
@@ -6186,11 +6255,14 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 				const clear = () => { if (artworkRequests.get(sourceId) === pending) artworkRequests.delete(sourceId); };
 				pending.promise.then(clear, clear);
 			}
+			const poll = (path) => {
+				if (active) pollTimer = setTimeout(() => api(path).then(accept, () => poll(path)), 2200);
+			};
 			const accept = (snapshot) => {
 				if (!active || snapshot?.format !== CATALOG_ARTWORK_FORMAT) return;
 				if (snapshot?.pending) {
 					const path = "/market/artwork?sourceId=" + encodeURIComponent(sourceId) + "&revision=" + encodeURIComponent(snapshot.revision || "");
-					pollTimer = setTimeout(() => api(path).then(accept, () => {}), 2200);
+					poll(path);
 				}
 				if (!snapshot?.icons || typeof snapshot.revision !== "string") return;
 				const previous = catalogArtwork.get(sourceId);
@@ -6205,16 +6277,16 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 					}
 					const latest = rememberCatalogArtwork(sourceId, value);
 					const show = () => setCurrent(latest);
-					if (typeof React.startTransition === "function") React.startTransition(show);
+					if (previous && typeof React.startTransition === "function") React.startTransition(show);
 					else show();
 				};
 				publish();
 			};
 			pending.promise.then(accept, () => {});
 			return () => { active = false; clearTimeout(publishTimer); clearTimeout(pollTimer); };
-		}, [sourceId, rows, lastScroll, detailKey, openingSnapshot, seed]);
+		}, [sourceId, rows, lastScroll, detailKey, seed]);
 		const shared = catalogArtwork.get(sourceId);
-		const snapshot = openingSnapshot || (current?.sourceId === sourceId && (current.updatedAt || 0) >= (shared?.updatedAt || 0) ? current : shared);
+		const snapshot = current?.sourceId === sourceId && (current.updatedAt || 0) >= (shared?.updatedAt || 0) ? current : shared;
 		return { icons: snapshot?.icons || seed?.icons, ready: !!snapshot, updatedAt: snapshot?.updatedAt };
 	}
 
@@ -6278,6 +6350,7 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 	const MARKET_ROW_PITCH = 62;
 	const MARKET_GRID_INSET = 20;
 	const MARKET_ONE_COLUMN = "(max-width: 480px)";
+	const MARKET_ARTWORK_PAINT_BUDGET = 180;
 
 	function renderMarketCards(plugins, renderCard) {
 		if (plugins.length < MARKET_PAGE_THRESHOLD) return plugins.map(renderCard);
@@ -6294,6 +6367,66 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 			}, page.map((plugin, index) => renderCard(plugin, start + index))));
 		}
 		return h("div", { className: "cpm-market-pages", role: "list", "aria-label": "插件" }, pages);
+	}
+
+	function useMarketArtworkPaint(gridRef, sourceId, open, count, artwork, snapshotReady) {
+		const visit = useRef(null);
+		useSafeLayoutEffect(() => {
+			const grid = gridRef.current;
+			if (!open || !grid) {
+				visit.current = null;
+				return;
+			}
+			if (visit.current?.sourceId !== sourceId) {
+				visit.current = { sourceId, deadline: 0, painted: false };
+			}
+			const frame = visit.current;
+			if (frame.painted || !count || typeof Image !== "function" || typeof Image.prototype.decode !== "function") return;
+			frame.deadline ||= Date.now() + MARKET_ARTWORK_PAINT_BUDGET;
+			let timeout;
+			const reveal = () => {
+				clearTimeout(timeout);
+				frame.painted = true;
+				delete grid.dataset.artworkLoading;
+			};
+			const remaining = frame.deadline - Date.now();
+			if (remaining <= 0) {
+				reveal();
+				return;
+			}
+
+			// The scroll restoration layout effect has already positioned the grid.
+			const columns = window.matchMedia?.(MARKET_ONE_COLUMN)?.matches ? 1 : 2;
+			const start = Math.max(0, Math.floor((grid.scrollTop - MARKET_GRID_INSET) / MARKET_ROW_PITCH)) * columns;
+			const end = start + Math.min(32, (Math.ceil(grid.clientHeight / MARKET_ROW_PITCH) + 1) * columns);
+			const cards = grid.querySelectorAll("[data-market-index]");
+			const images = [];
+			for (let index = start; index < Math.min(cards.length, end); index++) {
+				const image = cards[index].querySelector(".cpm-market-artwork > img:last-child");
+				if (image && !markArtworkReady(image) && !image.hasAttribute("data-failed")) images.push(image);
+			}
+			if (snapshotReady && !images.length) {
+				reveal();
+				return;
+			}
+
+			grid.dataset.artworkLoading = "";
+			let active = true;
+			timeout = setTimeout(reveal, remaining);
+			const decoding = images.map(image => {
+				image.loading = "eager";
+				return image.decode().then(() => { if (active) markArtworkReady(image); });
+			});
+			// The saved first-screen artwork may only cover part of this viewport.
+			Promise.allSettled(decoding).then(() => {
+				if (active && snapshotReady) reveal();
+			});
+			return () => {
+				active = false;
+				clearTimeout(timeout);
+				delete grid.dataset.artworkLoading;
+			};
+		}, [gridRef, sourceId, open, count, artwork, snapshotReady]);
 	}
 
 	function useMarketGridResize(gridRef, sourceId, enabled) {
@@ -10312,12 +10445,8 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		const currentDetailPlugin = detail || (view && view.type === "detail" ? view.plugin : null);
 		const manageRecord = view.type === "manage" ? state.plugins.find(r => r.name === view.pluginName) : null;
 		const artworkDetailKey = view.type === "detail" ? currentDetailPlugin : manageRecord?.name;
-		const [openingArtwork, setOpeningArtwork] = useState(null);
-		const initialArtwork = openingArtwork?.sourceId === activeSourceId ? openingArtwork : null;
-		useEffect(() => {
-			if (openingArtwork && openingArtwork.sourceId !== activeSourceId) setOpeningArtwork(null);
-		}, [activeSourceId, openingArtwork]);
-		const { icons: sourceArtwork, ready: artworkReady, updatedAt: artworkUpdatedAt } = useCatalogArtwork(activeSourceId, rows?.[activeSourceId], lastCatalogScrollRef, artworkDetailKey, initialArtwork);
+		const { icons: sourceArtwork, ready: artworkReady, updatedAt: artworkUpdatedAt } = useCatalogArtwork(activeSourceId, rows?.[activeSourceId], lastCatalogScrollRef, artworkDetailKey);
+		useMarketArtworkPaint(gridRef, activeSourceId, marketGridOpen, visible.length, sourceArtwork, artworkReady);
 		const [otherArtwork, setOtherArtwork] = useState(() => new Map());
 		const rememberOtherArtwork = useCallback((id, icons) => {
 			setOtherArtwork(previous => {
@@ -10462,7 +10591,6 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 				const current = results.filter(({ id }) => (detailEpochRef.current[id] || 0) === epochs.get(id));
 				const loaded = current.filter((result) => !result.error);
 				if (loaded.length) {
-					if (loaded.some(({ id }) => id === refreshSourceId)) setOpeningArtwork(null);
 					const catalogs = Object.fromEntries(loaded.map(({ id, plugins }) => [id, plugins]));
 					setRows((prev) => ({ ...prev, ...catalogs }));
 				}
@@ -10582,7 +10710,7 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 				paged: pagedMarket,
 				iconPlugin: resolveMarketplaceIcon(plugin),
 				artwork: sourceArtwork?.[plugin.name],
-				eagerIcon: index < 12,
+				eagerIcon: index < 24,
 				installed: installedNames.has(plugin.name),
 				installing: installingNames.has(installKey),
 				isDark,
@@ -11018,7 +11146,6 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 					if (hasOpening) rememberCatalogArtwork(newSourceId, opening);
 					if (!keepOpen) setAddDialog(false);
 					if (newSourceId && market?.kind !== "marketplace" && market?.source?.id === newSourceId && Array.isArray(market.plugins)) {
-						if (hasOpening) setOpeningArtwork(opening);
 						addedGitSourceIds.current.add(newSourceId);
 						(SESSION_STORE.checkedCatalogs ||= new Set()).add(newSourceId);
 						setRows((prev) => ({ ...prev, [newSourceId]: market.plugins }));
@@ -11048,7 +11175,6 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 								}
 							} catch {}
 						};
-						if (hasOpening) setOpeningArtwork(opening);
 						if (isMcpTab || newSourceId !== activeSourceId) setActiveSourceId(newSourceId);
 						// A tab that is already active has no effect to re-run for the
 						// same id, and the Skills tab has no browse effect at all, so
@@ -17175,6 +17301,9 @@ body[data-ds-dark-theme] .cpm-at-plugin-popover,
 	const inject = ["slots", "theme"];
 
 	function apply(ctx) {
+		const bootArtwork = readCatalogArtworkSeed(SESSION_STORE.activeSourceId || globalThis.__UPH_CATALOG_ARTWORK__?.sourceId);
+		const dark = isDarkMode(ctx);
+		void warmCatalogImages(Object.values(bootArtwork?.icons || {}).slice(0, 32).map(icon => (dark && icon?.dark) || icon?.src));
 		let iconsReady;
 		ctx.effect?.(() => {
 			const dispose = installToolCallIcons(ctx);

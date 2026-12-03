@@ -133,23 +133,29 @@
 		return icons?.light?.length ? icons.light : icons?.dark || [];
 	}
 
-	function renderCatalogIcon(plugin, artwork, eager, isDark) {
+	function CatalogPluginIcon({ plugin, artwork, eager, isDark }) {
+		const [shown, setShown] = useState(null);
 		const local = listingIconCandidates(plugin, isDark)[0];
 		const installed = plugin.icons?.previews?.[local] || (local?.startsWith("data:image/") ? local : null);
 		const publisher = artwork?.publisher ? artwork.src : plugin.icons?.previews?.[getGithubAvatarUrl(plugin)];
-		const brand = getBundledPluginBrand(plugin) || publisher;
+		const bundledBrand = getBundledPluginBrand(plugin);
+		const brand = bundledBrand || publisher;
 		const verified = getVerifiedPluginArtwork(plugin, String(plugin.name || "").toLowerCase());
 		const configured = isDark && artwork?.dark ? artwork.dark : artwork?.src;
 		const selected = artwork?.publisher ? installed : artwork?.product ? installed || configured : configured || installed;
-		const image = (verified?.directory ? verified.src : selected) || verified?.src;
+		const image = (verified?.directory ? verified.src : selected) || bundledBrand;
+		const renderImage = (src, pending) => h("img", {
+			key: src, src, alt: "", decoding: eager ? "sync" : "async", loading: eager ? "eager" : "lazy",
+			width: 38, height: 38,
+			ref: (img) => { markArtworkReady(img); },
+			onLoad: (event) => { if (markArtworkReady(event.currentTarget) && pending) setShown(src); },
+			onError: (event) => event.currentTarget.setAttribute("data-failed", ""),
+		});
 		return h("span", { className: "cpm-card-icon cpm-market-artwork" + (brand ? " cpm-market-brand" : ""), "aria-hidden": true,
-			"data-cpm-brand": brand && brand === VERIFIED_BRAND_ART.figma?.src ? "figma" : undefined,
 			"data-cpm-graphic": brand ? undefined : getPluginBadge(plugin).icon,
 			style: brand ? { "--cpm-local-artwork": `url("${brand}")` } : undefined,
 		},
-			image && h("img", { key: image, src: image, alt: "", decoding: eager ? "sync" : "async", width: 38, height: 38,
-				ref: markArtworkReady, onLoad: (event) => markArtworkReady(event.currentTarget),
-			}),
+			image && (shown && shown !== image ? [renderImage(shown, false), renderImage(image, true)] : renderImage(image, true)),
 		);
 	}
 
@@ -172,22 +178,40 @@
 			context.clearRect(0, 0, size, size);
 			context.drawImage(image, (size - width) / 2, (size - height) / 2, width, height);
 			const pixels = context.getImageData(0, 0, size, size).data;
-			let left = size, right = -1, top = size, bottom = -1, ink = 0, light = 0;
+			let left = size, right = -1, top = size, bottom = -1;
+			let ink = 0, opaque = 0, light = 0, dark = 0, neutral = 0;
 			for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
 				const offset = (y * size + x) * 4;
-				if (pixels[offset + 3] < 40) continue;
+				const alpha = pixels[offset + 3];
+				if (alpha < 40) continue;
 				left = Math.min(left, x); right = Math.max(right, x);
 				top = Math.min(top, y); bottom = Math.max(bottom, y);
 				ink++;
-				if (pixels[offset] > 195 && pixels[offset + 1] > 195 && pixels[offset + 2] > 195) light++;
+				if (alpha >= 225) opaque++;
+				const red = pixels[offset], green = pixels[offset + 1], blue = pixels[offset + 2];
+				const min = Math.min(red, green, blue), max = Math.max(red, green, blue);
+				if (min > 195) light++;
+				if (max < 110) dark++;
+				if (max - min < 16) neutral++;
 			}
-			const visible = Math.max(right - left + 1, bottom - top + 1);
-			fit = {};
-			if (ink < size * size * .8 && light > ink * .82) fit.lightInk = true;
-			if (visible > 0 && visible < size * .7) {
-				const scale = Math.min(2.35, size * .82 / visible);
+			if (!ink) {
+				fit = { empty: true };
+			} else if (opaque >= size * size * .9) {
+				// Nearly opaque tiles already have a backdrop and can fill the rounded box.
+				fit = { fill: true };
+			} else {
+				const visibleWidth = right - left + 1, visibleHeight = bottom - top + 1;
+				const longest = Math.max(visibleWidth, visibleHeight);
+				const shortest = Math.min(visibleWidth, visibleHeight);
+				// Give wordmarks a little more room while keeping transparent logo bounds centered.
+				const target = shortest < longest / 2 ? .9 : .82;
+				const scale = Math.min(2.35, size * target / longest);
 				const shift = (a, b) => (size - a - b - 1) * scale * 50 / size;
-				fit.transform = `translate(${shift(left, right)}%, ${shift(top, bottom)}%) scale(${scale})`;
+				fit = { transform: `translate(${shift(left, right)}%, ${shift(top, bottom)}%) scale(${scale})` };
+				if (light > ink * .82) fit.ink = "light";
+				if (ink < size * size * .75 && dark > ink * .72) {
+					fit.ink = neutral > ink * .98 ? "dark-monochrome" : "dark";
+				}
 			}
 		} catch {}
 		if (fittedArtwork.size >= 1024) fittedArtwork.delete(fittedArtwork.keys().next().value);
@@ -196,11 +220,18 @@
 	}
 
 	function markArtworkReady(image) {
-		if (!image?.complete || !image.naturalWidth || image.hasAttribute("data-ready")) return;
+		if (!image?.complete || !image.naturalWidth || image.hasAttribute("data-failed")) return false;
+		if (image.hasAttribute("data-ready")) return true;
 		const fit = fitArtwork(image);
+		if (fit?.empty) {
+			image.setAttribute("data-failed", "");
+			return false;
+		}
 		if (fit?.transform) image.style.transform = fit.transform;
-		if (fit?.lightInk) image.setAttribute("data-light-artwork", "");
+		if (fit?.fill) image.setAttribute("data-artwork-fill", "");
+		if (fit?.ink) image.setAttribute("data-artwork-ink", fit.ink);
 		image.setAttribute("data-ready", "");
+		return true;
 	}
 
 	const FALLBACK_RULES = [
@@ -321,7 +352,7 @@
 
 			function PluginIcon({ plugin, isDark, eager = false, preferPreview = false, composer = false, artwork, catalog = false }) {
 				const candidates = useMemo(() => catalog ? [] : getPluginIconCandidates(plugin, isDark, composer), [plugin, isDark, composer, catalog]);
-				if (catalog) return renderCatalogIcon(plugin, artwork, eager, isDark);
+				if (catalog) return h(CatalogPluginIcon, { plugin, artwork, eager, isDark });
 			const first = candidates[0];
 			const localPreview = preferPreview && first?.startsWith("/universal-plugin-hub/api/plugin-icon?") && plugin.icons?.previews?.[first];
 			if (localPreview) return h(PluginIconImage, {

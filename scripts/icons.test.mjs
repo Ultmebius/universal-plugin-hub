@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, utimesSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, utimesSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
@@ -285,20 +285,26 @@ test('plugin icon parsing, delivery and caching', async (t) => {
         assert.deepEqual(readFileSync(original), nextSvg)
       } finally { globalThis.fetch = oldFetch }
     })
-    await t.test('an old writer cannot replace the active disk snapshot after cache migration', async () => {
+    await t.test('obsolete artwork is discarded on cold rebuild and after a late legacy write', async () => {
       const sourceId = 'isolated-generation-market'
       const name = 'isolated-generation-plugin'
       const checkout = sourceCacheDir(sourceId)
       const old = { src: 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString('base64') }
       const current = { src: 'data:image/svg+xml;base64,' + svg.toString('base64') }
       write(join(checkout, '.codex-plugin/plugin.json'), JSON.stringify({ name, interface: { logo: './image.svg' } }))
-      write(join(checkout, 'image.svg'), svg)
       writeState({ sources: [{ id: sourceId, name: 'Isolated cache' }], plugins: [] })
+      const [row] = readMarketplace(sourceId, undefined, { compactCatalog: true })
+      const identity = JSON.stringify([row.name, row.version, row.source, row.homepage])
       const legacyPath = join(marketRoot(), 'catalog-artwork', `${sourceId}.json`)
       const oldWriter = (revision, updatedAt) => write(legacyPath,
         JSON.stringify({ format: 6, updatedAt, icons: { [name]: old } }) + '\n' +
-        JSON.stringify({ format: 6, updatedAt, revision, icons: { [name]: old }, identities: {} }))
+        JSON.stringify({ format: 6, updatedAt, revision, icons: { [name]: old }, identities: { [name]: identity } }))
       oldWriter('old-cache', 1)
+      const cold = await prepareMarketplaceArtwork(sourceId)
+      assert.equal(cold.icons[name], undefined, 'a matching legacy entry is still obsolete')
+      assert.equal(existsSync(legacyPath), false)
+      write(join(checkout, 'image.svg'), svg)
+      invalidateMarketplaceCache(sourceId)
       const first = await prepareMarketplaceArtwork(sourceId)
       assert.deepEqual(first.icons[name], current)
       oldWriter('late-old-writer', Date.now() + 10000)
@@ -307,6 +313,28 @@ test('plugin icon parsing, delivery and caching', async (t) => {
       const snapshot = await afterRestart.visibleMarketplaceArtwork(sourceId)
       assert.deepEqual(snapshot.icons[name], current)
       await afterRestart.prepareMarketplaceArtwork(sourceId)
+      assert.equal(existsSync(legacyPath), false)
+    })
+    await t.test('a failed snapshot replacement stays retryable and only retires the old file after saving', async () => {
+      const sourceId = 'artwork-write-retry'
+      const name = 'artwork-retry-fixture'
+      const checkout = sourceCacheDir(sourceId)
+      const cacheRoot = join(marketRoot(), 'catalog-artwork')
+      const activePath = join(cacheRoot, 'v7', `${sourceId}.json`)
+      const legacyPath = join(cacheRoot, `${sourceId}.json`)
+      write(join(checkout, '.codex-plugin/plugin.json'), JSON.stringify({ name, interface: { logo: './image.svg' } }))
+      write(join(checkout, 'image.svg'), svg)
+      writeState({ sources: [{ id: sourceId, name: 'Write retry' }], plugins: [] })
+      write(legacyPath, JSON.stringify({ format: 6, icons: {} }))
+      mkdirSync(activePath, { recursive: true })
+      const first = await prepareMarketplaceArtwork(sourceId)
+      assert.ok(first.icons[name])
+      assert.equal(existsSync(legacyPath), true)
+      rmSync(activePath, { recursive: true })
+      const retry = await prepareMarketplaceArtwork(sourceId)
+      const [, snapshot] = readFileSync(activePath, 'utf8').split('\n')
+      assert.deepEqual(JSON.parse(snapshot).icons, retry.icons)
+      assert.equal(existsSync(legacyPath), false)
     })
     await t.test('local endpoint delivers real SVG and refuses directory traversal', async () => {
       let handler
@@ -574,7 +602,7 @@ test('plugin icon parsing, delivery and caching', async (t) => {
     await t.test('declared icons win, plugin brands precede publisher brands, and homepage fallback works', () => {
       const context = vm.createContext({ URL })
       const start = client.indexOf('const BRAND_ICONS')
-      const end = client.indexOf('function renderCatalogIcon', start)
+      const end = client.indexOf('function CatalogPluginIcon', start)
       vm.runInContext(client.slice(start, end) + '\nglobalThis.candidates = getPluginIconCandidates; globalThis.brands = BRAND_ICONS;', context)
       const result = context.candidates({ name: 'playwright', author: 'Microsoft', icons: { light: ['/universal-plugin-hub/api/plugin-icon?test=1'] } }, false)
       assert.equal(result[0], '/universal-plugin-hub/api/plugin-icon?test=1')

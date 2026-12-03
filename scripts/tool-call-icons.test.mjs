@@ -143,7 +143,7 @@ test('tool-call icon CSS targets only exact generic DSH rows and preserves nativ
 test('chat preserves Exa’s supplied tile and uses transparent artwork supplied by other plugins', () => {
   const source = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
   const start = source.indexOf('const BRAND_ICON_KEYS =')
-  const end = source.indexOf('function renderCatalogIcon', start)
+  const end = source.indexOf('function CatalogPluginIcon', start)
   const tile = 'data:image/png;base64,tile'
   const artwork = '/universal-plugin-hub/api/plugin-icon?path=assets/Exa.svg'
   const transparent = 'data:image/svg+xml;base64,transparent'

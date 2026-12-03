@@ -131,6 +131,9 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	const inject = ["slots", "theme"];
 
 	function apply(ctx) {
+		const bootArtwork = readCatalogArtworkSeed(SESSION_STORE.activeSourceId || globalThis.__UPH_CATALOG_ARTWORK__?.sourceId);
+		const dark = isDarkMode(ctx);
+		void warmCatalogImages(Object.values(bootArtwork?.icons || {}).slice(0, 32).map(icon => (dark && icon?.dark) || icon?.src));
 		let iconsReady;
 		ctx.effect?.(() => {
 			const dispose = installToolCallIcons(ctx);

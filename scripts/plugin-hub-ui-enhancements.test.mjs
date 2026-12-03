@@ -132,7 +132,7 @@ test('R1 & R2: Sidebar market icon is a black-and-white squircle without text an
 
 test('R3: Playwright brand icon is the vector masks SVG and matches across list, detail, and manage views', () => {
   const brandStart = clientSource.indexOf('const BRAND_ICONS = {');
-  const brandEnd = clientSource.indexOf('function renderCatalogIcon', brandStart);
+  const brandEnd = clientSource.indexOf('function CatalogPluginIcon', brandStart);
   const context = { URL };
   vm.runInNewContext(clientSource.slice(brandStart, brandEnd) + '\nglobalThis.BRAND_ICONS = BRAND_ICONS; globalThis.getPluginIconCandidates = getPluginIconCandidates;', context);
 
