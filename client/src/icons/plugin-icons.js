@@ -81,8 +81,10 @@
 	// 64px derivatives of the bundled Fluent Emoji artwork. See assets/licenses/fluent-emoji.txt.
 	const CATALOG_FALLBACK_ART = /* @embed catalog-fallback-art */ {};
 	const VERIFIED_BRAND_ART = /* @embed verified-brand-art */ {};
-	const CATALOG_FALLBACK_STYLE = Object.entries(CATALOG_FALLBACK_ART)
-		.map(([name, image]) => `\n.cpm-market-artwork[data-cpm-graphic="${name}"] { --cpm-local-artwork: url("${image}"); }`).join("");
+	function catalogFallbackStyle() {
+		return Object.entries(CATALOG_FALLBACK_ART)
+			.map(([name, image]) => `\n.cpm-market-artwork[data-cpm-graphic="${name}"] { --cpm-local-artwork: url("${image}"); }`).join("");
+	}
 	function getVerifiedPluginArtwork(plugin, name) {
 		if (!Object.hasOwn(VERIFIED_BRAND_ART, name)) return null;
 		const entry = VERIFIED_BRAND_ART[name];
@@ -150,14 +152,14 @@
 			...(artwork?.product ? [...installed, ...authored] : [...authored, ...installed]),
 			...alternate, bundledBrand, publisher,
 		].filter(isCatalogImageSource))];
-		const image = !artworkPending && candidates.find(src => !failed.has(src));
+		const image = candidates.find(src => !failed.has(src));
 		const brand = bundledBrand && !failed.has(bundledBrand) ? bundledBrand : null;
 		const rejectImage = (img, src, pending) => {
 			img.setAttribute("data-failed", "");
 			if (pending) setFailed(previous => previous.has(src) ? previous : new Set([...previous, src]));
 		};
 		const renderImage = (src, pending) => h("img", {
-			key: src, src, alt: "", decoding: eager ? "sync" : "async", loading: eager ? "eager" : "lazy",
+			key: src, src, alt: "", decoding: "async", loading: eager ? "eager" : "lazy",
 			width: 38, height: 38,
 			ref: (img) => {
 				if (img?.complete && img.naturalWidth > 0) finishImage(img, src, pending);
@@ -173,11 +175,16 @@
 			}, () => rejectImage(img, src, pending));
 		}
 		const keepShown = shown && (artworkPending || candidates.length);
+		// Use the selected cached image as the underlay on the first visible cards.
+		// A better candidate keeps the previous image until decoding finishes.
+		const direct = !keepShown && eager && image && (image.startsWith("data:image/") || image === brand);
+		const underlay = direct ? image : brand;
 		return h("span", { className: "cpm-card-icon cpm-market-artwork", "aria-hidden": true,
 			"data-cpm-icon-theme": isDark ? "dark" : "light",
 			"data-cpm-icon-pending": !keepShown && (artworkPending || image) ? "" : undefined,
-			"data-cpm-graphic": brand ? undefined : getPluginBadge(plugin).icon,
-			style: brand ? { "--cpm-local-artwork": `url("${brand}")` } : undefined,
+			"data-cpm-icon-waiting": !direct && !keepShown && artworkPending ? "" : undefined,
+			"data-cpm-graphic": underlay ? undefined : getPluginBadge(plugin).icon,
+			style: underlay ? { "--cpm-local-artwork": `url("${underlay}")` } : undefined,
 		},
 			image ? (shown && shown !== image ? [renderImage(shown, false), renderImage(image, true)] : renderImage(image, true))
 				: keepShown ? renderImage(shown, false) : null,
@@ -185,10 +192,12 @@
 	}
 
 	function isCatalogImageSource(src) {
-		return typeof src === "string" && (src.startsWith("data:image/") || src.startsWith("/universal-plugin-hub/api/plugin-icon?"));
+		return typeof src === "string" && (src.startsWith("data:image/") || src.startsWith("/universal-plugin-hub/api/plugin-icon?")
+			|| src.startsWith("/universal-plugin-hub/api/brand-icon?"));
 	}
 
 	const emptyArtwork = new Map();
+	const readyArtworkSources = new Set();
 	let artworkCanvas;
 	function isEmptyRasterArtwork(image) {
 		const { src } = image;
@@ -222,6 +231,8 @@
 			image.setAttribute("data-failed", "");
 			return false;
 		}
+		if (readyArtworkSources.size >= 256) readyArtworkSources.delete(readyArtworkSources.values().next().value);
+		readyArtworkSources.add(image.src);
 		image.setAttribute("data-ready", "");
 		return true;
 	}
@@ -234,7 +245,8 @@
 			if (markArtworkReady(image)) onReady();
 			else onError();
 		};
-		if (image.hasAttribute("data-ready") || typeof image.decode !== "function") {
+		if (image.hasAttribute("data-ready") || (image.complete && image.naturalWidth && readyArtworkSources.has(image.src))
+			|| typeof image.decode !== "function") {
 			finish();
 			return;
 		}
@@ -383,7 +395,8 @@
 			const known = isKnownAvatar(avatarUrl);
 			const inline = avatarUrl.startsWith("data:");
 			const local = avatarUrl.startsWith("/universal-plugin-hub/api/plugin-icon?") || avatarUrl.startsWith("/universal-plugin-hub/api/skills/icon?");
-			const imgLoaded = inline || loaded === avatarUrl;
+			const directBrand = avatarUrl.startsWith("/universal-plugin-hub/api/brand-icon?");
+			const imgLoaded = inline || directBrand || loaded === avatarUrl;
 			const rejectImage = () => {
 				forgetLoadedAvatar(avatarUrl);
 				if (FAILED_ICON_URLS.size >= 512) FAILED_ICON_URLS.delete(FAILED_ICON_URLS.keys().next().value);
@@ -403,7 +416,7 @@
 				"data-cpm-icon-theme": isDark ? "dark" : "light",
 				"data-cpm-icon-pending": loaded !== avatarUrl ? "" : undefined,
 			},
-				h("span", { className: "cpm-icon-underlay", style: { opacity: imgLoaded ? 0 : 1 } }, inline ? null : preview
+				h("span", { className: "cpm-icon-underlay", style: { opacity: imgLoaded ? 0 : 1 } }, inline || directBrand ? null : preview
 					? h("img", { src: preview, alt: "", width: 38, height: 38, decoding: "sync" })
 					: h(PluginIconFallback, { plugin, eager, underlay: true })),
 				// A local icon is a same-origin disk read, so deferring it to

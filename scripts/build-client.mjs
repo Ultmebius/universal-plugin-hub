@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -75,12 +75,23 @@ if (bundle.includes(artworkMarker)) {
   const artwork = JSON.stringify(await catalogFallbackArtwork(), null, '\t')
   bundle = bundle.replace(artworkMarker, () => artwork)
 }
+function brandIcons(asset, kind) {
+  const data = readFileSync(new URL(`../assets/${asset}`, import.meta.url))
+  const version = createHash('sha256').update(data).digest('hex').slice(0, 16)
+  const url = name => `/universal-plugin-hub/api/brand-icon?kind=${kind}&name=${encodeURIComponent(name)}&v=${version}`
+  return { entries: Object.entries(JSON.parse(data)), url }
+}
+const pluginBrandMarker = '/* @embed plugin-brand-icons */ {}'
+if (bundle.includes(pluginBrandMarker)) {
+  const { entries, url } = brandIcons('plugin-brand-icons.json', 'plugin')
+  const links = Object.fromEntries(entries.map(([name]) => [name, url(name)]))
+  bundle = bundle.replace(pluginBrandMarker, () => JSON.stringify(links, null, '\t'))
+}
 const brandMarker = '/* @embed verified-brand-art */ {}'
 if (bundle.includes(brandMarker)) {
-  const brands = JSON.parse(readFileSync(new URL('../assets/catalog-brand-artwork.json', import.meta.url), 'utf8'))
-  const entries = Object.values(brands)
-  const artwork = entries.map(({ src, repositories, sources, directory }) => ({ src, repositories, sources, directory }))
-  const byName = Object.fromEntries(entries.flatMap((brand, index) => brand.names.map(name => [name, index])))
+  const { entries, url } = brandIcons('catalog-brand-artwork.json', 'verified')
+  const artwork = entries.map(([name, { repositories, sources, directory }]) => ({ src: url(name), repositories, sources, directory }))
+  const byName = Object.fromEntries(entries.flatMap(([, brand], index) => brand.names.map(name => [name, index])))
   bundle = bundle.replace(brandMarker, () => `((artwork) => Object.fromEntries(Object.entries(${JSON.stringify(byName)}).map(([name, index]) => [name, artwork[index]])))(${JSON.stringify(artwork)})`)
 }
 new Script(bundle, { filename: output })

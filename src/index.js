@@ -7,7 +7,6 @@
  * prompt, so startup is the reliable path.
  */
 import { mountRoutes } from './routes.js'
-import { startupMarketplaceArtwork, warmStartupMarketplaceArtwork } from './catalog-artwork.js'
 import { cancelAllOAuthVerifications } from './oauth.js'
 import { syncAllInstalledSkillsToDsh, installProfilePackages, hasHostPackagesInstalled, findDshMainNodeModules, toolCallIconGroups, LSP_HOST_PACKAGES, migrateLegacyHookBridges } from './install.js'
 import { attachPluginHooksRuntime } from './hooks.js'
@@ -182,8 +181,6 @@ export function apply(ctx) {
   ctx.inject(['webServer'], (hostCtx) => {
     hostCtx.effect(() => {
       const unmount = mountRoutes(hostCtx.webServer, skills, applyProfile, ensureHostPackages)
-      const warmArtwork = setTimeout(() => { void warmStartupMarketplaceArtwork()?.catch(() => {}) }, 500)
-      warmArtwork.unref?.()
       const offBoot = hostCtx.on?.('webserver/index-inject', (table) => {
         try {
           const value = []
@@ -204,10 +201,8 @@ export function apply(ctx) {
         } catch (error) {
           ctx.logger?.warn?.(`[universal-plugin-hub] @ plugins boot data unavailable: ${error.message}`)
         }
-        const artwork = startupMarketplaceArtwork()
-        if (artwork) table.push({ kind: 'global', name: '__UPH_CATALOG_ARTWORK__', value: artwork })
       })
-      return () => { clearTimeout(warmArtwork); offBoot?.(); unmount(); cancelAllOAuthVerifications() }
+      return () => { offBoot?.(); unmount(); cancelAllOAuthVerifications() }
     }, 'universal-plugin-hub: http routes')
   })
 }

@@ -183,8 +183,8 @@ test('the first paint has brand or bundled artwork with no letter placeholder', 
   const exa = context.marketArtwork({ name: 'exa', sourceId: 'anthropic', iconsDeferred: true }, undefined, true)
   const active = context.marketArtwork({ name: 'activecampaign', iconsDeferred: true }, undefined, true)
   const agent = context.marketArtwork({ name: 'agent-sdk-dev', iconsDeferred: true }, undefined, true)
-  assert.match(exa.props.style['--cpm-local-artwork'], /data:image\/png/)
-  assert.match(active.props.style['--cpm-local-artwork'], /data:image\/webp/)
+  assert.match(exa.props.style['--cpm-local-artwork'], /\/api\/brand-icon\?kind=verified&name=Exa&v=[a-f0-9]+/)
+  assert.match(active.props.style['--cpm-local-artwork'], /\/api\/brand-icon\?kind=plugin&name=activecampaign&v=[a-f0-9]+/)
   assert.notEqual(agent.props['data-cpm-graphic'], undefined)
   for (const image of [exa, active, agent]) assert.ok(!Object.hasOwn(image.props, 'data-icon-initial'))
 })
@@ -382,7 +382,8 @@ test('catalog artwork responses cannot replace a newer startup icon with older b
 
 test('the verified Codex Exa tile overrides legacy previews in known markets only', () => {
   const { context } = loadIconRuntime()
-  const { Exa: { src } } = JSON.parse(readFileSync(new URL('../assets/catalog-brand-artwork.json', import.meta.url), 'utf8'))
+  const src = context.candidates({ name: 'exa', sourceId: 'anthropics-knowledge-work-plugins' }, false)[0]
+  assert.match(src, /\/api\/brand-icon\?kind=verified&name=Exa&v=[a-f0-9]+/)
   const legacy = 'data:image/png;base64,b2xk'
   const composer = 'data:image/png;base64,aW5wdXQ='
   const installed = { name: 'exa', sourceId: 'anthropics-knowledge-work-plugins', icons: { light: [legacy], composer: { light: [composer] } } }
@@ -484,7 +485,7 @@ test('pending catalog artwork recovers from a failed poll', async () => {
   act(() => tree.unmount())
 })
 
-test('catalog waits for the authored result and decoding before revealing the first icon', async () => {
+test('catalog decodes the cached icon immediately and keeps it visible during revalidation', async () => {
   const { context } = loadIconRuntime()
   const plugin = { name: 'example' }
   const src = 'data:image/svg+xml;base64,cHJldmlldw=='
@@ -497,8 +498,6 @@ test('catalog waits for the authored result and decoding before revealing the fi
   }
   act(() => { tree = create(render(true)) })
   assert.equal(tree.root.findByType('span').props['data-cpm-icon-pending'], '')
-  assert.equal(tree.root.findAllByType('img').length, 0)
-  act(() => tree.update(render(false)))
   assert.equal(tree.root.findByType('img').props.src, src)
   act(() => tree.root.findByType('img').props.onLoad({ currentTarget: image }))
   assert.equal(tree.root.findByType('span').props['data-cpm-icon-pending'], '')

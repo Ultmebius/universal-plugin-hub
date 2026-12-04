@@ -7,59 +7,68 @@ const client = readFileSync(new URL('../client/client.js', import.meta.url), 'ut
 const start = client.indexOf('const marketRefreshesRef = useRef')
 const end = client.indexOf('const onInstalled = useCallback', start)
 
-test('fresh cached catalogs load before a slow Git update finishes', async () => {
-  let effect, effectKey
-  let rows = { modern: [{ name: 'old', icons: {} }] }
+test('the selected catalog returns before Git refreshes run, and unrelated sources stay cold', async () => {
+  let effect, tick
+  let rows = { modern: [{ name: 'old' }] }
   const requests = []
-  const state = { sources: [{ id: 'slow-git' }, { id: 'modern' }, { id: 'local' }, { id: 'just-added' }] }
+  const state = { sources: [{ id: 'slow-git' }, { id: 'modern' }, { id: 'unrelated' }, { id: 'local' }, { id: 'just-added' }],
+    plugins: [{ sourceId: 'slow-git' }, { sourceId: 'just-added' }] }
   const context = {
-    state,
+    state, activeSourceId: 'modern', view: { type: 'browse' }, document: {},
     SESSION_STORE: { get rows() { return rows } },
     useRef: (initial) => ({ current: typeof initial.get === 'function' ? initial : new Set(['just-added']) }),
     useCallback: (fn) => fn,
-    useEffect(callback, deps) { effect = callback; effectKey = deps[0] },
+    useEffect(callback) { effect = callback },
+    setTimeout(callback, delay) { assert.ok(delay >= 1000); tick = callback },
+    clearTimeout() {},
     setRows(update) { rows = update(rows) },
     api: async (path, options) => {
-      requests.push({ path, method: options?.method || 'GET' })
-      if (options?.method === 'POST') return new Promise(() => {})
-      return { plugins: [{ name: path.includes('modern') ? 'modern' : 'cached', icons: { light: ['fresh-icon'] } }] }
+      requests.push(options?.body ? JSON.parse(options.body).sourceId : path)
+      return { plugins: [{ name: 'fresh' }] }
     },
   }
-  const refreshMarket = vm.runInNewContext(client.slice(start, end) + '\nrefreshMarketSource', context)
+  const loadMarket = vm.runInNewContext(client.slice(start, end) + '\nloadMarketSource', context)
   const cleanup = effect()
-  await new Promise(setImmediate)
-  assert.equal(rows.modern[0].icons.light[0], 'fresh-icon')
-  assert.equal(requests.filter((r) => r.method === 'GET').length, 3)
-  void refreshMarket('slow-git')
-  assert.equal(requests.filter((r) => r.method === 'POST').length, 1)
-  assert.equal(effectKey, 'local,modern,slow-git')
+  const first = loadMarket('modern')
+  assert.equal(loadMarket('modern'), first)
+  assert.equal((await first).plugins[0].name, 'fresh')
+  assert.deepEqual(requests, ['/market?sourceId=modern'])
+  await tick()
+  assert.deepEqual(requests, ['/market?sourceId=modern', 'modern', 'slow-git'])
+  assert.equal(rows.modern[0].name, 'fresh')
+  await tick()
+  assert.equal(requests.length, 3, 'reopening within the cooldown does not pull Git again')
   cleanup()
 })
 
 test('catalog effects ignore responses arriving after the view is disposed', async () => {
   let effect
+  let tick
   let resolveRequest
   let writes = 0
   vm.runInNewContext(client.slice(start, end), {
-    state: { sources: [{ id: 'local' }] },
+    state: { sources: [{ id: 'fixture' }], plugins: [] }, activeSourceId: 'fixture', view: { type: 'browse' }, document: {},
     SESSION_STORE: { rows: {} },
     useRef: (current) => ({ current }),
     useCallback: (fn) => fn,
     useEffect(callback) { effect = callback },
+    setTimeout(callback) { tick = callback },
+    clearTimeout() {},
     setRows() { writes++ },
     api: () => new Promise((resolve) => { resolveRequest = resolve }),
   })
   const cleanup = effect()
+  const working = tick()
   cleanup()
   resolveRequest({ plugins: [{ name: 'late' }] })
-  await new Promise(setImmediate)
+  await working
   assert.equal(writes, 0)
 })
 
 test('a manual artwork refresh still runs when a background refresh is already pending', async () => {
   const requests = []
   const refresh = vm.runInNewContext(client.slice(start, end) + '\nrefreshMarketSource', {
-    state: { sources: [] }, useRef: (current) => ({ current }), useCallback: (fn) => fn, useEffect() {},
+    state: { sources: [] }, activeSourceId: '', view: { type: 'browse' }, useRef: (current) => ({ current }), useCallback: (fn) => fn, useEffect() {}, setRows() {},
     api: (_path, options) => new Promise((resolve, reject) => requests.push({ options, resolve, reject })),
   })
   const background = refresh('fixture')

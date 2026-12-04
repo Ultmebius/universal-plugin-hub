@@ -245,17 +245,17 @@
 					if (!group.published) group.retryAt = Date.now() + refreshInterval;
 				});
 			}
-			if (now - checkedAt >= refreshInterval) void refresh(true);
+			if (now - checkedAt >= refreshInterval) void refresh();
 		}
 
-		function setGroups(groups, dark) {
+		function setGroups(groups, dark, warmInline = false) {
 			const signature = JSON.stringify([dark, groups]);
 			if (signature === current) return [];
 			generation++;
 			current = signature;
 			byName.clear();
 			style.textContent = chatCss;
-			// Only decode small, already available artwork on the startup path.
+			// Boot data can style restored conversations before the metadata request completes.
 			let warmCount = 0;
 			let warmBytes = 0;
 			const warming = [];
@@ -266,7 +266,7 @@
 				const group = { names, urls };
 				for (const name of names) byName.set(name, group);
 				const inline = urls[0];
-				if (warmCount < 12 && inline?.startsWith("data:image/") && warmBytes + inline.length <= 256 * 1024) {
+				if (warmInline && warmCount < 12 && inline?.startsWith("data:image/") && warmBytes + inline.length <= 256 * 1024) {
 					warmCount++;
 					warmBytes += inline.length;
 					warming.push(publishIcon(group, true).catch(() => {}));
@@ -276,9 +276,8 @@
 			return warming;
 		}
 
-		async function refresh(force = false) {
+		async function refresh() {
 			if (disposed || request || document.hidden) return;
-			if (!force && !document.querySelector(mcpRowSelector)) return;
 			const controller = new AbortController();
 			request = controller;
 			checkedAt = Date.now();
@@ -296,32 +295,27 @@
 			request?.abort();
 			request = undefined;
 			checkedAt = -Infinity;
-			void refresh(true);
+			if (document.querySelector?.(mcpRowSelector)) return refresh();
 		}
 
-		const onVisibility = () => void refresh(!current || Date.now() - checkedAt >= refreshInterval);
-		const timer = setInterval(refresh, refreshInterval);
+		const onVisibility = () => {
+			if (Date.now() - checkedAt >= refreshInterval && document.querySelector?.(mcpRowSelector)) void refresh();
+		};
 		document.addEventListener("visibilitychange", onVisibility);
 		document.addEventListener("uph-mcp-branding-changed", invalidate);
 		const boot = globalThis.__UPH_TOOL_CALL_ICONS__;
 		delete globalThis.__UPH_TOOL_CALL_ICONS__;
-		const warming = Array.isArray(boot) ? setGroups(boot, isDarkMode(ctx, document.documentElement)) : [];
-		const ready = warming.length ? new Promise(resolve => {
-			const timer = setTimeout(resolve, 80);
-			void Promise.allSettled(warming).then(() => { clearTimeout(timer); resolve(); });
-		}) : undefined;
-		if (ready) void ready.then(() => refresh(true));
-		else void refresh(true);
+		const warming = setGroups(Array.isArray(boot) ? boot : [], isDarkMode(ctx, document.documentElement),
+			!!document.querySelector?.(mcpRowSelector));
 		const dispose = () => {
 			disposed = true;
 			request?.abort();
 			request = undefined;
-			clearInterval(timer);
 			document.removeEventListener("visibilitychange", onVisibility);
 			document.removeEventListener("uph-mcp-branding-changed", invalidate);
 			labels.dispose();
 			style.remove();
 		};
-		dispose.ready = ready;
+		dispose.ready = Promise.allSettled(warming);
 		return dispose;
 	}

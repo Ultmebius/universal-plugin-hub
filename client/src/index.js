@@ -132,16 +132,8 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 
 	function apply(ctx) {
 		ctx.effect?.(ensureCss, "universal-plugin-hub: styles");
-		const bootArtwork = readCatalogArtworkSeed(SESSION_STORE.activeSourceId || globalThis.__UPH_CATALOG_ARTWORK__?.sourceId);
-		const dark = isDarkMode(ctx);
-		void warmCatalogImages(Object.values(bootArtwork?.icons || {}).slice(0, 32).map(icon => (dark && icon?.dark) || icon?.src));
-		let iconsReady;
-		ctx.effect?.(() => {
-			const dispose = installToolCallIcons(ctx);
-			iconsReady = dispose.ready;
-			return dispose;
-		}, "universal-plugin-hub: tool call icons");
 		ctx.effect?.(() => installAtPlugins(ctx), "universal-plugin-hub: @ plugins");
+		ctx.effect?.(() => installToolCallIcons(ctx), "universal-plugin-hub: tool call icons");
 		ctx.slots.inject("sidebar.panellist", () => ctx.slots.register({
 			name: "sidebar.panellist",
 			id: "universal-plugin-hub",
@@ -153,7 +145,6 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			name: "main",
 			key: "universal-plugin-hub",
 		}, () => h(Section, { ctx })));
-		return iconsReady;
 	}
 
 	exports.name = name;

@@ -132,6 +132,7 @@
 
 	function watchEasyRewriteBubbles(publish) {
 		const entries = new Map();
+		const watchedBubbles = new WeakSet();
 		let nextId = 0;
 
 		function collect(root, bubbles) {
@@ -143,6 +144,10 @@
 		function update(bubbles) {
 			let changed = false;
 			for (const bubble of bubbles) {
+				if (bubble.isConnected && !watchedBubbles.has(bubble)) {
+					observer.observe(bubble, { subtree: true, characterData: true });
+					watchedBubbles.add(bubble);
+				}
 				const previous = entries.get(bubble);
 				const original = bubble.firstChild;
 				if (bubble.isConnected && original && !original.nextSibling &&
@@ -180,7 +185,7 @@
 			}
 			update(bubbles);
 		});
-		observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+		observer.observe(document.body, { subtree: true, childList: true });
 		update(document.querySelectorAll(EASY_REWRITE_BUBBLE));
 		return () => {
 			observer.disconnect();

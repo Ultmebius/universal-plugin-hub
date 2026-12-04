@@ -8,7 +8,7 @@
  * agents.
  */
 import { existsSync, lstatSync, mkdirSync, rmSync, readFileSync, writeFileSync, renameSync, readdirSync, copyFileSync, statSync, accessSync, constants as fsConstants } from 'node:fs'
-import { copyFile, lstat, readdir, readlink, stat, symlink, unlink } from 'node:fs/promises'
+import { copyFile, lstat, readdir, readFile, readlink, stat, symlink, unlink } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { dirname, join, basename, isAbsolute, resolve, extname, delimiter, sep } from 'node:path'
 import { execFile, execFileSync } from 'node:child_process'
@@ -18,10 +18,6 @@ import { homedir } from 'node:os'
 import { setImmediate as yieldToHost, setTimeout as delay } from 'node:timers/promises'
 import semver from 'semver'
 import * as yaml from 'js-yaml'
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
-import { ErrorCode } from '@modelcontextprotocol/sdk/types.js'
 import { installedDir, pluginDataDir, compiledHooksPath, marketRoot, readState, writeState, slugify, dshHome, dshSkillsDir, safeRmDir, removeManagedDir, quarantineFileToTrash, sourceCacheDir, trashRoot, isSameOrInsidePath } from './store.js'
 import { materializePlugin, pullSource, sourceRepositoryDir, normalizeRemotePluginSource, remoteCheckoutDir, pluginPath } from './market.js'
 import { copyDir, copyDirAsync, normalizeVersion, listSkills, listAgents, listPrompts, listConnectors, listHooks, listLspServers, readPluginManifest, readPluginShortDescription, formatDisplayName, invalidateParserCaches, invalidateMarketplaceCache, readMarketplace, connectorTransport, isRemoteTransportName, PLUGIN_RUNTIME_ENV_KEYS, hasUnresolvedVarPlaceholder, isDotRelativePath, expandPluginVars, resolvePluginCommand, resolvePluginCwd, resolvePluginSpecPath, resolveConnectorDisplay, resolvePluginCommandEntries, compileResolvedHooks, mergeManifestWithRow, MARKETPLACE_COMPONENT_KEYS } from './parser.js'
@@ -2169,6 +2165,12 @@ export async function queryStdioToolsList(cmd, args, extraEnv = {}, options = {}
   if (externalSignal?.aborted) {
     return { tools: [], error: 'MCP 探测已取消' }
   }
+  const [{ Client }, { StdioClientTransport }, { ErrorCode }] = await Promise.all([
+    import('@modelcontextprotocol/sdk/client/index.js'),
+    import('@modelcontextprotocol/sdk/client/stdio.js'),
+    import('@modelcontextprotocol/sdk/types.js'),
+  ])
+  if (externalSignal?.aborted) return { tools: [], error: 'MCP 探测已取消' }
   // Windows treats env names case-insensitively. Normalize before merging so
   // an explicit Path/PATH overrides both the parent and the SDK default.
   const env = process.platform === 'win32'
@@ -2247,7 +2249,15 @@ async function connectHttpAndFetchTools(
   const timeoutSignal = AbortSignal.timeout(timeout)
   const signal = externalSignal ? AbortSignal.any([timeoutSignal, externalSignal]) : timeoutSignal
   let transport
+  let requestTimeoutCode
   try {
+    const [{ Client }, { StreamableHTTPClientTransport }, { ErrorCode }] = await Promise.all([
+      import('@modelcontextprotocol/sdk/client/index.js'),
+      import('@modelcontextprotocol/sdk/client/streamableHttp.js'),
+      import('@modelcontextprotocol/sdk/types.js'),
+    ])
+    requestTimeoutCode = ErrorCode.RequestTimeout
+    signal.throwIfAborted()
     transport = new StreamableHTTPClientTransport(new URL(url), {
       requestInit: { headers: headers || {} },
       ...(authProvider ? { authProvider } : {}),
@@ -2264,7 +2274,7 @@ async function connectHttpAndFetchTools(
     const authExpired = !!authProvider && !signal.aborted && (error?.oauthAuthRequired === true || isOAuthExpiredError(error))
     const message = externalSignal?.aborted
       ? 'MCP 探测已取消'
-      : timeoutSignal.aborted || error?.code === ErrorCode.RequestTimeout || error?.name === 'TimeoutError'
+      : timeoutSignal.aborted || (requestTimeoutCode !== undefined && error?.code === requestTimeoutCode) || error?.name === 'TimeoutError'
         ? `连接或解析 MCP 工具超时（${timeout / 1000} 秒）`
         : authExpired
           ? OAUTH_EXPIRED_MESSAGE
@@ -2559,7 +2569,7 @@ export async function syncPluginSkillsToDsh(pluginName, shouldSync = () => true,
   const synced = []
   if (repairOnly) {
     for (const item of candidates) {
-      if (await replaceManagedDir(item.srcSkillDir, item.destSkillDir, keepExisting, true, { allowTrash: true })) {
+      if (await replaceManagedDirAsync(item.srcSkillDir, item.destSkillDir, keepExisting, true, { allowTrash: true })) {
         synced.push(item.name)
       }
       await yieldToHost()
@@ -2577,22 +2587,30 @@ export async function syncPluginSkillsToDsh(pluginName, shouldSync = () => true,
   return synced
 }
 
-function hasMatchingSkillCopy(source, destination) {
+async function hasMatchingSkillCopy(source, destination) {
   try {
     // A link must still be repaired, even if its target currently matches.
-    if (!lstatSync(destination, { throwIfNoEntry: false })?.isDirectory()) return false
-    const entries = readdirSync(source, { withFileTypes: true })
-    const existing = new Map(readdirSync(destination, { withFileTypes: true }).map(entry => [entry.name, entry]))
+    if (!(await lstat(destination)).isDirectory()) return false
+    const [entries, copies] = await Promise.all([source, destination].map(path => readdir(path, { withFileTypes: true })))
+    const existing = new Map(copies.map(entry => [entry.name, entry]))
     if (entries.length !== existing.size) return false
-    return entries.every(entry => {
+    for (const entry of entries) {
       const other = existing.get(entry.name)
       const from = join(source, entry.name)
       const to = join(destination, entry.name)
-      if (entry.isDirectory()) return other?.isDirectory() && hasMatchingSkillCopy(from, to)
+      if (entry.isDirectory()) {
+        if (!other?.isDirectory() || !(await hasMatchingSkillCopy(from, to))) return false
+        continue
+      }
       if (!entry.isFile() || !other?.isFile()) return false
-      if (process.platform !== 'win32' && (statSync(from).mode & 0o777) !== (statSync(to).mode & 0o777)) return false
-      return readFileSync(from).equals(readFileSync(to))
-    })
+      if (process.platform !== 'win32') {
+        const [sourceStat, copyStat] = await Promise.all([stat(from), stat(to)])
+        if ((sourceStat.mode & 0o777) !== (copyStat.mode & 0o777)) return false
+      }
+      const [original, copy] = await Promise.all([readFile(from), readFile(to)])
+      if (!original.equals(copy)) return false
+    }
+    return true
   } catch {
     return false
   }
@@ -2666,16 +2684,6 @@ async function retryManagedDirOperation(operation, destination) {
 
 export async function removeManagedDirAsync(dir, options) {
   return retryManagedDirOperation(() => removeManagedDir(dir, options), dir)
-}
-
-function replaceManagedDir(from, to, keepExisting, repairOnly = false, { allowTrash = false } = {}) {
-  return retryManagedDirOperation(() => {
-    if (keepExisting?.(to)) return false
-    if (repairOnly && hasMatchingSkillCopy(from, to)) return true
-    removeManagedDir(to, { allowTrash })
-    copyDir(from, to)
-    return true
-  }, to)
 }
 
 async function clearDirContentsBestEffort(dir) {
@@ -2773,7 +2781,10 @@ async function syncDirInPlaceAsync(from, to, { excludeNames = null } = {}) {
 export async function replaceManagedDirAsync(from, to, keepExisting, repairOnly = false, { allowTrash = false, deferCleanup = false, excludeNames = null, inPlaceFallback = false } = {}) {
   return retryManagedDirOperation(async () => {
     if (keepExisting?.(to)) return false
-    if (repairOnly && hasMatchingSkillCopy(from, to)) return true
+    if (repairOnly) {
+      if (await hasMatchingSkillCopy(from, to)) return true
+      if (keepExisting?.(to)) return false
+    }
     try {
       removeManagedDir(to, { allowTrash, deferCleanup })
     } catch (err) {

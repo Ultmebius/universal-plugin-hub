@@ -191,7 +191,7 @@
 				if (Math.max(previous?.updatedAt || 0, readCatalogBootArtwork(sourceId)?.updatedAt || 0) > updatedAt) return;
 				// A browser preview can outlive its server cache. Once the host
 				// answers, only host snapshots may reject an older response.
-				if (seed?.updatedAt > updatedAt) removeCatalogArtworkHead(sourceId, seed.updatedAt);
+				if (!snapshot.pending && seed?.updatedAt > updatedAt) removeCatalogArtworkHead(sourceId, seed.updatedAt);
 				if (publishTimer !== undefined) clearTimeout(publishTimer);
 				const status = snapshot.pending ? snapshot.pendingNames?.join("\0") ?? true : false;
 				const value = sameRevision && previous.status === status ? previous : { ...snapshot, icons, sourceId, status };
@@ -215,7 +215,22 @@
 		const snapshot = current?.sourceId === sourceId && (current.updatedAt || 0) >= (shared?.updatedAt || 0) ? current : shared;
 		const pendingNames = useMemo(() => snapshot?.pendingNames && new Set(snapshot.pendingNames), [snapshot?.pendingNames]);
 		const pending = failedSource !== sourceId && (snapshot && !snapshot.partial ? (!!snapshot.pending && (pendingNames || true)) : true);
-		return { icons: snapshot?.icons || seed?.icons, ready: !!snapshot && !snapshot.partial && !snapshot.pending, pending, updatedAt: snapshot?.updatedAt };
+		const icons = useMemo(() => {
+			if (!snapshot) return seed?.icons;
+			if ((!snapshot.pending && !snapshot.partial) || !seed?.icons) return snapshot.icons;
+			return { ...seed.icons, ...snapshot.icons };
+		}, [seed, snapshot]);
+		return { icons, ready: !!snapshot && !snapshot.partial && !snapshot.pending, pending, updatedAt: snapshot?.updatedAt };
+	}
+
+	function useCatalogOpeningWindow(sourceId) {
+		const [visit, setVisit] = useState(null);
+		useEffect(() => {
+			if (!sourceId) return;
+			const timer = setTimeout(() => setVisit(sourceId), 700);
+			return () => clearTimeout(timer);
+		}, [sourceId]);
+		return !!sourceId && visit !== sourceId;
 	}
 
 	function CatalogArtworkSubscription({ sourceId, rows, lastScroll, onChange }) {

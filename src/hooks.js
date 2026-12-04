@@ -491,8 +491,9 @@ function computeHooksStamp(state) {
   for (const rec of plugins) {
     if (!rec?.name || rec.name === 'user-mcp' || rec.enabled === false) continue
     const compiledFile = compiledHooksPath(rec.name)
-    parts.push(`${rec.name}=${statSignature(compiledFile)}`)
-    if (!existsSync(compiledFile)) {
+    const compiledSignature = statSignature(compiledFile)
+    parts.push(`${rec.name}=${compiledSignature}`)
+    if (compiledSignature === 'missing') {
       const target = installedDir(rec.name)
       parts.push(statSignature(join(target, 'hooks', 'hooks.json')))
       parts.push(statSignature(join(target, '.claude-plugin', 'plugin.json')))

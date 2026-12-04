@@ -136,7 +136,9 @@ test('R3: Playwright brand icon is the vector masks SVG and matches across list,
   const context = { URL };
   vm.runInNewContext(clientSource.slice(brandStart, brandEnd) + '\nglobalThis.BRAND_ICONS = BRAND_ICONS; globalThis.getPluginIconCandidates = getPluginIconCandidates;', context);
 
-  assert.ok(context.BRAND_ICONS.playwright && context.BRAND_ICONS.playwright.startsWith('data:image/svg+xml;base64,'), 'BRAND_ICONS.playwright must be a crisp vector SVG data URI');
+  const asset = JSON.parse(fs.readFileSync(new URL('../assets/plugin-brand-icons.json', import.meta.url), 'utf8')).playwright;
+  assert.match(asset, /^data:image\/svg\+xml;base64,/);
+  assert.match(context.BRAND_ICONS.playwright, /^\/universal-plugin-hub\/api\/brand-icon\?kind=plugin&name=playwright&v=[a-f0-9]+$/);
   const candidates = context.getPluginIconCandidates({ name: 'playwright' }, false);
   assert.equal(candidates[0], context.BRAND_ICONS.playwright, 'getPluginIconCandidates for playwright returns BRAND_ICONS.playwright');
 });

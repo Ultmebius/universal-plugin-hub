@@ -2,7 +2,7 @@
 		if (typeof document === "undefined" || !document.head) return;
 		const style = document.createElement("style");
 		style.id = "cpm-style";
-		style.textContent = CSS + CATALOG_FALLBACK_STYLE;
+		style.textContent = CSS + catalogFallbackStyle();
 		document.getElementById?.(style.id)?.remove();
 		document.head.append(style);
 		return () => style.remove();

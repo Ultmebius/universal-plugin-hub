@@ -13,6 +13,7 @@ import {
 import { ensureSourceCloned, pullSource, safeSegment, materializePlugin } from './market.js'
 import { readMarketplace, readMarketplaceName, pluginDetail, invalidateMarketplaceCache, resolveMarketplacePluginDir } from './parser.js'
 import { getOrFetchIcon, readLocalIconCached, invalidateLocalIconCache } from './icons.js'
+import { readBrandIcon } from './brand-artwork.js'
 import { ARTWORK_FORMAT, discardMarketplaceArtwork, markMarketplaceArtworkChanged, openingMarketplaceArtwork, prepareMarketplaceArtwork, startupMarketplaceArtwork, visibleMarketplaceArtwork } from './catalog-artwork.js'
 import {
   installPlugin, uninstallPlugin, togglePlugin, updatePlugin, installedDetails, installedPluginDetail, isScanDirRegistered, toolCallIconGroups,
@@ -238,6 +239,13 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
 
   try {
     // ── icon local cache & proxy ─────────────────────────────────────────
+    if (method === 'GET' && path === '/brand-icon') {
+      const icon = await readBrandIcon(url.searchParams.get('kind'), url.searchParams.get('name'), url.searchParams.get('v'))
+      if (!icon) return sendJson(res, 404, { error: 'Brand icon not found' })
+      return sendIconResponse(req, res, { ...icon,
+        cacheControl: icon.immutable ? 'public, max-age=31536000, immutable' : 'public, max-age=0, must-revalidate' })
+    }
+
     if (method === 'GET' && path === '/icon') {
       const targetUrl = url.searchParams.get('u')
       if (!targetUrl) return sendJson(res, 400, { error: 'missing u parameter' })

@@ -258,7 +258,7 @@ test('only successful ownership mutations invalidate chat branding', async () =>
   assert.deepEqual(events, ['uph-mcp-branding-changed'])
 })
 
-test('chat branding is ready before the first row and survives switching chats', async () => {
+test('chat branding loads on demand, survives switching chats, and reuses boot artwork', async () => {
   const source = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
   const start = source.indexOf('\tconst TOOL_CALL_ROW =')
   const end = source.indexOf('\tfunction Section(', start)
@@ -270,8 +270,9 @@ test('chat branding is ready before the first row and survives switching chats',
     remove() { this.removed = true },
   }
   const icon = 'data:image/png;base64,AAAA'
-  let refresh, onRows
+  let onRows
   let visible = false
+  let visibleRows = []
   let requests = 0
   const decoded = []
   const listeners = new Map()
@@ -310,46 +311,47 @@ test('chat branding is ready before the first row and survives switching chats',
       createElement: () => style,
       head: { append() {} },
       querySelector: () => visible ? {} : null,
-      querySelectorAll: () => [],
+      querySelectorAll: () => visible ? visibleRows : [],
       addEventListener(type, fn) { listeners.set(type, fn) },
       removeEventListener(type) { listeners.delete(type) },
     },
-    setInterval(fn) { refresh = fn; return 1 },
-    clearInterval() {},
+    setInterval() { assert.fail('chat branding must not poll') },
   }
   const cssStart = source.indexOf('\tconst ICON_SHAPE_CSS =')
   const cssEnd = source.indexOf('\tconst CSS =', cssStart)
   const code = source.slice(cssStart, cssEnd) + source.slice(start, end) + '\ninstallToolCallIcons({})'
   const dispose = vm.runInNewContext(code, context)
   await new Promise(resolve => setImmediate(resolve))
-  assert.equal(requests, 1, 'prefetch branding before the first MCP row')
-  assert.deepEqual(decoded, [icon], 'warm up inline artwork only')
-  assert.ok(style.sheet.cssRules.some(rule => rule.includes(icon)))
-  await refresh()
-  assert.equal(requests, 1, 'skip periodic metadata work without MCP rows')
+  const invalidate = () => listeners.get('uph-mcp-branding-changed')()
+  assert.equal(requests, 0, 'no requests before an MCP row exists')
+  assert.deepEqual(decoded, [], 'no decoding on a chat without MCP rows')
+  await invalidate()
+  assert.equal(requests, 0)
   visible = true
   const row = {
     nodeType: 1, isConnected: true, matches: () => true, querySelectorAll: () => [],
     getAttribute: () => 'mcp__slow__search', querySelector: () => null,
   }
+  const exaRow = { ...row, getAttribute: () => 'mcp__exa__search' }
+  visibleRows = [exaRow, row]
   onRows([{ target: {}, addedNodes: [row], removedNodes: [] }])
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(requests, 1)
   assert.ok(style.sheet.cssRules.some(rule => rule.includes(icon)))
   assert.deepEqual(decoded, [icon, 'slow'])
   visible = false
-  await refresh()
+  await invalidate()
   assert.equal(requests, 1)
   assert.ok(style.sheet.cssRules.some(rule => rule.includes(icon)), 'switching to an empty chat preserves ready styles')
   visible = true
   groups = [group('broken')]
-  await refresh()
+  await invalidate()
   finishSlowIcon()
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(style.sheet.cssRules.length, 0)
   assert.match(style.textContent, /uph-mcp-brand/)
   visible = false
-  await refresh()
+  await invalidate()
   assert.equal(requests, 2, 'refresh pauses after leaving the MCP conversation')
 
   let completeOldRequest, oldSignal
@@ -358,17 +360,17 @@ test('chat branding is ready before the first row and survives switching chats',
     return new Promise(resolve => { completeOldRequest = resolve })
   }
   visible = true
-  const oldRequest = refresh()
+  const oldRequest = invalidate()
   pending = undefined
   groups = []
-  listeners.get('uph-mcp-branding-changed')()
+  await invalidate()
   assert.equal(oldSignal.aborted, true)
   completeOldRequest({ groups: [group('exa')] })
   await oldRequest
   assert.equal(style.sheet.cssRules.length, 0, 'a superseded response cannot restore removed branding')
 
   groups = [group('transient')]
-  await refresh()
+  await invalidate()
   const transientRow = { ...row, getAttribute: () => 'mcp__transient__search' }
   const added = [{ target: {}, addedNodes: [transientRow], removedNodes: [] }]
   onRows(added)
@@ -389,19 +391,19 @@ test('chat branding is ready before the first row and survives switching chats',
     return entry
   })]
   decoded.length = 0
-  await refresh()
+  await invalidate()
   await new Promise(resolve => setImmediate(resolve))
-  assert.deepEqual(decoded, Array.from({ length: 12 }, (_, index) => `${icon}#${index}`),
-    'startup work is bounded by icon count and encoded size')
+  assert.deepEqual(decoded, [], 'ordinary refreshes do not decode unused artwork')
   dispose()
   assert.equal(listeners.size, 0)
   assert.equal(style.removed, true)
 
   // Restoring an old chat on a cold renderer must not wait for the branding API.
-  context.__UPH_TOOL_CALL_ICONS__ = [group('exa')]
+  context.__UPH_TOOL_CALL_ICONS__ = [group('exa'), oversized]
   context.setTimeout = setTimeout
   context.clearTimeout = clearTimeout
   decoded.length = 0
+  visibleRows = [exaRow]
   pending = signal => new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
   const coldStart = vm.runInNewContext(code, { ...context })
   await coldStart.ready

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, openSync, readFileSync, readSync } from 'node:fs'
+import { closeSync, openSync, readSync } from 'node:fs'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
@@ -8,6 +8,7 @@ import { marketplaceArtworkRevision, readMarketplace, readMarketplaceIconRows } 
 import { cachedWebsiteArtwork, isArtworkWebsite, readPublicArtwork, readWebsiteArtwork } from './website-artwork.js'
 import { safeSegment } from './market.js'
 import { marketRoot, readState, sourceCacheDir } from './store.js'
+import { loadVerifiedBrands } from './brand-artwork.js'
 
 const artworkJobs = new Map()
 const artworkCache = new Map()
@@ -17,10 +18,7 @@ const INLINE_BUDGET = 8 * 1024 * 1024
 const STARTUP_BUDGET = 128 * 1024
 const ARTWORK_RETRY_MS = 6 * 60 * 60 * 1000
 const OPENING_CARD_COUNT = 24
-const OPENING_WAIT_MS = 2600
-const brandFile = new URL('../assets/catalog-brand-artwork.json', import.meta.url)
-const verifiedBrandArt = new Map(Object.values(JSON.parse(readFileSync(brandFile, 'utf8')))
-  .flatMap(brand => brand.names.map(name => [name, brand])))
+const OPENING_WAIT_MS = 1100
 const remoteQueue = []
 let remoteActive = 0
 
@@ -93,11 +91,6 @@ function firstMarketSource() {
   }
 }
 
-export function warmStartupMarketplaceArtwork() {
-  const sourceId = firstMarketSource()
-  if (sourceId) return prepareMarketplaceArtwork(sourceId)
-}
-
 export function startupMarketplaceArtwork(sourceId = firstMarketSource()) {
   if (!sourceId) return null
   const cached = artworkCache.get(sourceId)
@@ -148,6 +141,10 @@ async function buildArtwork(sourceId, job) {
   let cached = artworkCache.get(sourceId)
   if (!cached) {
     cached = await readSavedArtwork(file)
+    if (cached && !job.obsolete && !job.rebuild) {
+      job.showLocal(cached)
+      if (cached.retryAfter > Date.now()) job.showOpening(cached)
+    }
     if (cached && !job.obsolete) await retireLegacyArtwork(sourceId)
   }
   const rows = readMarketplace(sourceId, undefined, { compactCatalog: true })
@@ -159,6 +156,7 @@ async function buildArtwork(sourceId, job) {
     return setLru(artworkCache, ARTWORK_CACHE_LIMIT, sourceId, cached)
   }
   const installedNames = new Set(readState().plugins.map(plugin => plugin.name))
+  const verifiedBrandArt = await loadVerifiedBrands()
   const sorted = [...rows].sort((a, b) => Number(installedNames.has(b.name)) - Number(installedNames.has(a.name))
     || (a.displayName || a.name).localeCompare(b.displayName || b.name))
   const firstCards = new Set(sorted.slice(0, OPENING_CARD_COUNT).map(row => row.name))
@@ -174,11 +172,27 @@ async function buildArtwork(sourceId, job) {
     remaining += previousBytes - bytes
     icons[name] = preview
   }
+  let current = cached
+  const publish = (retryAfter) => {
+    const names = Object.keys(icons)
+    const unchanged = current?.format === ARTWORK_FORMAT && current.fingerprint === fingerprint && Object.keys(current.icons).length === names.length && names.every(name => {
+      const before = current.icons[name], after = icons[name]
+      return before?.src === after.src && before.dark === after.dark && before.publisher === after.publisher
+        && before.product === after.product && before.website === after.website
+    })
+    const artwork = { format: ARTWORK_FORMAT, fingerprint, revision: unchanged ? current.revision : randomUUID(),
+      updatedAt: unchanged ? current.updatedAt : Math.max(Date.now(), (current?.updatedAt || 0) + 1), icons: { ...icons }, identities,
+      head: unchanged ? current.head : makeStartupPreview(sorted, icons), scannedRevision, retryAfter }
+    current = job.latest = setLru(artworkCache, ARTWORK_CACHE_LIMIT, sourceId, artwork)
+    return current
+  }
   // Keep disk and image inspection out of the handlers serving the list.
-  for (let offset = 0; offset < sorted.length; offset += 20) {
+  for (let offset = 0; offset < sorted.length;) {
     await setImmediate()
     if (job.obsolete) break
-    const batch = sorted.slice(offset, offset + 20)
+    const first = offset === 0
+    const batch = sorted.slice(offset, offset + (first ? OPENING_CARD_COUNT : 20))
+    offset += batch.length
     const rowsByName = new Map(batch.map(row => [row.name, row]))
     for (const item of readMarketplaceIconRows(sourceId, new Set(rowsByName.keys()))) {
       const identity = artworkIdentity(rowsByName.get(item.name))
@@ -219,25 +233,14 @@ async function buildArtwork(sourceId, job) {
           priority: (item.staleCheckout ? 2 : 0) + (installedNames.has(item.name) ? 1 : 0) })
       }
     }
+    if (first && !cached && offset < sorted.length && Object.keys(icons).length) {
+      job.showLocal(publish(0))
+    }
   }
   if (job.obsolete) return cached || { icons: {} }
   const loadRemote = async (url) => {
     if (!isRepositoryArtworkUrl(url)) return readPublicArtwork(url, undefined, { save: true })
     try { return compactWebsiteArtwork((await getOrFetchIcon(url, { refresh: job.rebuild })).buffer) } catch { return null }
-  }
-  let current = cached
-  const publish = (retryAfter) => {
-    const names = Object.keys(icons)
-    const unchanged = current?.format === ARTWORK_FORMAT && current.fingerprint === fingerprint && Object.keys(current.icons).length === names.length && names.every(name => {
-      const before = current.icons[name], after = icons[name]
-      return before?.src === after.src && before.dark === after.dark && before.publisher === after.publisher
-        && before.product === after.product && before.website === after.website
-    })
-    const artwork = { format: ARTWORK_FORMAT, fingerprint, revision: unchanged ? current.revision : randomUUID(),
-      updatedAt: unchanged ? current.updatedAt : Math.max(Date.now(), (current?.updatedAt || 0) + 1), icons: { ...icons }, identities,
-      head: unchanged ? current.head : makeStartupPreview(sorted, icons), scannedRevision, retryAfter }
-    current = job.latest = setLru(artworkCache, ARTWORK_CACHE_LIMIT, sourceId, artwork)
-    return current
   }
   const local = publish(remote.length ? 0 : Date.now() + ARTWORK_RETRY_MS)
   job.remote = remote.length > 0
@@ -250,6 +253,8 @@ async function buildArtwork(sourceId, job) {
       && cached.icons[name]?.src === icon.src)
   }).map(item => item.name))
   job.showLocal(local)
+  let openingRemaining = remote.filter(item => item.first).length
+  if (!openingRemaining) job.showOpening(local)
   let pendingWrite = Promise.resolve()
   const persist = (snapshot) => {
     pendingWrite = pendingWrite.then(async () => {
@@ -265,15 +270,10 @@ async function buildArtwork(sourceId, job) {
     })
     return pendingWrite
   }
-  await persist(local)
-  let openingRemaining = remote.filter(item => item.first).length
-  if (!openingRemaining) job.showOpening(local)
-  if (!remote.length || job.obsolete) return local
-  job.captureOpening = async () => {
-    if (job.obsolete || !job.remote) return current
-    const snapshot = publish(0)
-    if (snapshot.revision !== job.persisted?.revision) await persist(snapshot)
-    return snapshot
+  void persist(local)
+  if (!remote.length || job.obsolete) {
+    await pendingWrite
+    return local
   }
   remote.sort((a, b) => Number(b.first) - Number(a.first) || b.priority - a.priority)
   let lastPublish = Date.now()
@@ -340,8 +340,7 @@ export async function visibleMarketplaceArtwork(sourceId) {
   const cached = artworkCache.get(sourceId)
   if (!artworkJobs.has(sourceId) && cached?.scannedRevision === marketplaceArtworkRevision(sourceId) && cached.retryAfter > Date.now()) return cached
   const job = artworkJob(sourceId)
-  // The first snapshot needs the set of items still being resolved. Sending
-  // the disk snapshot before that scan makes the client wait for another poll.
+  // Paint saved artwork while the scan identifies the remaining work.
   const artwork = job.latest || await job.local || cached
   const pending = artworkJobs.get(sourceId) === job && job.remote !== false
   return { ...artwork, pending, ...(pending && job.pendingNames ? { pendingNames: [...job.pendingNames] } : {}) }
@@ -353,7 +352,7 @@ export async function openingMarketplaceArtwork(sourceId) {
   const job = artworkJob(sourceId)
   let deadline
   const timeout = new Promise(resolve => {
-    deadline = setTimeout(() => resolve(job.captureOpening?.() || job.persisted || cached), OPENING_WAIT_MS)
+    deadline = setTimeout(() => resolve(job.latest || job.persisted || cached), OPENING_WAIT_MS)
   })
   try { return await Promise.race([job.opening, timeout]) } finally { clearTimeout(deadline) }
 }

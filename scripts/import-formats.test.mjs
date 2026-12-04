@@ -33,18 +33,21 @@ function codex(dir, name, extra = {}) {
 
 test('DSH Hub import formats', async (t) => {
   try {
-    await t.test('startup retry cannot recreate a disabled skill', { skip: process.platform !== 'win32' }, async t => {
+    await t.test('startup retry cannot recreate a disabled skill', { skip: process.platform !== 'win32', timeout: 5000 }, async t => {
       const name = 'retry-skill'
       skill(join(installedDir(name), 'skills', name), name)
       const state = readState()
       state.plugins.push({ name, enabled: true })
       writeState(state)
       const destination = join(dshSkillsDir(), name)
-      const mkdir = fs.mkdirSync
+      const mkdir = fs.promises.mkdir
       let retried = false
-      const replacement = t.mock.method(fs, 'mkdirSync', (path, options) => {
+      let signalRetry
+      const retry = new Promise(resolve => { signalRetry = resolve })
+      const replacement = t.mock.method(fs.promises, 'mkdir', async (path, options) => {
         if (path === destination && !retried) {
           retried = true
+          signalRetry()
           throw Object.assign(new Error('directory pending deletion'), { code: 'EPERM', syscall: 'mkdir', path })
         }
         return mkdir(path, options)
@@ -52,7 +55,7 @@ test('DSH Hub import formats', async (t) => {
       syncBuiltinESMExports()
       try {
         const startup = syncAllInstalledSkillsToDsh()
-        assert.equal(retried, true)
+        await retry
         await togglePlugin(name, false)
         await startup
         assert.equal(existsSync(destination), false)

@@ -1,5 +1,11 @@
 	// ────────────────────────────── Root App ──────────────────────────────
 	function MarketApp({ ctx }) {
+		if (!SESSION_STORE.state) {
+			SESSION_STORE.state = loadCachedState();
+			SESSION_STORE.rows = loadCachedRows();
+			SESSION_STORE.seenPluginUpdates = loadSeenPluginUpdates();
+			SESSION_STORE.activeSourceId ||= SESSION_STORE.state.sources[0]?.id || "";
+		}
 		const rootRef = useRef(null);
 		usePanelHorizontalInsets(rootRef);
 		const getEffectiveTheme = useCallback(() => {
@@ -354,38 +360,39 @@
 			return entry.promise;
 		}, []);
 
-		// Read cached catalogs immediately, then update Git sources in the background.
 		const addedGitSourceIds = useRef(new Set());
-		// Markets added in this panel already returned their catalog. Keep them
-		// out of the startup refresh, which also pulls Git.
-		const sourcesToWarm = (state.sources || []).filter((source) => !source.virtual && !addedGitSourceIds.current.has(source.id));
-		const sourceIdsKey = sourcesToWarm.map((s) => s.id).sort().join(",");
+		const installedSourceIds = new Set((state.plugins || []).map(plugin => plugin.sourceId));
+		const backgroundSourceIds = (state.sources || [])
+			.filter(source => !source.virtual && source.id !== "local" && !addedGitSourceIds.current.has(source.id)
+				&& (source.id === activeSourceId || installedSourceIds.has(source.id)))
+			.map(source => source.id);
+		const backgroundSourcesKey = JSON.stringify(backgroundSourceIds);
 		useEffect(() => {
-			if (sourcesToWarm.length === 0) return;
+			if (view.type !== "browse" || !activeSourceId) return;
+			const ids = JSON.parse(backgroundSourcesKey);
+			if (!ids.length) return;
+			const checkedAt = SESSION_STORE.marketRefreshTimes ||= new Map();
+			const cooldown = 5 * 60_000;
 			let isMounted = true;
-			(async () => {
-				await Promise.allSettled(sourcesToWarm.map(async (s) => {
-					const previous = SESSION_STORE.rows?.[s.id];
+			const timer = setTimeout(async () => {
+				const ordered = ids.includes(activeSourceId) ? [activeSourceId, ...ids.filter(id => id !== activeSourceId)] : ids;
+				for (const id of ordered) {
+					if (!isMounted || document.hidden) break;
+					if (Date.now() - (checkedAt.get(id) ?? -Infinity) < cooldown) continue;
+					const started = Date.now();
+					checkedAt.set(id, started);
 					try {
-						const res = await loadMarketSource(s.id);
+						const res = await refreshMarketSource(id);
 						if (isMounted && Array.isArray(res?.plugins)) {
-							setRows((prev) => prev?.[s.id] === previous ? { ...prev, [s.id]: res.plugins } : prev);
+							setRows(prev => ({ ...prev, [id]: res.plugins }));
 						}
-					} catch {}
-				}));
-				for (const s of sourcesToWarm) {
-					if (!isMounted) break;
-					if (s.id === "local") continue;
-					try {
-						const res = await refreshMarketSource(s.id);
-						if (isMounted && res && Array.isArray(res.plugins)) {
-							setRows((prev) => ({ ...(prev || {}), [s.id]: res.plugins }));
-						}
-					} catch {}
+					} catch {} finally {
+						if (!isMounted && checkedAt.get(id) === started) checkedAt.delete(id);
+					}
 				}
-			})();
-			return () => { isMounted = false; };
-		}, [sourceIdsKey, loadMarketSource, refreshMarketSource]);
+			}, 1500);
+			return () => { isMounted = false; clearTimeout(timer); };
+		}, [activeSourceId, backgroundSourcesKey, view.type, refreshMarketSource, setRows]);
 
 		const onInstalled = useCallback(() => {
 			refreshState();

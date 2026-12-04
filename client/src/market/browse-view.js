@@ -1719,7 +1719,8 @@
 		const manageRecord = view.type === "manage" ? state.plugins.find(r => r.name === view.pluginName) : null;
 		const artworkDetailKey = view.type === "detail" ? currentDetailPlugin : manageRecord?.name;
 		const { icons: sourceArtwork, ready: artworkReady, pending: artworkPending, updatedAt: artworkUpdatedAt } = useCatalogArtwork(activeSourceId, rows?.[activeSourceId], lastCatalogScrollRef, artworkDetailKey);
-		useArtworkPaint(gridRef, JSON.stringify([activeSourceId, isDark]), marketGridOpen || (isSourceBrowse && activeSourceId === "skills-local"), visible.length);
+		const openingArtwork = useCatalogOpeningWindow(marketGridOpen && visible.length ? activeSourceId : null);
+		useArtworkPaint(gridRef, activeSourceId, isSourceBrowse && activeSourceId === "skills-local", visible.length);
 		useArtworkPaint(mcpGridRef, isDark, mcpsOpen, pluginMcpRows.length);
 		const [otherArtwork, setOtherArtwork] = useState(() => new Map());
 		const rememberOtherArtwork = useCallback((id, icons) => {
@@ -1984,7 +1985,8 @@
 				paged: pagedMarket,
 				iconPlugin: resolveMarketplaceIcon(plugin),
 				artwork: sourceArtwork?.[plugin.name],
-				artworkPending: artworkPending === true || artworkPending?.has?.(plugin.name),
+				artworkPending: openingArtwork && index < 24
+					&& (!!sourceArtwork?.[plugin.name] || artworkPending === true || artworkPending?.has?.(plugin.name)),
 				eagerIcon: index < 24,
 				installed: installedNames.has(plugin.name),
 				installing: installingNames.has(installKey),
@@ -1995,7 +1997,7 @@
 				onManage: onMarketManage,
 				onInstall: onMarketInstall,
 			});
-		}) : null, [marketGridOpen, pagedMarket, visible, sourceArtwork, artworkPending, resolveMarketplaceIcon, installedNames, installingNames, isDark, onMarketHover, onMarketLeave, onMarketOpen, onMarketManage, onMarketInstall]);
+		}) : null, [marketGridOpen, pagedMarket, visible, sourceArtwork, artworkPending, openingArtwork, resolveMarketplaceIcon, installedNames, installingNames, isDark, onMarketHover, onMarketLeave, onMarketOpen, onMarketManage, onMarketInstall]);
 		const updateInstalledPlugin = async (name) => {
 			const pending = updatingPluginsRef.current;
 			if (pending.has(name)) return;

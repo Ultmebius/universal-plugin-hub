@@ -25,6 +25,29 @@ const client = readFileSync(new URL('../client/client.js', import.meta.url), 'ut
 test('plugin icon parsing, delivery and caching', async (t) => {
   try {
     let localUrl
+    await t.test('versioned bundled brands serve the original bytes and support HTTP caching', async () => {
+      let handler
+      mountRoutes({ register(route) { handler = route.handler } })
+      const get = async (url, headers = {}) => {
+        const res = { writeHead(status, headers) { Object.assign(this, { status, headers }) }, end(body) { this.body = body } }
+        await handler({ method: 'GET', url, headers }, res)
+        return res
+      }
+      for (const [kind, name, asset] of [['plugin', 'playwright', 'plugin-brand-icons.json'], ['verified', 'Exa', 'catalog-brand-artwork.json']]) {
+        const data = readFileSync(new URL(`../assets/${asset}`, import.meta.url))
+        const entry = JSON.parse(data)[name]
+        const bytes = Buffer.from((entry.src || entry).split(',')[1], 'base64')
+        const version = createHash('sha256').update(data).digest('hex').slice(0, 16)
+        const path = `/universal-plugin-hub/api/brand-icon?kind=${kind}&name=${name}`
+        const current = await get(path + '&v=' + version)
+        assert.equal(current.status, 200)
+        assert.deepEqual(current.body, bytes)
+        assert.match(current.headers['Cache-Control'], /immutable/)
+        assert.equal((await get(path + '&v=' + version, { 'if-none-match': current.headers.ETag })).status, 304)
+        assert.match((await get(path + '&v=old')).headers['Cache-Control'], /must-revalidate/)
+      }
+      assert.equal((await get('/universal-plugin-hub/api/brand-icon?kind=plugin&name=__proto__')).status, 404)
+    })
     await t.test('Codex theme assets reach marketplace rows and the shared artwork snapshot', async () => {
       const dir = join(sourceCacheDir('icon-source'), 'plugins', 'example')
       write(join(dir, '.codex-plugin/plugin.json'), JSON.stringify({ name: 'example', interface: { logo: { light: './assets/light.svg', dark: './assets/dark.svg' } } }))

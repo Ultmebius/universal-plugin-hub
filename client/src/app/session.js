@@ -166,7 +166,6 @@
 		}, [rootRef]);
 	}
 
-	const cachedState = loadCachedState();
 	const SESSION_STORE = {
 		view: { type: "browse" },
 		sourceViews: {},
@@ -175,11 +174,11 @@
 		query: "",
 		installedFilterSources: new Set(),
 		showingUpdates: false,
-		seenPluginUpdates: loadSeenPluginUpdates(),
+		seenPluginUpdates: null,
 		sortBy: "default",
-		activeSourceId: cachedState.sources[0]?.id || "",
-		rows: loadCachedRows(),
-		state: cachedState,
+		activeSourceId: "",
+		rows: null,
+		state: null,
 		scrollTops: {},
 		tabsScrollLeft: null,
 		// Keep the server catalog available for the first render on return.

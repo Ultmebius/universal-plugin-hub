@@ -284,8 +284,9 @@
 .cpm-market-artwork > img:not(:nth-last-child(1 of img[data-ready])) {
 	opacity: 0;
 }
-:is(.cpm-grid, .cpm-mcp-overview) .cpm-card-icon[data-cpm-icon-pending] {
-	visibility: hidden;
+.cpm-market-artwork[data-cpm-icon-waiting]:not(:has(> img[data-ready])) {
+	background-image: none;
+	background-color: var(--cpm-tab-hover);
 }
 .cpm-card-body {
 	flex: 1 1 auto;
