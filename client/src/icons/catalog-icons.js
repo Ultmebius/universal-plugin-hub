@@ -1,13 +1,17 @@
 	const CATALOG_ARTWORK_HEAD_VERSION = 5;
 	const CATALOG_ARTWORK_FORMAT = 8;
 	const CATALOG_ARTWORK_HEAD = `cpm_catalog_artwork_head_v${CATALOG_ARTWORK_HEAD_VERSION}`;
+	const CATALOG_OPENING_TIMEOUT = 2200;
+	const CATALOG_ICON_RETRY = 5000;
 	const catalogArtwork = new Map();
 	const artworkRequests = new Map();
 	// The row array lives as long as the catalog in SESSION_STORE. Dropping
 	// or refreshing that catalog also releases its previously validated art.
-	let artworkByRows = new WeakMap();
+	const artworkByRows = new WeakMap();
+	const artworkSourceTokens = new Map();
 	const warmedCatalogImages = new Map();
 	const preparedCatalogScreens = new Map();
+	const preparingCatalogScreens = new Map();
 	let artworkStorageChecked = false;
 
 	function cleanCatalogArtworkStorage() {
@@ -58,10 +62,10 @@
 	}
 
 	function forgetCatalogArtwork(sourceId) {
-		artworkByRows = new WeakMap();
+		artworkSourceTokens.delete(sourceId);
 		catalogArtwork.delete(sourceId);
 		artworkRequests.delete(sourceId);
-		preparedCatalogScreens.delete(sourceId);
+		forgetPreparedCatalogScreen(sourceId);
 		removeCatalogArtworkHead(sourceId);
 		if (readCatalogBootArtwork(sourceId)) globalThis.__UPH_CATALOG_ARTWORK__ = null;
 	}
@@ -120,13 +124,15 @@
 		if (existing) return existing.ready;
 		const image = new Image();
 		image.src = src;
-		const ready = image.decode().then(() => markArtworkReady(image), () => false).then(valid => {
-			if (!valid && warmedCatalogImages.get(src)?.ready === ready) warmedCatalogImages.delete(src);
+		const entry = { image, decoded: false };
+		entry.ready = image.decode().then(() => markArtworkReady(image), () => false).then(valid => {
+			entry.decoded = valid;
+			if (!valid && warmedCatalogImages.get(src) === entry) warmedCatalogImages.delete(src);
 			return valid;
 		});
 		if (warmedCatalogImages.size >= 192) warmedCatalogImages.delete(warmedCatalogImages.keys().next().value);
-		warmedCatalogImages.set(src, { image, ready });
-		return ready;
+		warmedCatalogImages.set(src, entry);
+		return entry.ready;
 	}
 
 	function warmCatalogImages(assets) {
@@ -172,48 +178,95 @@
 		return screen?.isDark === isDark ? screen.icons : undefined;
 	}
 
+	function forgetPreparedCatalogScreen(sourceId) {
+		preparingCatalogScreens.delete(sourceId);
+		preparedCatalogScreens.delete(sourceId);
+	}
+
+	function mergeCatalogArtwork(seed, snapshot) {
+		if (!snapshot) return seed?.icons;
+		if ((!snapshot.pending && !snapshot.partial) || !seed?.icons) return snapshot.icons;
+		return { ...seed.icons, ...snapshot.icons };
+	}
+
+	function verifiedArtworkForRows(rows, sourceId) {
+		const entry = artworkByRows.get(rows);
+		return entry && entry.snapshot.sourceId === sourceId && entry.token === artworkSourceTokens.get(sourceId) ? entry : undefined;
+	}
+
+	async function withCatalogPreparation(task, controller = new AbortController()) {
+		const timer = setTimeout(() => controller.abort(new globalThis.DOMException("Catalog preparation timed out", "TimeoutError")), CATALOG_OPENING_TIMEOUT);
+		try {
+			return await task(controller.signal);
+		} finally {
+			clearTimeout(timer);
+		}
+	}
+
 	async function prepareCatalogScreen(sourceId, rows, isDark, signal) {
 		if (!rows.length || typeof Image !== "function" || typeof Image.prototype.decode !== "function") return;
 		const previous = readPreparedCatalogScreen(sourceId, isDark);
-		if (rows.every(plugin => previous?.has(plugin.name))) return;
+		const wanted = rows.map(plugin => ({ plugin, key: catalogIconIdentity(plugin) }));
+		const savedFor = ({ plugin, key }) => {
+			const entry = previous?.get(plugin.name);
+			return entry?.key === key ? entry : undefined;
+		};
+		if (wanted.every(row => savedFor(row)?.src)) return;
 		const seed = readCatalogArtworkSeed(sourceId);
 		let snapshot = catalogArtwork.get(sourceId);
-		const missing = rows.some(({ name }) => !previous?.has(name) && !snapshot?.icons?.[name]
-			&& !seed?.icons?.[name] && !seed?.fallbackNames?.includes(name));
-		if (missing && (!snapshot || snapshot.partial || snapshot.scanning)) {
-			const opening = await loadCatalogOpeningArtwork(sourceId, isDark, signal);
-			if (opening) snapshot = rememberCatalogArtwork(sourceId, { ...opening, partial: true });
-		}
-		const icons = { ...seed?.icons, ...snapshot?.icons };
-		const selected = new Map(previous);
-		let stop;
-		const limit = new Promise(resolve => {
-			stop = resolve;
-			if (signal.aborted) resolve();
-			else signal.addEventListener("abort", resolve, { once: true });
-		});
+		const attempt = {};
+		preparingCatalogScreens.set(sourceId, attempt);
 		try {
-			await Promise.race([limit, Promise.all(rows.map(async plugin => {
-				if (selected.has(plugin.name)) return;
-				for (const src of catalogImageCandidates(plugin, icons[plugin.name], isDark)) {
-					if (signal.aborted) break;
-					if (await warmCatalogImage(src)) {
-						selected.set(plugin.name, src);
-						return;
+			const missing = wanted.some(row => {
+				const { name } = row.plugin;
+				const cached = savedFor(row);
+				return !cached?.src && (!cached || Date.now() >= cached.retryAt) && !snapshot?.icons?.[name]
+					&& !seed?.icons?.[name] && !seed?.fallbackNames?.includes(name);
+			});
+			if (missing && (!snapshot || snapshot.partial || snapshot.pending)) {
+				const opening = await loadCatalogOpeningArtwork(sourceId, isDark, signal);
+				if (preparingCatalogScreens.get(sourceId) !== attempt) return;
+				snapshot = opening && !signal.aborted
+					? rememberCatalogArtwork(sourceId, { ...opening, partial: true })
+					: catalogArtwork.get(sourceId);
+			}
+			const icons = mergeCatalogArtwork(seed, snapshot);
+			const result = new Map(previous);
+			let stop;
+			const deadline = new Promise(resolve => {
+				stop = resolve;
+				if (signal.aborted) resolve();
+				else signal.addEventListener("abort", resolve, { once: true });
+			});
+			try {
+				await Promise.race([deadline, Promise.all(wanted.map(async row => {
+					const { plugin, key } = row;
+					const cached = savedFor(row);
+					if (cached?.src) return;
+					const candidates = catalogImageCandidates(plugin, icons?.[plugin.name], isDark);
+					const first = candidates[0];
+					if (cached && cached.first === first && Date.now() < cached.retryAt
+						&& !candidates.some(src => warmedCatalogImages.get(src)?.decoded)) return;
+					result.set(plugin.name, { key, src: null, first, retryAt: Date.now() + CATALOG_ICON_RETRY });
+					for (const src of candidates) {
+						if (signal.aborted) break;
+						if (await warmCatalogImage(src)) {
+							result.set(plugin.name, { key, src });
+							return;
+						}
 					}
-				}
-			}))]);
+				}))]);
+			} finally {
+				signal.removeEventListener("abort", stop);
+			}
+			if (preparingCatalogScreens.get(sourceId) !== attempt || (signal.aborted && signal.reason?.name !== "TimeoutError")) return;
+			// Take a snapshot so a decoder still running after the deadline cannot repaint a visible screen.
+			preparedCatalogScreens.delete(sourceId);
+			if (preparedCatalogScreens.size >= 16) preparedCatalogScreens.delete(preparedCatalogScreens.keys().next().value);
+			preparedCatalogScreens.set(sourceId, { isDark, icons: new Map(result) });
 		} finally {
-			signal.removeEventListener("abort", stop);
+			if (preparingCatalogScreens.get(sourceId) === attempt) preparingCatalogScreens.delete(sourceId);
 		}
-		if (signal.aborted && signal.reason?.name !== "TimeoutError") return;
-		// Every tile on the incoming screen gets either a decoded image or its
-		// final badge. Slow images may be tried again on an explicit refresh.
-		const result = new Map(previous);
-		for (const { name } of rows) result.set(name, selected.get(name) ?? null);
-		preparedCatalogScreens.delete(sourceId);
-		if (preparedCatalogScreens.size >= 16) preparedCatalogScreens.delete(preparedCatalogScreens.keys().next().value);
-		preparedCatalogScreens.set(sourceId, { isDark, icons: result });
 	}
 
 	function useCatalogArtwork(sourceId, rows, lastScroll, detailKey) {
@@ -222,16 +275,19 @@
 		const [failedSource, setFailedSource] = useState(null);
 		useEffect(() => {
 			if (!sourceId || sourceId === "skills-local" || (!Array.isArray(rows) && rows !== true)) return;
-			const verified = artworkByRows.get(rows);
+			const verified = verifiedArtworkForRows(rows, sourceId);
 			const recent = catalogArtwork.get(sourceId);
-			if (verified?.snapshot.sourceId === sourceId && verified.detailKey === detailKey
+			if (verified && verified.detailKey === detailKey
 				&& verified.expires > Date.now() && (!recent || recent === verified.snapshot)) return;
+			const token = artworkSourceTokens.get(sourceId) || {};
+			artworkSourceTokens.set(sourceId, token);
 			let active = true;
+			const isCurrent = () => active && artworkSourceTokens.get(sourceId) === token;
 			let publishTimer;
 			let pollTimer;
 			let failures = 0;
 			const requestPath = "/market/artwork?sourceId=" + encodeURIComponent(sourceId);
-			const cached = recent || (verified?.snapshot.sourceId === sourceId ? verified.snapshot : null);
+			const cached = recent || verified?.snapshot;
 			const request = cached?.revision && cached.status !== undefined && !cached.partial
 				? requestPath + "&revision=" + encodeURIComponent(cached.revision) : requestPath;
 			// Catalog revision changes get their own request. Scope the pending lookup
@@ -244,16 +300,16 @@
 				pending.promise.then(clear, clear);
 			}
 			const poll = (path, delay) => {
-				if (active) pollTimer = setTimeout(() => api(path).then(accept, retry), delay);
+				if (isCurrent()) pollTimer = setTimeout(() => { if (isCurrent()) void api(path).then(accept, retry); }, delay);
 			};
 			const retry = () => {
-				if (!active) return;
+				if (!isCurrent()) return;
 				failures++;
 				if (failures >= 2) setFailedSource(sourceId);
 				poll(requestPath, 2200);
 			};
 			const accept = (snapshot) => {
-				if (!active) return;
+				if (!isCurrent()) return;
 				if (snapshot?.format !== CATALOG_ARTWORK_FORMAT) return retry();
 				if (snapshot?.pending) {
 					const path = requestPath + "&revision=" + encodeURIComponent(snapshot.revision || "");
@@ -277,6 +333,7 @@
 				const status = snapshot.pending ? snapshot.pendingNames?.join("\0") ?? true : false;
 				const value = sameRevision && previous.status === status && previous.scanning === snapshot.scanning ? previous : { ...snapshot, icons, sourceId, status };
 				const publish = () => {
+					if (!isCurrent()) return;
 					const remaining = 180 - (Date.now() - (lastScroll?.current || 0));
 					if (remaining > 0) {
 						publishTimer = setTimeout(publish, remaining);
@@ -284,9 +341,9 @@
 					}
 					const latest = rememberCatalogArtwork(sourceId, value);
 					if (Array.isArray(rows) && !snapshot.pending && latest === value) {
-						artworkByRows.set(rows, { snapshot: latest, detailKey, expires: Date.now() + 5 * 60_000 });
+						artworkByRows.set(rows, { snapshot: latest, token, detailKey, expires: Date.now() + 5 * 60_000 });
 					}
-					const show = () => setCurrent(latest);
+					const show = () => setCurrent(previous => previous?.snapshot === latest && previous.rows === rows ? previous : { snapshot: latest, rows, token });
 					if (previous && typeof React.startTransition === "function") React.startTransition(show);
 					else show();
 				};
@@ -295,16 +352,13 @@
 			pending.promise.then(accept, retry);
 			return () => { active = false; clearTimeout(publishTimer); clearTimeout(pollTimer); };
 		}, [sourceId, rows, lastScroll, detailKey, seed]);
-		const verified = artworkByRows.get(rows)?.snapshot;
-		const shared = catalogArtwork.get(sourceId) || (verified?.sourceId === sourceId ? verified : null);
-		const snapshot = current?.sourceId === sourceId && (!shared || (current.updatedAt || 0) > (shared.updatedAt || 0)) ? current : shared;
+		const shared = catalogArtwork.get(sourceId) || verifiedArtworkForRows(rows, sourceId)?.snapshot;
+		const local = current && current.snapshot.sourceId === sourceId && current.rows === rows && current.token === artworkSourceTokens.get(sourceId)
+			? current.snapshot : undefined;
+		const snapshot = local && (!shared || (local.updatedAt || 0) > (shared.updatedAt || 0)) ? local : shared;
 		const pendingNames = useMemo(() => snapshot?.pendingNames && new Set(snapshot.pendingNames), [snapshot?.pendingNames]);
 		const pending = failedSource !== sourceId && (snapshot && !snapshot.partial ? (!!snapshot.pending && (pendingNames || true)) : true);
-		const icons = useMemo(() => {
-			if (!snapshot) return seed?.icons;
-			if ((!snapshot.pending && !snapshot.partial) || !seed?.icons) return snapshot.icons;
-			return { ...seed.icons, ...snapshot.icons };
-		}, [seed, snapshot]);
+		const icons = useMemo(() => mergeCatalogArtwork(seed, snapshot), [seed, snapshot]);
 		const seedIsCurrent = !snapshot || snapshot.updatedAt === seed?.updatedAt;
 		const fallbackNames = useMemo(() => new Set(seedIsCurrent ? seed?.fallbackNames : []), [seed, seedIsCurrent]);
 		return { icons, localReady: !!snapshot && !snapshot.partial && !snapshot.scanning, ready: !!snapshot && !snapshot.partial && !snapshot.pending, pending, fallbackNames, updatedAt: snapshot?.updatedAt };

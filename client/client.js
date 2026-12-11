@@ -5787,6 +5787,10 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		return icons?.light?.length ? icons.light : icons?.dark || [];
 	}
 
+	function catalogIconIdentity(plugin) {
+		return JSON.stringify([plugin?.sourceId, plugin?.name, plugin?.source, plugin?.version]);
+	}
+
 	function catalogImageCandidates(plugin, artwork, isDark) {
 		const { icons } = plugin;
 		const installed = listingIconCandidates(plugin, isDark).flatMap(src => [icons?.previews?.[src], src]);
@@ -6044,7 +6048,7 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 	function PluginIcon({ plugin, isDark, eager = false, preferPreview = false, composer = false, artwork, artworkPending, presentation, preparedIcon, catalog = false }) {
 		const candidates = useMemo(() => catalog ? [] : getPluginIconCandidates(plugin, isDark, composer), [plugin, isDark, composer, catalog]);
 		if (catalog) return h(CatalogPluginIcon, {
-			key: JSON.stringify([plugin?.sourceId, plugin?.name, plugin?.source, plugin?.version]), plugin: plugin || {}, artwork, artworkPending, presentation, preparedIcon, eager, isDark,
+			key: catalogIconIdentity(plugin), plugin: plugin || {}, artwork, artworkPending, presentation, preparedIcon, eager, isDark,
 		});
 		const first = candidates[0];
 		if (!first) return h(PluginIconFallback, { plugin, isDark, eager });
@@ -6121,13 +6125,17 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 	const CATALOG_ARTWORK_HEAD_VERSION = 5;
 	const CATALOG_ARTWORK_FORMAT = 8;
 	const CATALOG_ARTWORK_HEAD = `cpm_catalog_artwork_head_v${CATALOG_ARTWORK_HEAD_VERSION}`;
+	const CATALOG_OPENING_TIMEOUT = 2200;
+	const CATALOG_ICON_RETRY = 5000;
 	const catalogArtwork = new Map();
 	const artworkRequests = new Map();
 	// The row array lives as long as the catalog in SESSION_STORE. Dropping
 	// or refreshing that catalog also releases its previously validated art.
-	let artworkByRows = new WeakMap();
+	const artworkByRows = new WeakMap();
+	const artworkSourceTokens = new Map();
 	const warmedCatalogImages = new Map();
 	const preparedCatalogScreens = new Map();
+	const preparingCatalogScreens = new Map();
 	let artworkStorageChecked = false;
 
 	function cleanCatalogArtworkStorage() {
@@ -6178,10 +6186,10 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 	}
 
 	function forgetCatalogArtwork(sourceId) {
-		artworkByRows = new WeakMap();
+		artworkSourceTokens.delete(sourceId);
 		catalogArtwork.delete(sourceId);
 		artworkRequests.delete(sourceId);
-		preparedCatalogScreens.delete(sourceId);
+		forgetPreparedCatalogScreen(sourceId);
 		removeCatalogArtworkHead(sourceId);
 		if (readCatalogBootArtwork(sourceId)) globalThis.__UPH_CATALOG_ARTWORK__ = null;
 	}
@@ -6240,13 +6248,15 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		if (existing) return existing.ready;
 		const image = new Image();
 		image.src = src;
-		const ready = image.decode().then(() => markArtworkReady(image), () => false).then(valid => {
-			if (!valid && warmedCatalogImages.get(src)?.ready === ready) warmedCatalogImages.delete(src);
+		const entry = { image, decoded: false };
+		entry.ready = image.decode().then(() => markArtworkReady(image), () => false).then(valid => {
+			entry.decoded = valid;
+			if (!valid && warmedCatalogImages.get(src) === entry) warmedCatalogImages.delete(src);
 			return valid;
 		});
 		if (warmedCatalogImages.size >= 192) warmedCatalogImages.delete(warmedCatalogImages.keys().next().value);
-		warmedCatalogImages.set(src, { image, ready });
-		return ready;
+		warmedCatalogImages.set(src, entry);
+		return entry.ready;
 	}
 
 	function warmCatalogImages(assets) {
@@ -6292,48 +6302,95 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		return screen?.isDark === isDark ? screen.icons : undefined;
 	}
 
+	function forgetPreparedCatalogScreen(sourceId) {
+		preparingCatalogScreens.delete(sourceId);
+		preparedCatalogScreens.delete(sourceId);
+	}
+
+	function mergeCatalogArtwork(seed, snapshot) {
+		if (!snapshot) return seed?.icons;
+		if ((!snapshot.pending && !snapshot.partial) || !seed?.icons) return snapshot.icons;
+		return { ...seed.icons, ...snapshot.icons };
+	}
+
+	function verifiedArtworkForRows(rows, sourceId) {
+		const entry = artworkByRows.get(rows);
+		return entry && entry.snapshot.sourceId === sourceId && entry.token === artworkSourceTokens.get(sourceId) ? entry : undefined;
+	}
+
+	async function withCatalogPreparation(task, controller = new AbortController()) {
+		const timer = setTimeout(() => controller.abort(new globalThis.DOMException("Catalog preparation timed out", "TimeoutError")), CATALOG_OPENING_TIMEOUT);
+		try {
+			return await task(controller.signal);
+		} finally {
+			clearTimeout(timer);
+		}
+	}
+
 	async function prepareCatalogScreen(sourceId, rows, isDark, signal) {
 		if (!rows.length || typeof Image !== "function" || typeof Image.prototype.decode !== "function") return;
 		const previous = readPreparedCatalogScreen(sourceId, isDark);
-		if (rows.every(plugin => previous?.has(plugin.name))) return;
+		const wanted = rows.map(plugin => ({ plugin, key: catalogIconIdentity(plugin) }));
+		const savedFor = ({ plugin, key }) => {
+			const entry = previous?.get(plugin.name);
+			return entry?.key === key ? entry : undefined;
+		};
+		if (wanted.every(row => savedFor(row)?.src)) return;
 		const seed = readCatalogArtworkSeed(sourceId);
 		let snapshot = catalogArtwork.get(sourceId);
-		const missing = rows.some(({ name }) => !previous?.has(name) && !snapshot?.icons?.[name]
-			&& !seed?.icons?.[name] && !seed?.fallbackNames?.includes(name));
-		if (missing && (!snapshot || snapshot.partial || snapshot.scanning)) {
-			const opening = await loadCatalogOpeningArtwork(sourceId, isDark, signal);
-			if (opening) snapshot = rememberCatalogArtwork(sourceId, { ...opening, partial: true });
-		}
-		const icons = { ...seed?.icons, ...snapshot?.icons };
-		const selected = new Map(previous);
-		let stop;
-		const limit = new Promise(resolve => {
-			stop = resolve;
-			if (signal.aborted) resolve();
-			else signal.addEventListener("abort", resolve, { once: true });
-		});
+		const attempt = {};
+		preparingCatalogScreens.set(sourceId, attempt);
 		try {
-			await Promise.race([limit, Promise.all(rows.map(async plugin => {
-				if (selected.has(plugin.name)) return;
-				for (const src of catalogImageCandidates(plugin, icons[plugin.name], isDark)) {
-					if (signal.aborted) break;
-					if (await warmCatalogImage(src)) {
-						selected.set(plugin.name, src);
-						return;
+			const missing = wanted.some(row => {
+				const { name } = row.plugin;
+				const cached = savedFor(row);
+				return !cached?.src && (!cached || Date.now() >= cached.retryAt) && !snapshot?.icons?.[name]
+					&& !seed?.icons?.[name] && !seed?.fallbackNames?.includes(name);
+			});
+			if (missing && (!snapshot || snapshot.partial || snapshot.pending)) {
+				const opening = await loadCatalogOpeningArtwork(sourceId, isDark, signal);
+				if (preparingCatalogScreens.get(sourceId) !== attempt) return;
+				snapshot = opening && !signal.aborted
+					? rememberCatalogArtwork(sourceId, { ...opening, partial: true })
+					: catalogArtwork.get(sourceId);
+			}
+			const icons = mergeCatalogArtwork(seed, snapshot);
+			const result = new Map(previous);
+			let stop;
+			const deadline = new Promise(resolve => {
+				stop = resolve;
+				if (signal.aborted) resolve();
+				else signal.addEventListener("abort", resolve, { once: true });
+			});
+			try {
+				await Promise.race([deadline, Promise.all(wanted.map(async row => {
+					const { plugin, key } = row;
+					const cached = savedFor(row);
+					if (cached?.src) return;
+					const candidates = catalogImageCandidates(plugin, icons?.[plugin.name], isDark);
+					const first = candidates[0];
+					if (cached && cached.first === first && Date.now() < cached.retryAt
+						&& !candidates.some(src => warmedCatalogImages.get(src)?.decoded)) return;
+					result.set(plugin.name, { key, src: null, first, retryAt: Date.now() + CATALOG_ICON_RETRY });
+					for (const src of candidates) {
+						if (signal.aborted) break;
+						if (await warmCatalogImage(src)) {
+							result.set(plugin.name, { key, src });
+							return;
+						}
 					}
-				}
-			}))]);
+				}))]);
+			} finally {
+				signal.removeEventListener("abort", stop);
+			}
+			if (preparingCatalogScreens.get(sourceId) !== attempt || (signal.aborted && signal.reason?.name !== "TimeoutError")) return;
+			// Take a snapshot so a decoder still running after the deadline cannot repaint a visible screen.
+			preparedCatalogScreens.delete(sourceId);
+			if (preparedCatalogScreens.size >= 16) preparedCatalogScreens.delete(preparedCatalogScreens.keys().next().value);
+			preparedCatalogScreens.set(sourceId, { isDark, icons: new Map(result) });
 		} finally {
-			signal.removeEventListener("abort", stop);
+			if (preparingCatalogScreens.get(sourceId) === attempt) preparingCatalogScreens.delete(sourceId);
 		}
-		if (signal.aborted && signal.reason?.name !== "TimeoutError") return;
-		// Every tile on the incoming screen gets either a decoded image or its
-		// final badge. Slow images may be tried again on an explicit refresh.
-		const result = new Map(previous);
-		for (const { name } of rows) result.set(name, selected.get(name) ?? null);
-		preparedCatalogScreens.delete(sourceId);
-		if (preparedCatalogScreens.size >= 16) preparedCatalogScreens.delete(preparedCatalogScreens.keys().next().value);
-		preparedCatalogScreens.set(sourceId, { isDark, icons: result });
 	}
 
 	function useCatalogArtwork(sourceId, rows, lastScroll, detailKey) {
@@ -6342,16 +6399,19 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		const [failedSource, setFailedSource] = useState(null);
 		useEffect(() => {
 			if (!sourceId || sourceId === "skills-local" || (!Array.isArray(rows) && rows !== true)) return;
-			const verified = artworkByRows.get(rows);
+			const verified = verifiedArtworkForRows(rows, sourceId);
 			const recent = catalogArtwork.get(sourceId);
-			if (verified?.snapshot.sourceId === sourceId && verified.detailKey === detailKey
+			if (verified && verified.detailKey === detailKey
 				&& verified.expires > Date.now() && (!recent || recent === verified.snapshot)) return;
+			const token = artworkSourceTokens.get(sourceId) || {};
+			artworkSourceTokens.set(sourceId, token);
 			let active = true;
+			const isCurrent = () => active && artworkSourceTokens.get(sourceId) === token;
 			let publishTimer;
 			let pollTimer;
 			let failures = 0;
 			const requestPath = "/market/artwork?sourceId=" + encodeURIComponent(sourceId);
-			const cached = recent || (verified?.snapshot.sourceId === sourceId ? verified.snapshot : null);
+			const cached = recent || verified?.snapshot;
 			const request = cached?.revision && cached.status !== undefined && !cached.partial
 				? requestPath + "&revision=" + encodeURIComponent(cached.revision) : requestPath;
 			// Catalog revision changes get their own request. Scope the pending lookup
@@ -6364,16 +6424,16 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 				pending.promise.then(clear, clear);
 			}
 			const poll = (path, delay) => {
-				if (active) pollTimer = setTimeout(() => api(path).then(accept, retry), delay);
+				if (isCurrent()) pollTimer = setTimeout(() => { if (isCurrent()) void api(path).then(accept, retry); }, delay);
 			};
 			const retry = () => {
-				if (!active) return;
+				if (!isCurrent()) return;
 				failures++;
 				if (failures >= 2) setFailedSource(sourceId);
 				poll(requestPath, 2200);
 			};
 			const accept = (snapshot) => {
-				if (!active) return;
+				if (!isCurrent()) return;
 				if (snapshot?.format !== CATALOG_ARTWORK_FORMAT) return retry();
 				if (snapshot?.pending) {
 					const path = requestPath + "&revision=" + encodeURIComponent(snapshot.revision || "");
@@ -6397,6 +6457,7 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 				const status = snapshot.pending ? snapshot.pendingNames?.join("\0") ?? true : false;
 				const value = sameRevision && previous.status === status && previous.scanning === snapshot.scanning ? previous : { ...snapshot, icons, sourceId, status };
 				const publish = () => {
+					if (!isCurrent()) return;
 					const remaining = 180 - (Date.now() - (lastScroll?.current || 0));
 					if (remaining > 0) {
 						publishTimer = setTimeout(publish, remaining);
@@ -6404,9 +6465,9 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 					}
 					const latest = rememberCatalogArtwork(sourceId, value);
 					if (Array.isArray(rows) && !snapshot.pending && latest === value) {
-						artworkByRows.set(rows, { snapshot: latest, detailKey, expires: Date.now() + 5 * 60_000 });
+						artworkByRows.set(rows, { snapshot: latest, token, detailKey, expires: Date.now() + 5 * 60_000 });
 					}
-					const show = () => setCurrent(latest);
+					const show = () => setCurrent(previous => previous?.snapshot === latest && previous.rows === rows ? previous : { snapshot: latest, rows, token });
 					if (previous && typeof React.startTransition === "function") React.startTransition(show);
 					else show();
 				};
@@ -6415,16 +6476,13 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 			pending.promise.then(accept, retry);
 			return () => { active = false; clearTimeout(publishTimer); clearTimeout(pollTimer); };
 		}, [sourceId, rows, lastScroll, detailKey, seed]);
-		const verified = artworkByRows.get(rows)?.snapshot;
-		const shared = catalogArtwork.get(sourceId) || (verified?.sourceId === sourceId ? verified : null);
-		const snapshot = current?.sourceId === sourceId && (!shared || (current.updatedAt || 0) > (shared.updatedAt || 0)) ? current : shared;
+		const shared = catalogArtwork.get(sourceId) || verifiedArtworkForRows(rows, sourceId)?.snapshot;
+		const local = current && current.snapshot.sourceId === sourceId && current.rows === rows && current.token === artworkSourceTokens.get(sourceId)
+			? current.snapshot : undefined;
+		const snapshot = local && (!shared || (local.updatedAt || 0) > (shared.updatedAt || 0)) ? local : shared;
 		const pendingNames = useMemo(() => snapshot?.pendingNames && new Set(snapshot.pendingNames), [snapshot?.pendingNames]);
 		const pending = failedSource !== sourceId && (snapshot && !snapshot.partial ? (!!snapshot.pending && (pendingNames || true)) : true);
-		const icons = useMemo(() => {
-			if (!snapshot) return seed?.icons;
-			if ((!snapshot.pending && !snapshot.partial) || !seed?.icons) return snapshot.icons;
-			return { ...seed.icons, ...snapshot.icons };
-		}, [seed, snapshot]);
+		const icons = useMemo(() => mergeCatalogArtwork(seed, snapshot), [seed, snapshot]);
 		const seedIsCurrent = !snapshot || snapshot.updatedAt === seed?.updatedAt;
 		const fallbackNames = useMemo(() => new Set(seedIsCurrent ? seed?.fallbackNames : []), [seed, seedIsCurrent]);
 		return { icons, localReady: !!snapshot && !snapshot.partial && !snapshot.scanning, ready: !!snapshot && !snapshot.partial && !snapshot.pending, pending, fallbackNames, updatedAt: snapshot?.updatedAt };
@@ -7623,21 +7681,29 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 
 	async function prepareInitialMarket(ctx, signal) {
 		initializeHubSession();
-		let state = SESSION_STORE.state;
+		const initialState = SESSION_STORE.state;
+		const initialId = SESSION_STORE.activeSourceId;
+		let state = initialState;
 		if (!state.sources.length) state = await api("/state", { signal });
-		const source = state.sources.find(row => row.id !== "local" || (row.pluginCount ?? SESSION_STORE.rows?.local?.length) > 0);
+		const visible = state.sources.filter(row => row.id !== "local" || (row.pluginCount ?? SESSION_STORE.rows?.local?.length) > 0);
+		const source = visible.find(row => row.id === initialId) || visible[0];
 		if (!source || source.id === "skills-local") return;
-		let rows = SESSION_STORE.rows[source.id];
+		const previous = SESSION_STORE.rows[source.id];
+		let rows = previous;
+		let preview;
 		if (!Array.isArray(rows)) {
 			const body = await readCompactCatalog(source.id, signal);
-			rememberCatalogArtworkPreview(source.id, body.artworkPreview);
-			rows = body.plugins || [];
-			(SESSION_STORE.checkedCatalogs ||= new Set()).add(source.id);
+			if (!Array.isArray(body?.plugins)) return;
+			preview = body.artworkPreview;
+			rows = body.plugins;
 		}
-		if (signal.aborted) return;
+		if (signal.aborted || SESSION_STORE.state !== initialState || SESSION_STORE.activeSourceId !== initialId
+			|| SESSION_STORE.rows[source.id] !== previous) return;
+		rememberCatalogArtworkPreview(source.id, preview);
 		SESSION_STORE.state = state;
 		SESSION_STORE.rows = { ...SESSION_STORE.rows, [source.id]: rows };
 		SESSION_STORE.activeSourceId = source.id;
+		if (rows !== previous) (SESSION_STORE.checkedCatalogs ||= new Set()).add(source.id);
 		scheduleBrowseRowsCache();
 		const installed = new Map(state.plugins.map(plugin => [plugin.name, plugin]));
 		const resolveIcon = createMarketplaceIconResolver(installed, state.sources);
@@ -8126,13 +8192,13 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		const marketRefreshesRef = useRef(new Map());
 		const marketReadsRef = useRef(new Map());
 		const loadMarketSource = useCallback((sourceId, signal) => {
+			// A cancellable navigation owns its request. The active list load
+			// must not inherit a different click's cancellation or deadline.
+			if (signal) return readCompactCatalog(sourceId, signal);
 			const pending = marketReadsRef.current;
-			const existing = pending.get(sourceId);
-			if (existing && !existing.signal?.aborted) return existing.request;
-			const request = readCompactCatalog(sourceId, signal).finally(() => {
-				if (pending.get(sourceId)?.request === request) pending.delete(sourceId);
-			});
-			pending.set(sourceId, { signal, request });
+			if (pending.has(sourceId)) return pending.get(sourceId);
+			const request = readCompactCatalog(sourceId).finally(() => pending.delete(sourceId));
+			pending.set(sourceId, request);
 			return request;
 		}, []);
 		const refreshMarketSource = useCallback((sourceId, refreshArtwork = false) => {
@@ -10018,24 +10084,36 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 					&& !showingUpdates && !installedFilterSources.has(sourceId)) {
 					const controller = new AbortController();
 					tabSelection.current = controller;
-					const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(2200)]);
+					const before = SESSION_STORE.rows?.[sourceId];
+					const epoch = detailEpochRef.current[sourceId] || 0;
+					const isCurrent = () => tabSelection.current === controller
+						&& (!controller.signal.aborted || controller.signal.reason?.name === "TimeoutError")
+						&& SESSION_STORE.view === fromView
+						&& (detailEpochRef.current[sourceId] || 0) === epoch
+						&& SESSION_STORE.state.sources.some(source => source.id === sourceId);
 					try {
-						let catalog = SESSION_STORE.rows?.[sourceId];
-						if (!Array.isArray(catalog)) {
-							const body = await loadMarketSource(sourceId, signal);
-							rememberCatalogArtworkPreview(sourceId, body.artworkPreview);
-							catalog = body.plugins || [];
-							if (!controller.signal.aborted) setRows(previous => ({ ...previous, [sourceId]: previous?.[sourceId] || catalog }));
+						let catalog = before;
+						await withCatalogPreparation(async signal => {
+							if (!Array.isArray(catalog)) {
+								const body = await loadMarketSource(sourceId, signal);
+								if (!isCurrent()) return;
+								if (!Array.isArray(body?.plugins)) throw new Error("未收到插件列表");
+								rememberCatalogArtworkPreview(sourceId, body.artworkPreview);
+								catalog = body.plugins;
+							}
+							if (isCurrent()) await prepareMarketTab(sourceId, catalog, signal);
+						}, controller);
+						if (!isCurrent()) return;
+						if (catalog !== before && SESSION_STORE.rows?.[sourceId] === before) {
+							(SESSION_STORE.checkedCatalogs ||= new Set()).add(sourceId);
+							setRows(previous => previous?.[sourceId] === before ? { ...previous, [sourceId]: catalog } : previous);
 						}
-						await prepareMarketTab(sourceId, catalog, signal);
 					} catch (error) {
-						if (!controller.signal.aborted && SESSION_STORE.view === fromView) showToast("加载失败", error.message, { restart: false });
+						if (isCurrent()) showToast("加载失败", error.message, { restart: false });
 						return;
 					} finally {
 						if (tabSelection.current === controller) tabSelection.current = null;
 					}
-					if (controller.signal.aborted || SESSION_STORE.view !== fromView
-						|| !SESSION_STORE.state.sources.some(source => source.id === sourceId)) return;
 				}
 				if (gridRef.current && view.type === "browse") {
 					SESSION_STORE.scrollTops[activeSourceId] = gridRef.current.scrollTop;
@@ -10653,10 +10731,16 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		const manageRecord = view.type === "manage" ? state.plugins.find(r => r.name === view.pluginName) : null;
 		const artworkDetailKey = view.type === "detail" ? currentDetailPlugin : manageRecord?.name;
 		const { icons: sourceArtwork, localReady, ready: artworkComplete, pending: artworkPending, fallbackNames, updatedAt: artworkUpdatedAt } = useCatalogArtwork(activeSourceId, rows?.[activeSourceId], lastCatalogScrollRef, artworkDetailKey);
-		const catalogEpoch = detailEpochRef.current[activeSourceId] || 0;
-		const preparedIcons = !catalogEpoch ? readPreparedCatalogScreen(activeSourceId, isDark) : undefined;
-		const refreshedArtwork = catalogEpoch && artworkComplete ? artworkUpdatedAt : null;
-		const catalogKey = JSON.stringify([activeSourceId, isDark, catalogEpoch, refreshedArtwork]);
+		const [artworkRefreshes, setArtworkRefreshes] = useState(() => new Map());
+		const artworkRefresh = artworkRefreshes.get(activeSourceId);
+		const refreshedArtwork = artworkComplete && artworkRefresh?.pending && artworkUpdatedAt > artworkRefresh.after ? artworkUpdatedAt : null;
+		useSafeLayoutEffect(() => {
+			if (refreshedArtwork === null) return;
+			forgetPreparedCatalogScreen(activeSourceId);
+			setArtworkRefreshes(previous => new Map(previous).set(activeSourceId, { acceptedAt: refreshedArtwork }));
+		}, [activeSourceId, refreshedArtwork]);
+		const preparedIcons = refreshedArtwork === null ? readPreparedCatalogScreen(activeSourceId, isDark) : undefined;
+		const catalogKey = JSON.stringify([activeSourceId, isDark, refreshedArtwork ?? artworkRefresh?.acceptedAt]);
 		const presentation = useMemo(() => ({ catalogKey }), [marketGridOpen, catalogKey]);
 		const [otherArtwork, setOtherArtwork] = useState(() => new Map());
 		const rememberOtherArtwork = useCallback((id, icons) => {
@@ -10682,9 +10766,9 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		};
 		useEffect(() => {
 			if (marketGridOpen && sourceArtwork && artworkUpdatedAt && visible.length && !query.trim() && sortBy === "default") {
-				saveCatalogArtworkHead(activeSourceId, sourceArtwork, marketScreenRows(visible), artworkUpdatedAt, localReady ? false : artworkPending);
+				saveCatalogArtworkHead(activeSourceId, sourceArtwork, marketScreenRows(visible), artworkUpdatedAt, artworkPending);
 			}
-		}, [marketGridOpen, localReady, artworkPending, artworkUpdatedAt, activeSourceId, sourceArtwork, visible, query, sortBy]);
+		}, [marketGridOpen, artworkPending, artworkUpdatedAt, activeSourceId, sourceArtwork, visible, query, sortBy]);
 
 		const refresh = async () => {
 			if (isRefreshing) return;
@@ -10761,6 +10845,8 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 				return;
 			}
 			const refreshSourceId = activeSourceId;
+			const artworkBefore = Math.max(catalogArtwork.get(refreshSourceId)?.updatedAt || 0,
+				readCatalogArtworkSeed(refreshSourceId)?.updatedAt || 0);
 			setIsRefreshing(true);
 			if (detailEpochRef.current) {
 				const seen = new Set(Object.keys(detailEpochRef.current));
@@ -10802,6 +10888,11 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 				const current = results.filter(({ id }) => (detailEpochRef.current[id] || 0) === epochs.get(id));
 				const loaded = current.filter((result) => !result.error);
 				if (loaded.length) {
+					if (loaded.some(({ id }) => id === refreshSourceId)) {
+						setArtworkRefreshes(previous => new Map(previous).set(refreshSourceId, {
+							acceptedAt: previous.get(refreshSourceId)?.acceptedAt, after: artworkBefore, pending: true,
+						}));
+					}
 					const catalogs = Object.fromEntries(loaded.map(({ id, plugins }) => [id, plugins]));
 					setRows((prev) => ({ ...prev, ...catalogs }));
 				}
@@ -10914,9 +11005,10 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		const marketCards = useMemo(() => marketGridOpen ? renderMarketCards(visible, (plugin, index) => {
 			const installKey = plugin.name.toLowerCase();
 			const hasPreview = sourceArtwork?.[plugin.name] || fallbackNames.has(plugin.name);
-			const unresolved = artworkPending === true || artworkPending?.has?.(plugin.name);
-			const preparedIcon = preparedIcons?.get(plugin.name);
-			const wait = preparedIcon === undefined && !hasPreview && unresolved && !localReady;
+			const unresolved = artworkPending === true ? !localReady : artworkPending?.has?.(plugin.name);
+			const prepared = preparedIcons?.get(plugin.name);
+			const preparedIcon = prepared?.key === catalogIconIdentity(plugin) ? prepared.src : undefined;
+			const wait = preparedIcon === undefined && !hasPreview && unresolved;
 			return h(MarketplaceCard, {
 				key: "plugin:" + plugin.id,
 				plugin,
@@ -11358,13 +11450,19 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 					if (hasOpening) rememberCatalogArtwork(newSourceId, opening);
 					if (!keepOpen) setAddDialog(false);
 					if (newSourceId && market?.kind !== "marketplace" && market?.source?.id === newSourceId && Array.isArray(market.plugins)) {
-						if (typeof Image === "function") await prepareMarketTab(newSourceId, market.plugins, AbortSignal.timeout(2200));
+						const fromView = SESSION_STORE.view;
+						if (typeof Image === "function") {
+							await withCatalogPreparation(signal => prepareMarketTab(newSourceId, market.plugins, signal));
+						}
 						addedGitSourceIds.current.add(newSourceId);
 						(SESSION_STORE.checkedCatalogs ||= new Set()).add(newSourceId);
 						setRows((prev) => ({ ...prev, [newSourceId]: market.plugins }));
 						setState((prev) => prev.sources.some((source) => source.id === newSourceId)
 							? prev : { ...prev, sources: [...prev.sources, market.source] });
-						if (isMcpTab || newSourceId !== activeSourceId) await selectSourceTab(newSourceId);
+						if (SESSION_STORE.view === fromView && (isMcpTab || newSourceId !== activeSourceId)) {
+							tabSelection.current?.abort();
+							setActiveSourceId(newSourceId);
+						}
 						void refreshState({ quiet: true });
 						return;
 					}
@@ -17478,15 +17576,16 @@ body[data-ds-dark-theme] .cpm-at-plugin-popover,
 		if (typeof Image === "function" && typeof Image.prototype.decode === "function" && ctx.effect) {
 			ctx.effect(() => {
 				const controller = new AbortController();
-				const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(2200)]);
 				let unregister;
 				let idle;
-				void prepareInitialMarket(ctx, signal).catch(() => {}).then(() => {
-					if (controller.signal.aborted) return;
+				let disposed = false;
+				void withCatalogPreparation(signal => prepareInitialMarket(ctx, signal), controller).catch(() => {}).then(() => {
+					if (disposed) return;
 					unregister = registerSidebar();
 					idle = globalThis.requestIdleCallback?.(() => warmRecentCatalogArtwork(isDarkMode(ctx)));
 				});
 				return () => {
+					disposed = true;
 					controller.abort();
 					if (idle !== undefined) globalThis.cancelIdleCallback?.(idle);
 					if (typeof unregister === "function") unregister();

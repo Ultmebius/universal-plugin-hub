@@ -1098,24 +1098,36 @@
 					&& !showingUpdates && !installedFilterSources.has(sourceId)) {
 					const controller = new AbortController();
 					tabSelection.current = controller;
-					const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(2200)]);
+					const before = SESSION_STORE.rows?.[sourceId];
+					const epoch = detailEpochRef.current[sourceId] || 0;
+					const isCurrent = () => tabSelection.current === controller
+						&& (!controller.signal.aborted || controller.signal.reason?.name === "TimeoutError")
+						&& SESSION_STORE.view === fromView
+						&& (detailEpochRef.current[sourceId] || 0) === epoch
+						&& SESSION_STORE.state.sources.some(source => source.id === sourceId);
 					try {
-						let catalog = SESSION_STORE.rows?.[sourceId];
-						if (!Array.isArray(catalog)) {
-							const body = await loadMarketSource(sourceId, signal);
-							rememberCatalogArtworkPreview(sourceId, body.artworkPreview);
-							catalog = body.plugins || [];
-							if (!controller.signal.aborted) setRows(previous => ({ ...previous, [sourceId]: previous?.[sourceId] || catalog }));
+						let catalog = before;
+						await withCatalogPreparation(async signal => {
+							if (!Array.isArray(catalog)) {
+								const body = await loadMarketSource(sourceId, signal);
+								if (!isCurrent()) return;
+								if (!Array.isArray(body?.plugins)) throw new Error("未收到插件列表");
+								rememberCatalogArtworkPreview(sourceId, body.artworkPreview);
+								catalog = body.plugins;
+							}
+							if (isCurrent()) await prepareMarketTab(sourceId, catalog, signal);
+						}, controller);
+						if (!isCurrent()) return;
+						if (catalog !== before && SESSION_STORE.rows?.[sourceId] === before) {
+							(SESSION_STORE.checkedCatalogs ||= new Set()).add(sourceId);
+							setRows(previous => previous?.[sourceId] === before ? { ...previous, [sourceId]: catalog } : previous);
 						}
-						await prepareMarketTab(sourceId, catalog, signal);
 					} catch (error) {
-						if (!controller.signal.aborted && SESSION_STORE.view === fromView) showToast("加载失败", error.message, { restart: false });
+						if (isCurrent()) showToast("加载失败", error.message, { restart: false });
 						return;
 					} finally {
 						if (tabSelection.current === controller) tabSelection.current = null;
 					}
-					if (controller.signal.aborted || SESSION_STORE.view !== fromView
-						|| !SESSION_STORE.state.sources.some(source => source.id === sourceId)) return;
 				}
 				if (gridRef.current && view.type === "browse") {
 					SESSION_STORE.scrollTops[activeSourceId] = gridRef.current.scrollTop;
@@ -1733,10 +1745,16 @@
 		const manageRecord = view.type === "manage" ? state.plugins.find(r => r.name === view.pluginName) : null;
 		const artworkDetailKey = view.type === "detail" ? currentDetailPlugin : manageRecord?.name;
 		const { icons: sourceArtwork, localReady, ready: artworkComplete, pending: artworkPending, fallbackNames, updatedAt: artworkUpdatedAt } = useCatalogArtwork(activeSourceId, rows?.[activeSourceId], lastCatalogScrollRef, artworkDetailKey);
-		const catalogEpoch = detailEpochRef.current[activeSourceId] || 0;
-		const preparedIcons = !catalogEpoch ? readPreparedCatalogScreen(activeSourceId, isDark) : undefined;
-		const refreshedArtwork = catalogEpoch && artworkComplete ? artworkUpdatedAt : null;
-		const catalogKey = JSON.stringify([activeSourceId, isDark, catalogEpoch, refreshedArtwork]);
+		const [artworkRefreshes, setArtworkRefreshes] = useState(() => new Map());
+		const artworkRefresh = artworkRefreshes.get(activeSourceId);
+		const refreshedArtwork = artworkComplete && artworkRefresh?.pending && artworkUpdatedAt > artworkRefresh.after ? artworkUpdatedAt : null;
+		useSafeLayoutEffect(() => {
+			if (refreshedArtwork === null) return;
+			forgetPreparedCatalogScreen(activeSourceId);
+			setArtworkRefreshes(previous => new Map(previous).set(activeSourceId, { acceptedAt: refreshedArtwork }));
+		}, [activeSourceId, refreshedArtwork]);
+		const preparedIcons = refreshedArtwork === null ? readPreparedCatalogScreen(activeSourceId, isDark) : undefined;
+		const catalogKey = JSON.stringify([activeSourceId, isDark, refreshedArtwork ?? artworkRefresh?.acceptedAt]);
 		const presentation = useMemo(() => ({ catalogKey }), [marketGridOpen, catalogKey]);
 		const [otherArtwork, setOtherArtwork] = useState(() => new Map());
 		const rememberOtherArtwork = useCallback((id, icons) => {
@@ -1762,9 +1780,9 @@
 		};
 		useEffect(() => {
 			if (marketGridOpen && sourceArtwork && artworkUpdatedAt && visible.length && !query.trim() && sortBy === "default") {
-				saveCatalogArtworkHead(activeSourceId, sourceArtwork, marketScreenRows(visible), artworkUpdatedAt, localReady ? false : artworkPending);
+				saveCatalogArtworkHead(activeSourceId, sourceArtwork, marketScreenRows(visible), artworkUpdatedAt, artworkPending);
 			}
-		}, [marketGridOpen, localReady, artworkPending, artworkUpdatedAt, activeSourceId, sourceArtwork, visible, query, sortBy]);
+		}, [marketGridOpen, artworkPending, artworkUpdatedAt, activeSourceId, sourceArtwork, visible, query, sortBy]);
 
 		const refresh = async () => {
 			if (isRefreshing) return;
@@ -1841,6 +1859,8 @@
 				return;
 			}
 			const refreshSourceId = activeSourceId;
+			const artworkBefore = Math.max(catalogArtwork.get(refreshSourceId)?.updatedAt || 0,
+				readCatalogArtworkSeed(refreshSourceId)?.updatedAt || 0);
 			setIsRefreshing(true);
 			if (detailEpochRef.current) {
 				const seen = new Set(Object.keys(detailEpochRef.current));
@@ -1882,6 +1902,11 @@
 				const current = results.filter(({ id }) => (detailEpochRef.current[id] || 0) === epochs.get(id));
 				const loaded = current.filter((result) => !result.error);
 				if (loaded.length) {
+					if (loaded.some(({ id }) => id === refreshSourceId)) {
+						setArtworkRefreshes(previous => new Map(previous).set(refreshSourceId, {
+							acceptedAt: previous.get(refreshSourceId)?.acceptedAt, after: artworkBefore, pending: true,
+						}));
+					}
 					const catalogs = Object.fromEntries(loaded.map(({ id, plugins }) => [id, plugins]));
 					setRows((prev) => ({ ...prev, ...catalogs }));
 				}
@@ -1994,9 +2019,10 @@
 		const marketCards = useMemo(() => marketGridOpen ? renderMarketCards(visible, (plugin, index) => {
 			const installKey = plugin.name.toLowerCase();
 			const hasPreview = sourceArtwork?.[plugin.name] || fallbackNames.has(plugin.name);
-			const unresolved = artworkPending === true || artworkPending?.has?.(plugin.name);
-			const preparedIcon = preparedIcons?.get(plugin.name);
-			const wait = preparedIcon === undefined && !hasPreview && unresolved && !localReady;
+			const unresolved = artworkPending === true ? !localReady : artworkPending?.has?.(plugin.name);
+			const prepared = preparedIcons?.get(plugin.name);
+			const preparedIcon = prepared?.key === catalogIconIdentity(plugin) ? prepared.src : undefined;
+			const wait = preparedIcon === undefined && !hasPreview && unresolved;
 			return h(MarketplaceCard, {
 				key: "plugin:" + plugin.id,
 				plugin,
@@ -2438,13 +2464,19 @@
 					if (hasOpening) rememberCatalogArtwork(newSourceId, opening);
 					if (!keepOpen) setAddDialog(false);
 					if (newSourceId && market?.kind !== "marketplace" && market?.source?.id === newSourceId && Array.isArray(market.plugins)) {
-						if (typeof Image === "function") await prepareMarketTab(newSourceId, market.plugins, AbortSignal.timeout(2200));
+						const fromView = SESSION_STORE.view;
+						if (typeof Image === "function") {
+							await withCatalogPreparation(signal => prepareMarketTab(newSourceId, market.plugins, signal));
+						}
 						addedGitSourceIds.current.add(newSourceId);
 						(SESSION_STORE.checkedCatalogs ||= new Set()).add(newSourceId);
 						setRows((prev) => ({ ...prev, [newSourceId]: market.plugins }));
 						setState((prev) => prev.sources.some((source) => source.id === newSourceId)
 							? prev : { ...prev, sources: [...prev.sources, market.source] });
-						if (isMcpTab || newSourceId !== activeSourceId) await selectSourceTab(newSourceId);
+						if (SESSION_STORE.view === fromView && (isMcpTab || newSourceId !== activeSourceId)) {
+							tabSelection.current?.abort();
+							setActiveSourceId(newSourceId);
+						}
 						void refreshState({ quiet: true });
 						return;
 					}

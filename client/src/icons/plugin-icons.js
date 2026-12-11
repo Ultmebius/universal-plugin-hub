@@ -137,6 +137,10 @@
 		return icons?.light?.length ? icons.light : icons?.dark || [];
 	}
 
+	function catalogIconIdentity(plugin) {
+		return JSON.stringify([plugin?.sourceId, plugin?.name, plugin?.source, plugin?.version]);
+	}
+
 	function catalogImageCandidates(plugin, artwork, isDark) {
 		const { icons } = plugin;
 		const installed = listingIconCandidates(plugin, isDark).flatMap(src => [icons?.previews?.[src], src]);
@@ -394,7 +398,7 @@
 	function PluginIcon({ plugin, isDark, eager = false, preferPreview = false, composer = false, artwork, artworkPending, presentation, preparedIcon, catalog = false }) {
 		const candidates = useMemo(() => catalog ? [] : getPluginIconCandidates(plugin, isDark, composer), [plugin, isDark, composer, catalog]);
 		if (catalog) return h(CatalogPluginIcon, {
-			key: JSON.stringify([plugin?.sourceId, plugin?.name, plugin?.source, plugin?.version]), plugin: plugin || {}, artwork, artworkPending, presentation, preparedIcon, eager, isDark,
+			key: catalogIconIdentity(plugin), plugin: plugin || {}, artwork, artworkPending, presentation, preparedIcon, eager, isDark,
 		});
 		const first = candidates[0];
 		if (!first) return h(PluginIconFallback, { plugin, isDark, eager });

@@ -331,13 +331,13 @@
 		const marketRefreshesRef = useRef(new Map());
 		const marketReadsRef = useRef(new Map());
 		const loadMarketSource = useCallback((sourceId, signal) => {
+			// A cancellable navigation owns its request. The active list load
+			// must not inherit a different click's cancellation or deadline.
+			if (signal) return readCompactCatalog(sourceId, signal);
 			const pending = marketReadsRef.current;
-			const existing = pending.get(sourceId);
-			if (existing && !existing.signal?.aborted) return existing.request;
-			const request = readCompactCatalog(sourceId, signal).finally(() => {
-				if (pending.get(sourceId)?.request === request) pending.delete(sourceId);
-			});
-			pending.set(sourceId, { signal, request });
+			if (pending.has(sourceId)) return pending.get(sourceId);
+			const request = readCompactCatalog(sourceId).finally(() => pending.delete(sourceId));
+			pending.set(sourceId, request);
 			return request;
 		}, []);
 		const refreshMarketSource = useCallback((sourceId, refreshArtwork = false) => {

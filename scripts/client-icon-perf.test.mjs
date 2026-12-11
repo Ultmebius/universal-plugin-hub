@@ -223,6 +223,10 @@ test('settled catalogs survive tab changes and a changed listing revalidates by 
   await act(async () => tree.update(render('a', [...a])))
   assert.equal(requests[2], '/market/artwork?sourceId=a&revision=a')
   assert.equal(tree.toJSON().children[0], 'a')
+  context.forgetArtwork('a')
+  await act(async () => tree.update(render('b', b)))
+  assert.equal(tree.toJSON().children[0], 'b')
+  assert.equal(requests.length, 3, 'deleting another market must not invalidate this catalog')
   act(() => tree.unmount())
 })
 
@@ -531,7 +535,7 @@ test('prewarming retries a failed decode and reuses a successful one', async () 
 test('the opening screen settles decoded images and slow tiles before revealing the list', async () => {
   const ready = 'data:image/svg+xml,one'
   const slow = 'data:image/svg+xml,two'
-  let startedSlow
+  let startedSlow, finishSlow
   const slowStarted = new Promise(resolve => { startedSlow = resolve })
   const { context } = loadIconRuntime({ Image: class {
     complete = true
@@ -541,7 +545,7 @@ test('the opening screen settles decoded images and slow tiles before revealing 
     decode() {
       if (this.src !== slow) return Promise.resolve()
       startedSlow()
-      return new Promise(() => {})
+      return new Promise(resolve => { finishSlow = resolve })
     }
   } })
   const rows = [{ name: 'fixture-ready' }, { name: 'fixture-slow' }]
@@ -556,8 +560,8 @@ test('the opening screen settles decoded images and slow tiles before revealing 
   timeout.abort(new DOMException('Test deadline', 'TimeoutError'))
   await prepare
   const icons = context.readPreparedCatalogScreen('arbitrary', false)
-  assert.equal(icons.get('fixture-ready'), ready)
-  assert.equal(icons.get('fixture-slow'), null)
+  assert.equal(icons.get('fixture-ready').src, ready)
+  assert.equal(icons.get('fixture-slow').src, null)
   assert.equal(context.readPreparedCatalogScreen('arbitrary', true), undefined)
   let tree
   act(() => { tree = create(React.createElement(context.PluginIcon, {
@@ -565,7 +569,41 @@ test('the opening screen settles decoded images and slow tiles before revealing 
   })) })
   assert.ok(tree.root.findByType('span').props['data-cpm-graphic'])
   assert.equal(tree.root.findAllByType('img').length, 0)
+  await act(async () => { finishSlow() })
+  assert.equal(context.readPreparedCatalogScreen('arbitrary', false).get('fixture-slow').src, null,
+    'late decode does not repaint the open screen')
+  await context.prepareCatalogScreen('arbitrary', rows, false, new AbortController().signal)
+  assert.equal(context.readPreparedCatalogScreen('arbitrary', false).get('fixture-slow').src, slow,
+    'the next visit uses the decoded artwork instead of pinning the badge forever')
   act(() => tree.unmount())
+})
+
+test('artwork preparation uses the new plugin identity and a deleted source ignores late results', async () => {
+  const old = 'data:image/svg+xml,old'
+  const fresh = 'data:image/svg+xml,new'
+  const row = { name: 'fixture', version: '1.0.0' }
+  let finish
+  const { context } = loadIconRuntime({ Image: class {
+    complete = true
+    naturalWidth = 38
+    hasAttribute() { return false }
+    setAttribute() {}
+    decode() {
+      return this.src === old ? Promise.resolve() : new Promise(resolve => { finish = resolve })
+    }
+  } })
+  const id = 'replaceable'
+  const signal = new AbortController().signal
+  context.rememberArtwork(id, { updatedAt: 1, icons: { fixture: { src: old } } })
+  await context.prepareCatalogScreen(id, [row], false, signal)
+  assert.equal(context.readPreparedCatalogScreen(id, false).get(row.name).src, old)
+  context.rememberArtwork(id, { updatedAt: 2, icons: { fixture: { src: fresh } } })
+  const pending = context.prepareCatalogScreen(id, [{ ...row, version: '2.0.0' }], false, signal)
+  assert.equal(typeof finish, 'function', 'a new version must try its own artwork')
+  context.forgetArtwork(id)
+  finish()
+  await pending
+  assert.equal(context.readPreparedCatalogScreen(id, false), undefined)
 })
 
 test('pending catalog artwork recovers from a failed poll', async () => {

@@ -106,13 +106,18 @@ test('the current tab stays selected until the requested screen is ready and the
   const pending = new Map()
   const selected = []
   const view = { type: 'browse', sourceId: 'a' }
-  const store = { view, rows: { b: [], c: [] }, scrollTops: {}, state: { sources: [{ id: 'b' }, { id: 'c' }] } }
+  const store = { view, rows: { b: [], c: [], slow: [] }, scrollTops: {}, state: { sources: ['b', 'c', 'slow'].map(id => ({ id })) } }
   const select = vm.runInNewContext(source.slice(start, end) + '\nselectSourceTab', {
-    AbortController, AbortSignal, Image: class {},
+    AbortController, Image: class {},
     isMcpTab: false, activeSourceId: 'a', view, showingUpdates: false, installedFilterSources: new Set(),
-    useCallback: callback => callback, SESSION_STORE: store, tabSelection: { current: null },
+    useCallback: callback => callback, SESSION_STORE: store, tabSelection: { current: null }, detailEpochRef: { current: {} },
     gridRef: { current: { scrollTop: 150 } }, setActiveSourceId: id => selected.push(id),
     scrollActiveTabIntoView() {}, scrollContentToTop() {}, loadMarketSource() {}, setRows() {}, showToast() {},
+    withCatalogPreparation: (task, controller) => {
+      const result = task(controller.signal)
+      pending.get('slow')?.signal === controller.signal && controller.abort(new DOMException('Deadline', 'TimeoutError'))
+      return result
+    },
     prepareMarketTab: (id, _rows, signal) => new Promise(resolve => pending.set(id, { resolve, signal })),
   })
   const first = select('b')
@@ -126,6 +131,11 @@ test('the current tab stays selected until the requested screen is ready and the
   await second
   assert.deepEqual(selected, ['c'])
   assert.equal(store.scrollTops.a, 150)
+  const timed = select('slow')
+  assert.equal(pending.get('slow').signal.reason.name, 'TimeoutError')
+  pending.get('slow').resolve()
+  await timed
+  assert.deepEqual(selected, ['c', 'slow'], 'a prepared fallback screen still opens when the artwork timer expires')
 })
 
 test('source scroll restoration runs on leaving MCP and never writes into the MCP container', () => {

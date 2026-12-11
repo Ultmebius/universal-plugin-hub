@@ -341,9 +341,9 @@ export async function visibleMarketplaceArtwork(sourceId) {
   if (!artworkJobs.has(sourceId) && cached?.scannedRevision === marketplaceArtworkRevision(sourceId) && cached.retryAfter > Date.now()) return cached
   const job = artworkJob(sourceId)
   // Paint saved artwork while the scan identifies the remaining work.
-  const artwork = job.latest || await job.local || cached
+  const artwork = job.latest || cached || await job.local
   const pending = artworkJobs.get(sourceId) === job && job.remote !== false
-  const scanning = pending && job.remote === undefined && artwork === job.latest
+  const scanning = pending && job.remote === undefined && !(artwork?.retryAfter > 0)
   // A completed disk snapshot also settled the rows with no artwork.
   // They can use their normal badge immediately during the restart scan.
   const pendingNames = job.pendingNames ? [...job.pendingNames] : artwork?.retryAfter > 0 ? [] : null

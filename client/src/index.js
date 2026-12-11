@@ -143,15 +143,16 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		if (typeof Image === "function" && typeof Image.prototype.decode === "function" && ctx.effect) {
 			ctx.effect(() => {
 				const controller = new AbortController();
-				const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(2200)]);
 				let unregister;
 				let idle;
-				void prepareInitialMarket(ctx, signal).catch(() => {}).then(() => {
-					if (controller.signal.aborted) return;
+				let disposed = false;
+				void withCatalogPreparation(signal => prepareInitialMarket(ctx, signal), controller).catch(() => {}).then(() => {
+					if (disposed) return;
 					unregister = registerSidebar();
 					idle = globalThis.requestIdleCallback?.(() => warmRecentCatalogArtwork(isDarkMode(ctx)));
 				});
 				return () => {
+					disposed = true;
 					controller.abort();
 					if (idle !== undefined) globalThis.cancelIdleCallback?.(idle);
 					if (typeof unregister === "function") unregister();
