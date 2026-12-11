@@ -1,11 +1,6 @@
 	// ────────────────────────────── Root App ──────────────────────────────
 	function MarketApp({ ctx }) {
-		if (!SESSION_STORE.state) {
-			SESSION_STORE.state = loadCachedState();
-			SESSION_STORE.rows = loadCachedRows();
-			SESSION_STORE.seenPluginUpdates = loadSeenPluginUpdates();
-			SESSION_STORE.activeSourceId ||= SESSION_STORE.state.sources[0]?.id || "";
-		}
+		initializeHubSession();
 		const rootRef = useRef(null);
 		usePanelHorizontalInsets(rootRef);
 		const getEffectiveTheme = useCallback(() => {
@@ -335,13 +330,14 @@
 
 		const marketRefreshesRef = useRef(new Map());
 		const marketReadsRef = useRef(new Map());
-		const loadMarketSource = useCallback((sourceId) => {
+		const loadMarketSource = useCallback((sourceId, signal) => {
 			const pending = marketReadsRef.current;
-			if (pending.has(sourceId)) return pending.get(sourceId);
-			const request = api("/market?sourceId=" + encodeURIComponent(sourceId), {
-				headers: { "X-UPH-Catalog-View": "compact" },
-			}).finally(() => pending.delete(sourceId));
-			pending.set(sourceId, request);
+			const existing = pending.get(sourceId);
+			if (existing && !existing.signal?.aborted) return existing.request;
+			const request = readCompactCatalog(sourceId, signal).finally(() => {
+				if (pending.get(sourceId)?.request === request) pending.delete(sourceId);
+			});
+			pending.set(sourceId, { signal, request });
 			return request;
 		}, []);
 		const refreshMarketSource = useCallback((sourceId, refreshArtwork = false) => {

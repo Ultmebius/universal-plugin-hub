@@ -703,7 +703,7 @@ function findUnresolvedIdentifiers(ast) {
     'Object', 'Array', 'String', 'Number', 'Boolean', 'Set', 'Map', 'WeakMap', 'WeakSet', 'Promise', 'Error', 'TypeError', 'RangeError',
     'Date', 'Math', 'JSON', 'RegExp', 'URL', 'URLSearchParams', 'Symbol', 'Reflect', 'Proxy', 'Intl', 'Function', 'Infinity', 'NaN', 'undefined',
     'globalThis', 'window', 'document', 'navigator', 'location', 'localStorage', 'sessionStorage', 'console', 'setTimeout', 'clearTimeout',
-    'setInterval', 'clearInterval', 'requestAnimationFrame', 'cancelAnimationFrame', 'fetch', 'AbortController', 'Headers', 'Request', 'Response',
+    'setInterval', 'clearInterval', 'requestAnimationFrame', 'cancelAnimationFrame', 'fetch', 'AbortController', 'AbortSignal', 'Headers', 'Request', 'Response',
     'FormData', 'FileReader', 'Blob', 'File', 'CustomEvent', 'Event', 'ResizeObserver', 'IntersectionObserver', 'MutationObserver', 'HTMLElement',
     'Node', 'Image', 'XMLHttpRequest', 'Highlight', 'getComputedStyle', 'matchMedia', 'encodeURIComponent', 'decodeURIComponent', 'encodeURI',
     'decodeURI', 'parseInt', 'parseFloat', 'isNaN', 'isFinite', 'queueMicrotask', 'structuredClone', 'atob', 'btoa', 'performance',

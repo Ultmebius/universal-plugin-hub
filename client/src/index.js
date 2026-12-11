@@ -134,12 +134,30 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		ctx.effect?.(ensureCss, "universal-plugin-hub: styles");
 		ctx.effect?.(() => installAtPlugins(ctx), "universal-plugin-hub: @ plugins");
 		ctx.effect?.(() => installToolCallIcons(ctx), "universal-plugin-hub: tool call icons");
-		ctx.slots.inject("sidebar.panellist", () => ctx.slots.register({
+		const registerSidebar = () => ctx.slots.inject("sidebar.panellist", () => ctx.slots.register({
 			name: "sidebar.panellist",
 			id: "universal-plugin-hub",
 			order: 5,
 			label: () => "Plugin Hub",
 		}, SidebarIcon));
+		if (typeof Image === "function" && typeof Image.prototype.decode === "function" && ctx.effect) {
+			ctx.effect(() => {
+				const controller = new AbortController();
+				const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(2200)]);
+				let unregister;
+				let idle;
+				void prepareInitialMarket(ctx, signal).catch(() => {}).then(() => {
+					if (controller.signal.aborted) return;
+					unregister = registerSidebar();
+					idle = globalThis.requestIdleCallback?.(() => warmRecentCatalogArtwork(isDarkMode(ctx)));
+				});
+				return () => {
+					controller.abort();
+					if (idle !== undefined) globalThis.cancelIdleCallback?.(idle);
+					if (typeof unregister === "function") unregister();
+				};
+			}, "universal-plugin-hub: prepare opening market");
+		} else registerSidebar();
 
 		ctx.slots.inject("main", () => ctx.slots.register({
 			name: "main",

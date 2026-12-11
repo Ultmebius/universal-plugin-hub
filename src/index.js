@@ -7,6 +7,7 @@
  * prompt, so startup is the reliable path.
  */
 import { mountRoutes } from './routes.js'
+import { startupMarketplaceArtwork } from './catalog-artwork.js'
 import { cancelAllOAuthVerifications } from './oauth.js'
 import { syncAllInstalledSkillsToDsh, installProfilePackages, hasHostPackagesInstalled, findDshMainNodeModules, toolCallIconGroups, LSP_HOST_PACKAGES, migrateLegacyHookBridges } from './install.js'
 import { attachPluginHooksRuntime } from './hooks.js'
@@ -182,6 +183,8 @@ export function apply(ctx) {
     hostCtx.effect(() => {
       const unmount = mountRoutes(hostCtx.webServer, skills, applyProfile, ensureHostPackages)
       const offBoot = hostCtx.on?.('webserver/index-inject', (table) => {
+        const catalog = startupMarketplaceArtwork()
+        if (catalog) table.push({ kind: 'global', name: '__UPH_CATALOG_ARTWORK__', value: catalog })
         try {
           const value = []
           let bytes = 2

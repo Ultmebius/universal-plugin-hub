@@ -137,9 +137,7 @@
 		return icons?.light?.length ? icons.light : icons?.dark || [];
 	}
 
-	function CatalogPluginIcon({ plugin, artwork, artworkPending, eager, isDark }) {
-		const [shown, setShown] = useState(null);
-		const [failed, setFailed] = useState(() => new Set());
+	function catalogImageCandidates(plugin, artwork, isDark) {
 		const { icons } = plugin;
 		const installed = listingIconCandidates(plugin, isDark).flatMap(src => [icons?.previews?.[src], src]);
 		const publisher = artwork?.publisher ? artwork.src : icons?.previews?.[getGithubAvatarUrl(plugin)];
@@ -147,19 +145,40 @@
 		const verified = getVerifiedPluginArtwork(plugin, String(plugin.name || "").toLowerCase());
 		const authored = artwork?.publisher ? [] : isDark ? [artwork?.dark, artwork?.src] : [artwork?.src, artwork?.dark];
 		const alternate = icons?.themed ? listingIconCandidates(plugin, !isDark).flatMap(src => [icons.previews?.[src], src]) : [];
-		const candidates = [...new Set([
+		return [...new Set([
 			verified?.directory ? verified.src : null,
 			...(artwork?.product ? [...installed, ...authored] : [...authored, ...installed]),
 			...alternate, bundledBrand, publisher,
 		].filter(isCatalogImageSource))];
-		const image = candidates.find(src => !failed.has(src));
-		const brand = bundledBrand && !failed.has(bundledBrand) ? bundledBrand : null;
+	}
+
+	function CatalogPluginIcon({ plugin, artwork, artworkPending, presentation, preparedIcon, eager, isDark }) {
+		const [shown, setShown] = useState(null);
+		const [failures, setFailures] = useState(null);
+		// Preserve a painted listing until its identity, theme or explicit
+		// refresh changes. An unresolved badge can pick up artwork on return.
+		const committed = useRef(null);
+		const fresh = useMemo(() => preparedIcon === undefined
+			? catalogImageCandidates(plugin, artwork, isDark) : (preparedIcon ? [preparedIcon] : []), [plugin, artwork, isDark, preparedIcon]);
+		const previous = committed.current;
+		const sameCatalog = presentation?.catalogKey && previous?.visit.catalogKey === presentation.catalogKey;
+		const reuse = previous && (presentation === null || previous.visit === presentation || (sameCatalog && shown));
+		const candidates = reuse ? previous.candidates : fresh;
+		useLayoutEffect(() => {
+			if (presentation) committed.current = { visit: presentation, candidates };
+		}, [presentation, candidates]);
+		const failureScope = presentation || previous?.visit;
+		const failed = failures?.scope === failureScope ? failures?.urls : null;
+		const image = candidates.find(src => !failed?.has(src));
 		const rejectImage = (img, src, pending) => {
 			img.setAttribute("data-failed", "");
-			if (pending) setFailed(previous => previous.has(src) ? previous : new Set([...previous, src]));
+			if (pending) setFailures(last => {
+				const urls = last?.scope === failureScope ? last?.urls : null;
+				return urls?.has(src) ? last : { scope: failureScope, urls: new Set([...(urls || []), src]) };
+			});
 		};
 		const renderImage = (src, pending) => h("img", {
-			key: src, src, alt: "", decoding: "async", loading: eager ? "eager" : "lazy",
+			key: src, src, alt: "", decoding: "async", loading: eager || src === preparedIcon ? "eager" : "lazy",
 			width: 38, height: 38,
 			ref: (img) => {
 				if (img?.complete && img.naturalWidth > 0) finishImage(img, src, pending);
@@ -175,15 +194,15 @@
 			}, () => rejectImage(img, src, pending));
 		}
 		const keepShown = shown && (artworkPending || candidates.length);
-		// Use the selected cached image as the underlay on the first visible cards.
-		// A better candidate keeps the previous image until decoding finishes.
-		const direct = !keepShown && eager && image && (image.startsWith("data:image/") || image === brand);
-		const underlay = direct ? image : brand;
+		// The prepared screen can paint the exact decoded asset before the
+		// mounted image fires load. Both layers reference the same resource.
+		const immediate = (preparedIcon && image === preparedIcon) || eager || image?.startsWith("data:image/");
+		const underlay = keepShown ? shown : (immediate ? image : null);
 		return h("span", { className: "cpm-card-icon cpm-market-artwork", "aria-hidden": true,
 			"data-cpm-icon-theme": isDark ? "dark" : "light",
-			"data-cpm-icon-pending": !keepShown && (artworkPending || image) ? "" : undefined,
-			"data-cpm-icon-waiting": !direct && !keepShown && artworkPending ? "" : undefined,
-			"data-cpm-graphic": underlay ? undefined : getPluginBadge(plugin).icon,
+			"data-cpm-icon-pending": (!keepShown && !reuse && artworkPending) || (image && shown !== image) ? "" : undefined,
+			"data-cpm-icon-waiting": !underlay && !reuse && artworkPending ? "" : undefined,
+			"data-cpm-graphic": image || underlay ? undefined : getPluginBadge(plugin).icon,
 			style: underlay ? { "--cpm-local-artwork": `url("${underlay}")` } : undefined,
 		},
 			image ? (shown && shown !== image ? [renderImage(shown, false), renderImage(image, true)] : renderImage(image, true))
@@ -241,7 +260,7 @@
 	function decodeArtwork(image, onReady, onError) {
 		if (image.hasAttribute("data-failed") || decodingArtwork.has(image)) return;
 		const finish = () => {
-			if (image.isConnected === false) return;
+			if (image.isConnected === false && !image.closest?.(".cpm-browse-rows")) return;
 			if (markArtworkReady(image)) onReady();
 			else onError();
 		};
@@ -252,7 +271,7 @@
 		}
 		decodingArtwork.add(image);
 		void image.decode().finally(() => decodingArtwork.delete(image)).then(finish, () => {
-			if (image.isConnected !== false) onError();
+			if (image.isConnected !== false || image.closest?.(".cpm-browse-rows")) onError();
 		});
 	}
 
@@ -372,10 +391,10 @@
 		defer(persistLoadedAvatars);
 	}
 
-	function PluginIcon({ plugin, isDark, eager = false, preferPreview = false, composer = false, artwork, artworkPending, catalog = false }) {
+	function PluginIcon({ plugin, isDark, eager = false, preferPreview = false, composer = false, artwork, artworkPending, presentation, preparedIcon, catalog = false }) {
 		const candidates = useMemo(() => catalog ? [] : getPluginIconCandidates(plugin, isDark, composer), [plugin, isDark, composer, catalog]);
 		if (catalog) return h(CatalogPluginIcon, {
-			key: JSON.stringify([plugin?.sourceId, plugin?.name, plugin?.source]), plugin: plugin || {}, artwork, artworkPending, eager, isDark,
+			key: JSON.stringify([plugin?.sourceId, plugin?.name, plugin?.source, plugin?.version]), plugin: plugin || {}, artwork, artworkPending, presentation, preparedIcon, eager, isDark,
 		});
 		const first = candidates[0];
 		if (!first) return h(PluginIconFallback, { plugin, isDark, eager });

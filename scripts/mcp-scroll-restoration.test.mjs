@@ -74,6 +74,8 @@ function clickSource(isMcpTab, target) {
   vm.runInNewContext(source.slice(start, end) + '\nselectSourceTab(target);', {
     isMcpTab, target, activeSourceId: 'a', view: { type: isMcpTab ? 'mcp' : 'browse' },
     useCallback: callback => callback, SESSION_STORE: store,
+    tabSelection: { current: null }, showingUpdates: false, installedFilterSources: new Set(),
+    loadMarketSource() {}, setRows() {}, prepareMarketTab() {}, showToast() {},
     gridRef: { current: { scrollTop: 30 } }, setActiveSourceId(id) { selected = id },
     scrollActiveTabIntoView() {}, scrollContentToTop() { reset = true },
   })
@@ -96,6 +98,34 @@ test('switching from MCP to another source cannot overwrite the previous source 
   assert.equal(returned.store.scrollTops.a, 560)
   assert.equal(returned.store.scrollTops.b, 920)
   assert.equal(clickSource(false, 'b').store.scrollTops.a, 30, 'ordinary source switching still saves the outgoing position')
+})
+
+test('the current tab stays selected until the requested screen is ready and the latest click wins', async () => {
+  const start = source.indexOf('const selectSourceTab = useCallback(')
+  const end = source.indexOf('const handleTabPointerUp', start)
+  const pending = new Map()
+  const selected = []
+  const view = { type: 'browse', sourceId: 'a' }
+  const store = { view, rows: { b: [], c: [] }, scrollTops: {}, state: { sources: [{ id: 'b' }, { id: 'c' }] } }
+  const select = vm.runInNewContext(source.slice(start, end) + '\nselectSourceTab', {
+    AbortController, AbortSignal, Image: class {},
+    isMcpTab: false, activeSourceId: 'a', view, showingUpdates: false, installedFilterSources: new Set(),
+    useCallback: callback => callback, SESSION_STORE: store, tabSelection: { current: null },
+    gridRef: { current: { scrollTop: 150 } }, setActiveSourceId: id => selected.push(id),
+    scrollActiveTabIntoView() {}, scrollContentToTop() {}, loadMarketSource() {}, setRows() {}, showToast() {},
+    prepareMarketTab: (id, _rows, signal) => new Promise(resolve => pending.set(id, { resolve, signal })),
+  })
+  const first = select('b')
+  assert.deepEqual(selected, [])
+  const second = select('c')
+  assert.equal(pending.get('b').signal.aborted, true)
+  pending.get('b').resolve()
+  await first
+  assert.deepEqual(selected, [])
+  pending.get('c').resolve()
+  await second
+  assert.deepEqual(selected, ['c'])
+  assert.equal(store.scrollTops.a, 150)
 })
 
 test('source scroll restoration runs on leaving MCP and never writes into the MCP container', () => {

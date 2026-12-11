@@ -181,6 +181,8 @@
 .cpm-grid.cpm-paged-grid {
 	display: block;
 }
+.cpm-grid[hidden] { display: none; }
+.cpm-browse-rows { display: contents; }
 .cpm-market-pages {
 	display: grid;
 	row-gap: 10px;

@@ -6,6 +6,7 @@ import vm from 'node:vm'
 const client = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
 const start = client.indexOf('const marketRefreshesRef = useRef')
 const end = client.indexOf('const onInstalled = useCallback', start)
+const read = client.slice(client.indexOf('function readCompactCatalog('), client.indexOf('async function prepareInitialMarket('))
 
 test('the selected catalog returns before Git refreshes run, and unrelated sources stay cold', async () => {
   let effect, tick
@@ -27,7 +28,7 @@ test('the selected catalog returns before Git refreshes run, and unrelated sourc
       return { plugins: [{ name: 'fresh' }] }
     },
   }
-  const loadMarket = vm.runInNewContext(client.slice(start, end) + '\nloadMarketSource', context)
+  const loadMarket = vm.runInNewContext(read + client.slice(start, end) + '\nloadMarketSource', context)
   const cleanup = effect()
   const first = loadMarket('modern')
   assert.equal(loadMarket('modern'), first)

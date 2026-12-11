@@ -37,6 +37,44 @@
 		return {};
 	}
 
+	function initializeHubSession() {
+		if (SESSION_STORE.state) return;
+		SESSION_STORE.state = loadCachedState();
+		SESSION_STORE.rows = loadCachedRows();
+		SESSION_STORE.seenPluginUpdates = loadSeenPluginUpdates();
+		SESSION_STORE.activeSourceId ||= SESSION_STORE.state.sources[0]?.id || "";
+	}
+
+	function readCompactCatalog(sourceId, signal) {
+		return api("/market?sourceId=" + encodeURIComponent(sourceId), {
+			signal, headers: { "X-UPH-Catalog-View": "compact" },
+		});
+	}
+
+	async function prepareInitialMarket(ctx, signal) {
+		initializeHubSession();
+		let state = SESSION_STORE.state;
+		if (!state.sources.length) state = await api("/state", { signal });
+		const source = state.sources.find(row => row.id !== "local" || (row.pluginCount ?? SESSION_STORE.rows?.local?.length) > 0);
+		if (!source || source.id === "skills-local") return;
+		let rows = SESSION_STORE.rows[source.id];
+		if (!Array.isArray(rows)) {
+			const body = await readCompactCatalog(source.id, signal);
+			rememberCatalogArtworkPreview(source.id, body.artworkPreview);
+			rows = body.plugins || [];
+			(SESSION_STORE.checkedCatalogs ||= new Set()).add(source.id);
+		}
+		if (signal.aborted) return;
+		SESSION_STORE.state = state;
+		SESSION_STORE.rows = { ...SESSION_STORE.rows, [source.id]: rows };
+		SESSION_STORE.activeSourceId = source.id;
+		scheduleBrowseRowsCache();
+		const installed = new Map(state.plugins.map(plugin => [plugin.name, plugin]));
+		const resolveIcon = createMarketplaceIconResolver(installed, state.sources);
+		const screen = marketScreenRows(rankMarketRows(rows, "", "default", plugin => installed.has(plugin.name)));
+		await prepareCatalogScreen(source.id, screen.map(resolveIcon), isDarkMode(ctx), signal);
+	}
+
 	let browseRowsCachePending = false;
 	function scheduleBrowseRowsCache() {
 		if (browseRowsCachePending) return;

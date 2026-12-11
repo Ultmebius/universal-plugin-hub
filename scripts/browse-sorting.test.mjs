@@ -6,12 +6,12 @@ import { parse } from 'acorn'
 
 const client = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
 const ast = parse(client, { ecmaVersion: 'latest' })
-function findBrowseView(node) {
-  if (node?.type === 'FunctionDeclaration' && node.id.name === 'BrowseView') return node
+function findFunction(node, name) {
+  if (node?.type === 'FunctionDeclaration' && node.id.name === name) return node
   for (const value of Object.values(node || {})) {
     for (const child of Array.isArray(value) ? value : [value]) {
       if (child && typeof child === 'object') {
-        const found = findBrowseView(child)
+        const found = findFunction(child, name)
         if (found) return found
       }
     }
@@ -21,7 +21,8 @@ function findBrowseView(node) {
 // name below must be found: an extraction that silently matches nothing would
 // let the whole file pass while proving nothing.
 const REQUIRED = ['sortInstalledNames', 'currentSourceInstalledNames', 'crossSourceInstalledNames', 'currentSourcePlugins', 'visible']
-const browseBody = findBrowseView(ast).body.body
+const browseBody = findFunction(ast, 'BrowseView').body.body
+const rank = findFunction(ast, 'rankMarketRows')
 const declared = new Set(browseBody
   .filter(node => node.type === 'VariableDeclaration')
   .flatMap(node => node.declarations.map(d => d.id.name)))
@@ -46,7 +47,7 @@ function render({ activeSourceId = 'anthropic', installed = plugins, sortBy = 'd
   const effects = []
   const context = { state: { plugins: installed }, rows, activeSourceId, sortBy, filter: 'all', query: '', SESSION_STORE: session,
     useMemo: fn => fn(), useRef: value => ({ current: value }), useEffect: fn => effects.push(fn) }
-  const names = vm.runInNewContext(sorting + '\nvisible.map(p => p.name)', context)
+  const names = vm.runInNewContext(client.slice(rank.start, rank.end) + '\n' + sorting + '\nvisible.map(p => p.name)', context)
   // Replay the effect commit, exactly as React does after the render.
   for (const effect of effects) effect()
   return Array.from(names)

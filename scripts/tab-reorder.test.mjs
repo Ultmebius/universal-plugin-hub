@@ -33,6 +33,8 @@ function harness({ widths = [112, null, 260, 230, 60], ids = widths.map((_, i) =
     useSafeLayoutEffect: fn => layouts.push(fn), useEffect: fn => effects.push(fn),
     tabsRef: { current: container }, tabRefs: { current: tabRefs },
     state, activeSourceId: '0', view: { type: 'mcp' }, isMcpTab: true,
+    isDark: false, query: '', sortBy: 'default', filter: 'all', showingUpdates: false,
+    installedFilterSources: new Set(), resolveMarketplaceIcon: plugin => plugin, loadMarketSource() {}, setRows() {},
     setState: fn => { state = fn(state) }, updateTabsMask() {}, showToast() {},
     setActiveSourceId() { throw new Error('drag incorrectly activated a source') },
     scrollActiveTabIntoView() { throw new Error('drag incorrectly scrolled to the active tab') },

@@ -73,16 +73,16 @@
 		return horizOk && vertOk;
 	}
 
-	let _cachedTipReactDOM;
-	function getTooltipReactDOM() {
-		if (_cachedTipReactDOM !== undefined) return _cachedTipReactDOM;
+	let cachedHubReactDOM;
+	function getHubReactDOM() {
+		if (cachedHubReactDOM !== undefined) return cachedHubReactDOM;
 		try {
 			const mod = typeof require === "function" ? require("react-dom") : null;
-			_cachedTipReactDOM = mod && typeof mod.createPortal === "function" ? mod : null;
+			cachedHubReactDOM = mod && typeof mod.createPortal === "function" ? mod : null;
 		} catch {
-			_cachedTipReactDOM = null;
+			cachedHubReactDOM = null;
 		}
-		return _cachedTipReactDOM;
+		return cachedHubReactDOM;
 	}
 
 	function restoreAnchorTarget(entry) {
@@ -336,7 +336,7 @@
 		}, h("div", { className: "cpm-tooltip-surface" }, displayText));
 
 		const needsBodyPortal = typeof HTMLElement === "undefined" || typeof HTMLElement.prototype?.showPopover !== "function";
-		const ReactDOM = needsBodyPortal ? getTooltipReactDOM() : null;
+		const ReactDOM = needsBodyPortal ? getHubReactDOM() : null;
 		if (needsBodyPortal && ReactDOM && typeof document !== "undefined" && document.body) {
 			return ReactDOM.createPortal(node, document.body);
 		}

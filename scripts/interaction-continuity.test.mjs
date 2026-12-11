@@ -73,7 +73,7 @@ test('source sorting survives installation, tab navigation and remounts until fi
     .map(code).join('\n')
   let result, view
   const context = { ...React, calcSearchScore: () => 1, SESSION_STORE: {} }
-  vm.runInNewContext('globalThis.sort = function(props) { const {state, rows, activeSourceId, filter, sortBy, query} = props;\n' + sorting + '\nglobalThis.installed = currentSourceInstalledNames; return visible.map(p => p.name); }', context)
+  vm.runInNewContext(code(func('rankMarketRows')) + '\nglobalThis.sort = function(props) { const {state, rows, activeSourceId, filter, sortBy, query} = props;\n' + sorting + '\nglobalThis.installed = currentSourceInstalledNames; return visible.map(p => p.name); }', context)
   function List(props) { result = Array.from(context.sort(props)); return null }
   let props = { state: { plugins: [] }, rows: { a: [{ name: 'alpha' }, { name: 'beta' }, { name: 'gamma' }], b: [{ name: 'delta' }] }, activeSourceId: 'a', filter: 'all', sortBy: 'default', query: '' }
   const render = async () => { await act(async () => { if (view) view.update(React.createElement(List, props)); else view = create(React.createElement(List, props)) }); return result }

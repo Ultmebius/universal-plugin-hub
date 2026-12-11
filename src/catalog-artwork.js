@@ -343,7 +343,11 @@ export async function visibleMarketplaceArtwork(sourceId) {
   // Paint saved artwork while the scan identifies the remaining work.
   const artwork = job.latest || await job.local || cached
   const pending = artworkJobs.get(sourceId) === job && job.remote !== false
-  return { ...artwork, pending, ...(pending && job.pendingNames ? { pendingNames: [...job.pendingNames] } : {}) }
+  const scanning = pending && job.remote === undefined && artwork === job.latest
+  // A completed disk snapshot also settled the rows with no artwork.
+  // They can use their normal badge immediately during the restart scan.
+  const pendingNames = job.pendingNames ? [...job.pendingNames] : artwork?.retryAfter > 0 ? [] : null
+  return { ...artwork, pending, ...(scanning ? { scanning } : {}), ...(pending && pendingNames ? { pendingNames } : {}) }
 }
 
 export async function openingMarketplaceArtwork(sourceId) {

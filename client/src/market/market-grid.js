@@ -4,6 +4,69 @@
 	const MARKET_GRID_INSET = 20;
 	const MARKET_ONE_COLUMN = "(max-width: 480px)";
 
+	function rankMarketRows(rows, query, sortBy, isInstalled) {
+		let list = rows;
+		if (query.trim()) {
+			list = rows.map(plugin => ({ plugin, score: calcSearchScore(query, plugin) }))
+				.filter(result => result.score > 0)
+				.sort((a, b) => b.score - a.score)
+				.map(result => result.plugin);
+		}
+		const byName = (a, b) => (a.displayName || a.name).localeCompare(b.displayName || b.name);
+		if (sortBy === "name-asc") return [...list].sort(byName);
+		if (sortBy === "name-desc") return [...list].sort((a, b) => byName(b, a));
+		if (!query.trim()) return [...list].sort((a, b) => Number(isInstalled(b)) - Number(isInstalled(a)) || byName(a, b));
+		return list;
+	}
+
+	function marketScreenRows(rows, scrollTop = 0) {
+		const columns = window.matchMedia?.(MARKET_ONE_COLUMN)?.matches ? 1 : 2;
+		const start = Math.max(0, Math.floor((scrollTop - MARKET_GRID_INSET) / MARKET_ROW_PITCH)) * columns;
+		const count = (Math.ceil(window.innerHeight / MARKET_ROW_PITCH) + 2) * columns;
+		return rows.slice(start, start + count);
+	}
+
+	function RetainedBrowseRows({ sourceId, sources, cards, paged, count, children }) {
+		const outlet = useRef(null);
+		const visited = useRef(new Map());
+		const portals = typeof document !== "undefined" && getHubReactDOM();
+		const entries = new Map(visited.current);
+		const rowsInMemory = [...entries].reduce((total, [id, entry]) => id === sourceId ? total : total + entry.count, sourceId ? count : 0);
+		for (const [id, entry] of entries) {
+			if (!sources.some(source => source.id === id)) {
+				entries.delete(id);
+			} else if (id !== sourceId && entry.paged && rowsInMemory > 1500) {
+				// Keep the pages that the scroller will restore. A small market
+				// keeps all its cards; a very large one keeps a viewport plus
+				// one neighbouring page on either side while it is detached.
+				const top = Math.max(0, (SESSION_STORE.scrollTops?.[id] || 0) - MARKET_GRID_INSET);
+				const columns = window.matchMedia?.(MARKET_ONE_COLUMN)?.matches ? 1 : 2;
+				const pitch = MARKET_ROW_PITCH * MARKET_PAGE_SIZE / columns;
+				const start = Math.max(0, Math.floor(top / pitch) - 1);
+				const end = Math.ceil((top + window.innerHeight) / pitch) + 1;
+				const pages = entry.cards.props.children.slice(start, end);
+				entries.set(id, { ...entry, count: pages.length * MARKET_PAGE_SIZE, paged: false, cards: React.cloneElement(entry.cards, null, pages) });
+			}
+		}
+		if (sourceId && portals) {
+			const host = entries.get(sourceId)?.host || document.createElement("div");
+			if (!host.className) host.className = "cpm-browse-rows";
+			entries.delete(sourceId);
+			entries.set(sourceId, { cards, paged, count, children, host });
+		}
+		useSafeLayoutEffect(() => {
+			visited.current = entries;
+			const target = outlet.current;
+			const host = entries.get(sourceId)?.host;
+			if (target && target.firstChild !== (host || null)) target.replaceChildren(...(host ? [host] : []));
+		});
+		if (!portals) return sourceId ? h(React.Fragment, null, children, cards) : null;
+		// Only the active list belongs to the document and its focus order.
+		// Detached portal hosts keep their mounted cards and decoded images.
+		return h(React.Fragment, null, h("div", { ref: outlet, className: "cpm-browse-rows" }),
+			[...entries].map(([id, entry]) => portals.createPortal(h(React.Fragment, null, entry.children, entry.cards), entry.host, id)));
+	}
+
 	function renderMarketCards(plugins, renderCard) {
 		if (plugins.length < MARKET_PAGE_THRESHOLD) return plugins.map(renderCard);
 		const pages = [];
@@ -19,54 +82,6 @@
 			}, page.map((plugin, index) => renderCard(plugin, start + index))));
 		}
 		return h("div", { className: "cpm-market-pages", role: "list", "aria-label": "插件" }, pages);
-	}
-
-	function useArtworkPaint(containerRef, visitKey, open, count) {
-		const visit = useRef(null);
-		useSafeLayoutEffect(() => {
-			const grid = containerRef.current;
-			if (!open || !grid) {
-				visit.current = null;
-				return;
-			}
-			if (visit.current?.key !== visitKey) visit.current = { key: visitKey, ready: false };
-			const frame = visit.current;
-			if (frame.ready || !count || typeof MutationObserver !== "function" || !grid.querySelectorAll) return;
-			const check = () => {
-				const viewport = grid.getBoundingClientRect();
-				const visible = node => {
-					const rect = node.getBoundingClientRect();
-					return rect.bottom > viewport.top && rect.top < viewport.bottom;
-				};
-				// Measure only visible page groups so offscreen content stays lazy.
-				const pages = [...grid.querySelectorAll(".cpm-market-page")];
-				const scopes = pages.length ? pages.filter(visible) : [grid];
-				const pending = scopes.flatMap(scope => [...scope.querySelectorAll("[data-cpm-icon-pending]")].filter(visible));
-				if (pending.length) {
-					grid.setAttribute?.("aria-busy", "true");
-					for (const tile of pending) {
-						const image = tile.querySelector("img:last-child");
-						if (image?.loading === "lazy") image.loading = "eager";
-					}
-					return true;
-				}
-				frame.ready = true;
-				cleanup();
-				return false;
-			};
-			const observer = new MutationObserver(check);
-			const cleanup = () => {
-				observer.disconnect();
-				grid.removeEventListener?.("scroll", check);
-				window.removeEventListener?.("resize", check);
-				grid.removeAttribute?.("aria-busy");
-			};
-			if (!check()) return;
-			observer.observe(grid, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-cpm-icon-pending"] });
-			grid.addEventListener("scroll", check, { passive: true });
-			window.addEventListener("resize", check);
-			return cleanup;
-		}, [containerRef, visitKey, open, count]);
 	}
 
 	function useMarketGridResize(gridRef, sourceId, enabled) {

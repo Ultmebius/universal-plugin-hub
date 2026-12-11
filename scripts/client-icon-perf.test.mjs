@@ -35,6 +35,8 @@ function loadIconRuntime(overrides = {}) {
       'globalThis.OriginalFallback = __origFallback;\n' +
       'globalThis.artworkHook = useCatalogArtwork;\n' +
       'globalThis.warmCatalogImages = warmCatalogImages;\n' +
+      'globalThis.prepareCatalogScreen = prepareCatalogScreen;\n' +
+      'globalThis.readPreparedCatalogScreen = readPreparedCatalogScreen;\n' +
       'globalThis.candidates = getPluginIconCandidates;\n' +
       'globalThis.markArtworkReady = markArtworkReady;\n' +
       'globalThis.saveArtworkHead = saveCatalogArtworkHead;\n' +
@@ -175,6 +177,71 @@ test('catalog opens with saved artwork and only publishes the newest complete sn
   assert.deepEqual(shown(), fresh, 'the removed entry is discarded with the old snapshot')
   await act(async () => { requests[0].resolve({ format: ARTWORK_FORMAT, revision: 'old', updatedAt: 80, icons: first }) })
   assert.deepEqual(shown(), fresh)
+  act(() => tree.unmount())
+})
+
+test('background discovery keeps a visible listing stable and the next visit uses the latest artwork', () => {
+  const { context } = loadIconRuntime()
+  const plugin = { name: 'unlisted-fixture', sourceId: 'new-market' }
+  const first = 'data:image/svg+xml;base64,YQ=='
+  const fresh = 'data:image/svg+xml;base64,Yg=='
+  const visit = {}
+  const render = (src, presentation) => React.createElement(context.PluginIcon, {
+    plugin, catalog: true, artwork: { src }, presentation,
+  })
+  let tree
+  act(() => { tree = create(render(first, visit)) })
+  act(() => tree.update(render(fresh, visit)))
+  assert.equal(tree.root.findByType('img').props.src, first)
+  act(() => tree.update(render(fresh, null)))
+  assert.equal(tree.root.findByType('img').props.src, first)
+  act(() => tree.update(render(fresh, {})))
+  assert.equal(tree.root.findByType('img').props.src, fresh)
+  act(() => tree.unmount())
+})
+
+test('settled catalogs survive tab changes and a changed listing revalidates by revision', async () => {
+  const requests = []
+  const { context } = loadIconRuntime({ api: async path => {
+    requests.push(path)
+    const url = new URL(path, 'http://localhost')
+    const id = url.searchParams.get('sourceId')
+    return { format: ARTWORK_FORMAT, revision: id, updatedAt: 7,
+      ...(url.searchParams.has('revision') ? {} : { icons: { sample: { src: id } } }) }
+  } })
+  function View({ id, rows }) {
+    return React.createElement('output', null, context.artworkHook(id, rows).icons?.sample.src)
+  }
+  const a = [{ name: 'first' }], b = [{ name: 'second' }]
+  const render = (id, rows) => React.createElement(View, { id, rows })
+  let tree
+  await act(async () => { tree = create(render('a', a)) })
+  await act(async () => tree.update(render('b', b)))
+  await act(async () => tree.update(render('a', a)))
+  assert.equal(tree.toJSON().children[0], 'a')
+  assert.equal(requests.length, 2)
+  await act(async () => tree.update(render('a', [...a])))
+  assert.equal(requests[2], '/market/artwork?sourceId=a&revision=a')
+  assert.equal(tree.toJSON().children[0], 'a')
+  act(() => tree.unmount())
+})
+
+test('a painted catalog image survives returning to its tab and a refresh can replace it', () => {
+  const { context } = loadIconRuntime()
+  const plugin = { name: 'unlisted', sourceId: 'arbitrary-market' }
+  const old = 'data:image/svg+xml;base64,YQ==', next = 'data:image/svg+xml;base64,Yg=='
+  const render = (src, catalogKey) => React.createElement(context.PluginIcon, {
+    plugin, catalog: true, artwork: { src }, presentation: { catalogKey },
+  })
+  let tree
+  act(() => { tree = create(render(old, 'same-catalog')) })
+  act(() => tree.root.findByType('img').props.onLoad({ currentTarget: {
+    src: old, complete: true, naturalWidth: 38, hasAttribute: () => false, setAttribute() {},
+  } }))
+  act(() => tree.update(render(next, 'same-catalog')))
+  assert.deepEqual(tree.root.findAllByType('img').map(image => image.props.src), [old])
+  act(() => tree.update(render(next, 'refreshed-catalog')))
+  assert.deepEqual(tree.root.findAllByType('img').map(image => image.props.src), [old, next])
   act(() => tree.unmount())
 })
 
@@ -444,17 +511,61 @@ test('a compact catalog preview paints before the full response and cannot trunc
 test('prewarming retries a failed decode and reuses a successful one', async () => {
   let decodes = 0
   const { context } = loadIconRuntime({ Image: class {
+    complete = true
+    naturalWidth = 38
+    hasAttribute() { return false }
+    setAttribute() {}
     decode() {
       decodes++
       return decodes === 1 ? Promise.reject(new Error('temporary decode failure')) : Promise.resolve()
     }
   } })
   const src = 'data:image/png;base64,YQ=='
-  for (const status of ['rejected', 'fulfilled', 'fulfilled']) {
+  for (const success of [false, true, true]) {
     const [result] = await context.warmCatalogImages([src])
-    assert.equal(result.status, status)
+    assert.equal(result, success)
   }
   assert.equal(decodes, 2)
+})
+
+test('the opening screen settles decoded images and slow tiles before revealing the list', async () => {
+  const ready = 'data:image/svg+xml,one'
+  const slow = 'data:image/svg+xml,two'
+  let startedSlow
+  const slowStarted = new Promise(resolve => { startedSlow = resolve })
+  const { context } = loadIconRuntime({ Image: class {
+    complete = true
+    naturalWidth = 38
+    hasAttribute() { return false }
+    setAttribute() {}
+    decode() {
+      if (this.src !== slow) return Promise.resolve()
+      startedSlow()
+      return new Promise(() => {})
+    }
+  } })
+  const rows = [{ name: 'fixture-ready' }, { name: 'fixture-slow' }]
+  context.rememberArtwork('arbitrary', { icons: {
+    'fixture-ready': { src: ready }, 'fixture-slow': { src: slow },
+  } })
+  const timeout = new AbortController()
+  const prepare = context.prepareCatalogScreen('arbitrary', rows, false, timeout.signal)
+  await slowStarted
+  assert.equal(context.readPreparedCatalogScreen('arbitrary', false), undefined)
+  await Promise.resolve()
+  timeout.abort(new DOMException('Test deadline', 'TimeoutError'))
+  await prepare
+  const icons = context.readPreparedCatalogScreen('arbitrary', false)
+  assert.equal(icons.get('fixture-ready'), ready)
+  assert.equal(icons.get('fixture-slow'), null)
+  assert.equal(context.readPreparedCatalogScreen('arbitrary', true), undefined)
+  let tree
+  act(() => { tree = create(React.createElement(context.PluginIcon, {
+    plugin: rows[1], catalog: true, preparedIcon: null, artwork: { src: slow },
+  })) })
+  assert.ok(tree.root.findByType('span').props['data-cpm-graphic'])
+  assert.equal(tree.root.findAllByType('img').length, 0)
+  act(() => tree.unmount())
 })
 
 test('pending catalog artwork recovers from a failed poll', async () => {

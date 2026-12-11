@@ -369,9 +369,9 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
         return sendJson(res, 200, { format: ARTWORK_FORMAT, revision: artwork?.revision || 'opening', updatedAt: artwork?.updatedAt || 0,
           icons: artwork?.icons || {}, openingNames: Object.keys(artwork?.head || {}).slice(0, 24) })
       }
-      const { revision, updatedAt, icons, pending, pendingNames } = await visibleMarketplaceArtwork(sourceId)
+      const { revision, updatedAt, icons, pending, pendingNames, scanning } = await visibleMarketplaceArtwork(sourceId)
       const unchanged = revision && revision === url.searchParams.get('revision')
-      return sendJson(res, 200, { format: ARTWORK_FORMAT, revision, updatedAt, ...(unchanged ? {} : { icons }), ...(pending ? { pending, pendingNames } : {}) })
+      return sendJson(res, 200, { format: ARTWORK_FORMAT, revision, updatedAt, ...(unchanged ? {} : { icons }), ...(scanning ? { scanning } : {}), ...(pending ? { pending, pendingNames } : {}) })
     }
 
     const compactCatalog = req.headers?.['x-uph-catalog-view'] === 'compact'

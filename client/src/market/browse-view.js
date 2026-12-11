@@ -1079,8 +1079,44 @@
 			}
 		}, [startAutoScroll, stopAutoScroll, updateDragPosition]);
 
-		const selectSourceTab = useCallback((sourceId) => {
+		const tabSelection = useRef(null);
+		useSafeLayoutEffect(() => () => tabSelection.current?.abort(), [isDark, query, sortBy, filter]);
+		const prepareMarketTab = useCallback((sourceId, catalog, signal) => {
+			const pinned = SESSION_STORE.browseSortSnapshots[sourceId];
+			const pinnedOrder = pinned?.filter === "all" && pinned.query === query && pinned.sortBy === sortBy;
+			const installed = new Set(state.plugins.filter(plugin => plugin.sourceId !== sourceId || !pinnedOrder
+				|| pinned.names.has(plugin.name)).map(plugin => plugin.name));
+			const ranked = rankMarketRows(catalog, query, sortBy, plugin => installed.has(plugin.name));
+			const screen = marketScreenRows(ranked, SESSION_STORE.scrollTops[sourceId]);
+			return prepareCatalogScreen(sourceId, screen.map(resolveMarketplaceIcon), isDark, signal);
+		}, [query, sortBy, state.plugins, resolveMarketplaceIcon, isDark]);
+		const selectSourceTab = useCallback(async (sourceId) => {
+			tabSelection.current?.abort();
 			if (isMcpTab || sourceId !== activeSourceId) {
+				const fromView = SESSION_STORE.view;
+				if (sourceId !== "skills-local" && typeof Image === "function"
+					&& !showingUpdates && !installedFilterSources.has(sourceId)) {
+					const controller = new AbortController();
+					tabSelection.current = controller;
+					const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(2200)]);
+					try {
+						let catalog = SESSION_STORE.rows?.[sourceId];
+						if (!Array.isArray(catalog)) {
+							const body = await loadMarketSource(sourceId, signal);
+							rememberCatalogArtworkPreview(sourceId, body.artworkPreview);
+							catalog = body.plugins || [];
+							if (!controller.signal.aborted) setRows(previous => ({ ...previous, [sourceId]: previous?.[sourceId] || catalog }));
+						}
+						await prepareMarketTab(sourceId, catalog, signal);
+					} catch (error) {
+						if (!controller.signal.aborted && SESSION_STORE.view === fromView) showToast("加载失败", error.message, { restart: false });
+						return;
+					} finally {
+						if (tabSelection.current === controller) tabSelection.current = null;
+					}
+					if (controller.signal.aborted || SESSION_STORE.view !== fromView
+						|| !SESSION_STORE.state.sources.some(source => source.id === sourceId)) return;
+				}
 				if (gridRef.current && view.type === "browse") {
 					SESSION_STORE.scrollTops[activeSourceId] = gridRef.current.scrollTop;
 				}
@@ -1090,7 +1126,8 @@
 			scrollActiveTabIntoView(sourceId, true);
 			SESSION_STORE.scrollTops[sourceId] = 0;
 			scrollContentToTop();
-		}, [isMcpTab, activeSourceId, view.type, setActiveSourceId, scrollActiveTabIntoView, scrollContentToTop]);
+		}, [isMcpTab, activeSourceId, view.type, setActiveSourceId, scrollActiveTabIntoView, scrollContentToTop,
+			showingUpdates, installedFilterSources, loadMarketSource, setRows, prepareMarketTab, showToast]);
 
 		const handleTabPointerUp = useCallback((e, s) => {
 			if (dragLiveRef.current.isSnapping) return;
@@ -1684,44 +1721,23 @@
 		};
 
 		// Upgraded smart fuzzy search, filter, and sort
-		const visible = useMemo(() => {
-			let list = currentSourcePlugins;
-
-			if (query.trim()) {
-				const scored = list
-					.map((p) => ({ plugin: p, score: calcSearchScore(query, p) }))
-					.filter((r) => r.score > 0)
-					.sort((a, b) => b.score - a.score);
-				list = scored.map((r) => r.plugin);
-			}
-
-			if (sortBy === "name-asc") {
-				list = [...list].sort((a, b) => (a.displayName || a.name).localeCompare(b.displayName || b.name));
-			} else if (sortBy === "name-desc") {
-				list = [...list].sort((a, b) => (b.displayName || b.name).localeCompare(a.displayName || a.name));
-			} else if (!query.trim()) {
-				// Use the installed set captured when this browsing order was chosen.
-				list = [...list].sort((a, b) => {
-					const instA = sortInstalledNames.has(a.name) || crossSourceInstalledNames.has(a.name) ? 1 : 0;
-					const instB = sortInstalledNames.has(b.name) || crossSourceInstalledNames.has(b.name) ? 1 : 0;
-					if (instB !== instA) return instB - instA;
-					return (a.displayName || a.name).localeCompare(b.displayName || b.name);
-				});
-			}
-
-			return list;
-		}, [currentSourcePlugins, query, sortBy, sortInstalledNames, crossSourceInstalledNames]);
+		const visible = useMemo(() => rankMarketRows(currentSourcePlugins, query, sortBy,
+			plugin => sortInstalledNames.has(plugin.name) || crossSourceInstalledNames.has(plugin.name)),
+		[currentSourcePlugins, query, sortBy, sortInstalledNames, crossSourceInstalledNames]);
 
 		const marketGridOpen = isSourceBrowse && filter === "all" && activeSourceId !== "skills-local";
+		const browseGridOpen = marketGridOpen || (isSourceBrowse && activeSourceId === "skills-local");
 		const pagedMarket = marketGridOpen && visible.length >= MARKET_PAGE_THRESHOLD;
 		useMarketGridResize(gridRef, activeSourceId, marketGridOpen);
 		const currentDetailPlugin = detail || (view && view.type === "detail" ? view.plugin : null);
 		const manageRecord = view.type === "manage" ? state.plugins.find(r => r.name === view.pluginName) : null;
 		const artworkDetailKey = view.type === "detail" ? currentDetailPlugin : manageRecord?.name;
-		const { icons: sourceArtwork, ready: artworkReady, pending: artworkPending, updatedAt: artworkUpdatedAt } = useCatalogArtwork(activeSourceId, rows?.[activeSourceId], lastCatalogScrollRef, artworkDetailKey);
-		const openingArtwork = useCatalogOpeningWindow(marketGridOpen && visible.length ? activeSourceId : null);
-		useArtworkPaint(gridRef, activeSourceId, isSourceBrowse && activeSourceId === "skills-local", visible.length);
-		useArtworkPaint(mcpGridRef, isDark, mcpsOpen, pluginMcpRows.length);
+		const { icons: sourceArtwork, localReady, ready: artworkComplete, pending: artworkPending, fallbackNames, updatedAt: artworkUpdatedAt } = useCatalogArtwork(activeSourceId, rows?.[activeSourceId], lastCatalogScrollRef, artworkDetailKey);
+		const catalogEpoch = detailEpochRef.current[activeSourceId] || 0;
+		const preparedIcons = !catalogEpoch ? readPreparedCatalogScreen(activeSourceId, isDark) : undefined;
+		const refreshedArtwork = catalogEpoch && artworkComplete ? artworkUpdatedAt : null;
+		const catalogKey = JSON.stringify([activeSourceId, isDark, catalogEpoch, refreshedArtwork]);
+		const presentation = useMemo(() => ({ catalogKey }), [marketGridOpen, catalogKey]);
 		const [otherArtwork, setOtherArtwork] = useState(() => new Map());
 		const rememberOtherArtwork = useCallback((id, icons) => {
 			setOtherArtwork(previous => {
@@ -1745,10 +1761,10 @@
 			return resolveMarketplaceIcon(listed || plugin);
 		};
 		useEffect(() => {
-			if (marketGridOpen && artworkReady && visible.length && !query.trim() && sortBy === "default") {
-				saveCatalogArtworkHead(activeSourceId, sourceArtwork, visible, artworkUpdatedAt);
+			if (marketGridOpen && sourceArtwork && artworkUpdatedAt && visible.length && !query.trim() && sortBy === "default") {
+				saveCatalogArtworkHead(activeSourceId, sourceArtwork, marketScreenRows(visible), artworkUpdatedAt, localReady ? false : artworkPending);
 			}
-		}, [marketGridOpen, artworkReady, artworkUpdatedAt, activeSourceId, sourceArtwork, visible, query, sortBy]);
+		}, [marketGridOpen, localReady, artworkPending, artworkUpdatedAt, activeSourceId, sourceArtwork, visible, query, sortBy]);
 
 		const refresh = async () => {
 			if (isRefreshing) return;
@@ -1977,6 +1993,10 @@
 		}, [closePluginHover]);
 		const marketCards = useMemo(() => marketGridOpen ? renderMarketCards(visible, (plugin, index) => {
 			const installKey = plugin.name.toLowerCase();
+			const hasPreview = sourceArtwork?.[plugin.name] || fallbackNames.has(plugin.name);
+			const unresolved = artworkPending === true || artworkPending?.has?.(plugin.name);
+			const preparedIcon = preparedIcons?.get(plugin.name);
+			const wait = preparedIcon === undefined && !hasPreview && unresolved && !localReady;
 			return h(MarketplaceCard, {
 				key: "plugin:" + plugin.id,
 				plugin,
@@ -1985,8 +2005,9 @@
 				paged: pagedMarket,
 				iconPlugin: resolveMarketplaceIcon(plugin),
 				artwork: sourceArtwork?.[plugin.name],
-				artworkPending: openingArtwork && index < 24
-					&& (!!sourceArtwork?.[plugin.name] || artworkPending === true || artworkPending?.has?.(plugin.name)),
+				artworkPending: wait,
+				presentation: wait ? null : presentation,
+				preparedIcon,
 				eagerIcon: index < 24,
 				installed: installedNames.has(plugin.name),
 				installing: installingNames.has(installKey),
@@ -1997,7 +2018,7 @@
 				onManage: onMarketManage,
 				onInstall: onMarketInstall,
 			});
-		}) : null, [marketGridOpen, pagedMarket, visible, sourceArtwork, artworkPending, openingArtwork, resolveMarketplaceIcon, installedNames, installingNames, isDark, onMarketHover, onMarketLeave, onMarketOpen, onMarketManage, onMarketInstall]);
+		}) : null, [marketGridOpen, pagedMarket, visible, sourceArtwork, artworkPending, fallbackNames, localReady, presentation, preparedIcons, resolveMarketplaceIcon, installedNames, installingNames, isDark, onMarketHover, onMarketLeave, onMarketOpen, onMarketManage, onMarketInstall]);
 		const updateInstalledPlugin = async (name) => {
 			const pending = updatingPluginsRef.current;
 			if (pending.has(name)) return;
@@ -2323,19 +2344,16 @@
 			// Browse View — Mode B: Normal Source Browser Grid
 			//
 			// Skills share this very element instead of rendering a second grid.
-			// Two sibling `.cpm-grid` blocks meant React unmounted the plugin
-			// grid and mounted a fresh one on every switch to or from Skills:
-			// a new scroll container and a full set of re-created cards, which
-			// read as a flash. One element keeps the container, its scroll
-			// position and the card nodes alive across sources — only the rows
-			// change, exactly like switching between two plugin sources.
-			isBrowse && (activeSourceId === "skills-local" || filter === "all") && !mcpsOpen && h("div", {
-				ref: gridRef,
+			// The active source uses the shared scroller, including Skills.
+			// Inactive sources keep their own cards outside the document.
+			h("div", {
+				hidden: !browseGridOpen,
+				ref: browseGridOpen ? gridRef : null,
 				onWheel: onGridWheel,
 				onScroll: onGridScroll,
 				className: "cpm-grid" + (pagedMarket ? " cpm-paged-grid" : "") + gridMaskClass,
 			},
-				activeSourceId === "skills-local"
+				h(RetainedBrowseRows, { sourceId: browseGridOpen ? activeSourceId : null, sources: state.sources, cards: marketCards, paged: pagedMarket, count: visible.length }, activeSourceId === "skills-local"
 					? [
 						visible.length === 0 && h("div", { key: "empty", className: "cpm-empty", style: { gridColumn: "1 / -1", textAlign: "center", padding: 30 } },
 							!rows?.["skills-local"] ? (skillsLoadFailed ? "加载 Skills 失败" : "正在加载 Skills…") : "没有找到匹配的 Skills"),
@@ -2348,12 +2366,9 @@
 							onClick: () => { closePluginHover(); setView({ type: "skill-detail", sourceId: "skills-local", skill }); },
 							action: h(SkillSwitch, { skill, busy: skillBusy === skill.id, onToggle: toggleSkill }) })),
 					]
-					: [
-						visible.length === 0 && h("div", { key: "empty", className: "cpm-empty", style: { gridColumn: "1 / -1", textAlign: "center", padding: "30px" } },
+					: visible.length === 0 && h("div", { className: "cpm-empty", style: { gridColumn: "1 / -1", textAlign: "center", padding: "30px" } },
 							loadingSourceId === activeSourceId ? "正在加载插件…" : (query.trim() ? "没有找到匹配的插件" : "该插件源暂无插件")
-						),
-						marketCards,
-					],
+						)),
 			),
 
 			mcpsOpen && h(McpOverview, {
@@ -2423,12 +2438,13 @@
 					if (hasOpening) rememberCatalogArtwork(newSourceId, opening);
 					if (!keepOpen) setAddDialog(false);
 					if (newSourceId && market?.kind !== "marketplace" && market?.source?.id === newSourceId && Array.isArray(market.plugins)) {
+						if (typeof Image === "function") await prepareMarketTab(newSourceId, market.plugins, AbortSignal.timeout(2200));
 						addedGitSourceIds.current.add(newSourceId);
 						(SESSION_STORE.checkedCatalogs ||= new Set()).add(newSourceId);
 						setRows((prev) => ({ ...prev, [newSourceId]: market.plugins }));
 						setState((prev) => prev.sources.some((source) => source.id === newSourceId)
 							? prev : { ...prev, sources: [...prev.sources, market.source] });
-						if (isMcpTab || newSourceId !== activeSourceId) setActiveSourceId(newSourceId);
+						if (isMcpTab || newSourceId !== activeSourceId) await selectSourceTab(newSourceId);
 						void refreshState({ quiet: true });
 						return;
 					}
@@ -2452,7 +2468,7 @@
 								}
 							} catch {}
 						};
-						if (isMcpTab || newSourceId !== activeSourceId) setActiveSourceId(newSourceId);
+						if (isMcpTab || newSourceId !== activeSourceId) await selectSourceTab(newSourceId);
 						// A tab that is already active has no effect to re-run for the
 						// same id, and the Skills tab has no browse effect at all, so
 						// both need the load here. A newly opened market tab refetches

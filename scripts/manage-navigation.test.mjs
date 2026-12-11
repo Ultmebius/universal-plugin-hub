@@ -33,7 +33,7 @@ test('opening management keeps the shared browser shell and stores it as the sou
     useRef(initial) { const i = cursor++; return slots[i] ||= { current: initial } },
     useCallback: callback => callback, useEffect() {},
   }
-  vm.runInNewContext(code(func('MarketApp')) + '\nglobalThis.App = MarketApp;', context)
+  vm.runInNewContext(code(func('initializeHubSession')) + '\n' + code(func('MarketApp')) + '\nglobalThis.App = MarketApp;', context)
   const render = () => { cursor = 0; return context.App({ ctx: {} }) }
   const browse = tree => tree.children.find(child => child?.type === 'browse')
   let tree = render()

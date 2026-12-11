@@ -47,7 +47,7 @@ test('the browse list is one grid element that skills and plugins share', () => 
   const [{ node, props }] = grids
   // It must be the scroll container the rest of the view drives.
   const ref = props.properties.find(p => p.key?.name === 'ref')
-  assert.equal(ref?.value?.name, 'gridRef')
+  assert.equal(client.slice(ref.value.start, ref.value.end), 'browseGridOpen ? gridRef : null')
   const callbacks = props.properties.find(p => p.key?.name === 'onScroll')
   assert.equal(callbacks?.value?.name, 'onGridScroll')
   // And both row sets must be rendered inside it, chosen per source. The

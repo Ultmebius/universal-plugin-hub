@@ -14,6 +14,8 @@
 		marketplaceIndex,
 		artwork,
 		artworkPending,
+		presentation,
+		preparedIcon,
 		paged = false,
 		catalog = false,
 	}) {
@@ -25,7 +27,7 @@
 			onMouseLeave: onMouseLeave ? (event) => onMouseLeave(event, plugin) : undefined,
 			onClick: onClick ? (event) => onClick(event, plugin) : undefined,
 		},
-			h(PluginIcon, { plugin: iconPlugin, artwork, artworkPending, catalog, isDark, eager: eagerIcon, preferPreview: true }),
+			h(PluginIcon, { plugin: iconPlugin, artwork, artworkPending, presentation, preparedIcon, catalog, isDark, eager: eagerIcon, preferPreview: true }),
 			h(action ? "button" : "div", { className: "cpm-card-body" + (action ? " cpm-card-open" : ""), type: action ? "button" : undefined,
 			onClick: action ? (event) => { event.stopPropagation(); onClick?.(event, plugin); } : undefined },
 				h("div", { className: "cpm-card-name" },
