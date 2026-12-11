@@ -34,7 +34,7 @@ export function createProfileApplicator(ctx) {
   // as a failure the client can act on, and the queue moves on.
   const RECONCILE_TIMEOUT_MS = 60_000
 
-  function applyProfile(requiredIds = []) {
+  function applyProfile(requiredIds = [], { updatedManifests = [] } = {}) {
     const token = ++seq
     last = Object.freeze({ application: 'pending', token })
     // A change arriving while the queued reconciliation has not started yet is
@@ -43,6 +43,7 @@ export function createProfileApplicator(ctx) {
     if (queued && !queued.started) {
       queued.token = token
       queued.ids.push(...requiredIds)
+      queued.manifests.push(...updatedManifests)
       // `done` must resolve with *this* change's token, not the token the run
       // started with: report the caller's own identity.
       const done = queued.run.then((outcome) => ({ ...outcome, token }))
@@ -51,7 +52,7 @@ export function createProfileApplicator(ctx) {
       }, () => {})
       return { token, done }
     }
-    const pending = { started: false, token, ids: [...requiredIds], run: null }
+    const pending = { started: false, token, ids: [...requiredIds], manifests: [...updatedManifests], run: null }
     queued = pending
     const run = pending.run = queue.then(async () => {
       pending.started = true
@@ -63,7 +64,14 @@ export function createProfileApplicator(ctx) {
         if (!hmr || typeof hmr.reconcileProfile !== 'function') {
           return { application: 'restart-required', restartReason: 'no-hmr', token: pending.token }
         }
-        const reconcile = () => hmr.reconcileProfile(ids)
+        const reconcile = () => {
+          // DSH normally refreshes caches under the profile directory, not the shared host package directory.
+          const manifests = pending.manifests.length > 0 ? hmr.manifests : undefined
+          if (typeof manifests?.invalidate === 'function') {
+            for (const path of new Set(pending.manifests)) manifests.invalidate(path)
+          }
+          return hmr.reconcileProfile(ids)
+        }
         let timer
         const timeout = new Promise((_, reject) => {
           timer = setTimeout(() => reject(new Error(`reconcileProfile did not settle within ${RECONCILE_TIMEOUT_MS}ms`)), RECONCILE_TIMEOUT_MS)

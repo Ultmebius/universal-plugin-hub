@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os'
 import { gzipSync } from 'node:zlib'
 import { EventEmitter } from 'node:events'
 import { Readable } from 'node:stream'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 
 const TEST_HOME = mkdtempSync(join(tmpdir(), 'uph-host-pkg-'))
 const TEST_HOST_MODULES = join(TEST_HOME, 'profiles', 'node_modules')
@@ -17,6 +19,36 @@ const parser = await import('../src/parser.js')
 const install = await import('../src/install.js')
 const { apply } = await import('../src/index.js')
 const { mountRoutes } = await import('../src/routes.js')
+
+test('the Hub package can be upgraded without pnpm build approval', () => {
+  const { scripts } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  for (const hook of ['preinstall', 'install', 'postinstall']) {
+    assert.equal(scripts?.[hook], undefined, `${hook} would require pnpm build approval`)
+  }
+})
+
+test('the manual LSP repair command returns a failure status when provisioning fails', () => {
+  resetHome()
+  const preload = `globalThis.fetch = async () => ({ok: true, json: async () => ({versions: {}})})`
+  const script = fileURLToPath(new URL('./postinstall.js', import.meta.url))
+  const result = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(preload)}`, script], {
+    encoding: 'utf8',
+  })
+  assert.ifError(result.error)
+  assert.match(result.stderr, /host package provisioning skipped/)
+  assert.equal(result.status, 1)
+
+  const version = install.findDshVersion(TEST_HOST_MODULES)
+  for (const name of install.LSP_HOST_PACKAGES) {
+    const pkgDir = join(TEST_HOST_MODULES, name)
+    mkdirSync(pkgDir, { recursive: true })
+    writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name, version }))
+  }
+  const ready = spawnSync(process.execPath, [script], { encoding: 'utf8' })
+  assert.ifError(ready.error)
+  assert.equal(ready.status, 0, ready.stderr)
+  assert.match(ready.stdout, /host packages already present/)
+})
 
 test.after(() => {
   try { rmSync(TEST_HOME, { recursive: true, force: true }) } catch {}
@@ -307,6 +339,7 @@ test('apply() logs warning when startup provisioning returns ok:false and routes
 
   // Verify mountRoutes calls ensureHostPackages BEFORE applyProfile for LSP plugins and skips for hook-only plugins
   const events = []
+  let provisioningError
   let mountedHandler = null
   const webServer = {
     register(opts) {
@@ -323,6 +356,7 @@ test('apply() logs warning when startup provisioning returns ok:false and routes
     },
     async (pkgs) => {
       events.push(`ensureHostPackages:${pkgs.join(',')}`)
+      if (provisioningError) return { ok: false, error: provisioningError, installed: [] }
       return { ok: true, installed: pkgs }
     },
   )
@@ -369,9 +403,31 @@ test('apply() logs warning when startup provisioning returns ok:false and routes
     `ensureHostPackages:${install.LSP_HOST_PACKAGES.join(',')}`,
     'applyProfile',
   ])
+
+  provisioningError = 'package download failed (HTTP 503)'
+  const refreshedDir = join(TEST_HOME, 'lsp-refresh')
+  mkdirSync(join(refreshedDir, '.claude-plugin'), { recursive: true })
+  writeFileSync(join(refreshedDir, '.claude-plugin', 'plugin.json'), readFileSync(join(lspDir, '.claude-plugin', 'plugin.json')))
+  for (const call of [
+    { path: '/plugins/install', body: { sourceId: 'local', pluginName: 'lsp-plugin' } },
+    { path: '/plugins/lsp-plugin/toggle', body: { enabled: true } },
+    { path: '/plugins/lsp-plugin/update' },
+    { path: '/plugins/local/import', body: { path: refreshedDir, overwrite: true } },
+  ]) {
+    events.length = 0
+    const response = await dispatch(mountedHandler, { method: 'POST', ...call })
+    assert.equal(response.body.ok, true, `${call.path} must keep the saved plugin`)
+    assert.equal(response.body.application, 'failed', `${call.path} must report unavailable LSP`)
+    assert.match(response.body.applicationError, /LSP.*HTTP 503/)
+    assert.deepEqual(events, [`ensureHostPackages:${install.LSP_HOST_PACKAGES.join(',')}`, 'applyProfile'])
+  }
+  provisioningError = undefined
+  const retry = await dispatch(mountedHandler, { method: 'POST', path: '/plugins/lsp-plugin/update' })
+  assert.equal(retry.body.ok, true)
+  assert.equal(retry.body.application, 'scheduled')
 })
 
-test('concurrent ensureHostPackages calls serialize and avoid duplicate package fetches', async () => {
+test('startup provisioning joins the same queue as concurrent LSP installs', async () => {
   resetHome()
 
   for (const name of ['lsp-concurrent-1', 'lsp-concurrent-2']) {
@@ -405,13 +461,11 @@ test('concurrent ensureHostPackages calls serialize and avoid duplicate package 
   let notifyFetchStarted = null
   const fetchStarted = new Promise((resolve) => { notifyFetchStarted = resolve })
   const fetchGate = new Promise((resolve) => { releaseFetch = resolve })
-  let startupMode = true
   let packumentFetchCount = 0
 
   const fake = createFakeCtx()
   const prevFetch = globalThis.fetch
   globalThis.fetch = async (url) => {
-    if (startupMode) return { ok: true, status: 200, json: async () => ({ versions: {} }) }
     const s = String(url)
     if (s.endsWith('.tgz')) {
       const pkg = decodeURIComponent(s.split('/').slice(-1)[0].replace(/\.tgz$/, ''))
@@ -439,9 +493,6 @@ test('concurrent ensureHostPackages calls serialize and avoid duplicate package 
 
   try {
     apply(fake.ctx)
-    await fake.listeners.get('profileContext')({ profileContext: { name: 'desktop' } })
-    await apply.provisioned()
-    startupMode = false
 
     const onWebServer = fake.listeners.get('webServer')
     assert.ok(onWebServer, 'webServer listener must register')
@@ -468,7 +519,7 @@ test('concurrent ensureHostPackages calls serialize and avoid duplicate package 
       path: '/plugins/install',
       body: { sourceId: 'local', pluginName: 'lsp-concurrent-2' },
     })
-    await new Promise((r) => setTimeout(r, 25))
+    await fake.listeners.get('profileContext')({ profileContext: { name: 'desktop' } })
     releaseFetch()
 
     const [resFirst, resSecond] = await Promise.all([pFirst, pSecond])
@@ -476,6 +527,7 @@ test('concurrent ensureHostPackages calls serialize and avoid duplicate package 
     assert.equal(resFirst.body.ok, true)
     assert.equal(resSecond.status, 200)
     assert.equal(resSecond.body.ok, true)
+    assert.equal((await apply.provisioned()).ok, true)
 
     assert.equal(install.hasHostPackagesInstalled(install.LSP_HOST_PACKAGES), true, 'LSP_HOST_PACKAGES must be installed')
     assert.equal(packumentFetchCount, install.LSP_HOST_PACKAGES.length, 'serialized installs must fetch each packument once')
@@ -923,7 +975,7 @@ test('installProfilePackages removes stale profiles/node_modules shadow when nat
   }
 })
 
-test('apply() reads live DSH version from pluginPackages service to upgrade stale host packages', async () => {
+test('startup repairs LSP packages for the live DSH and reloads saved LSP entries with fresh manifests', async () => {
   resetHome('0.2.2-rc.3')
   const sharedNm = TEST_HOST_MODULES
   for (const pkg of install.LSP_HOST_PACKAGES) {
@@ -936,6 +988,12 @@ test('apply() reads live DSH version from pluginPackages service to upgrade stal
   }
 
   const allHostPkgs = [...install.LSP_HOST_PACKAGES]
+  const lspIds = ['lsp-core', 'lsp-existing-demo', 'lsp-tool']
+  install.writeCordisPatch([{ insert: [
+    ...allHostPkgs.map((name, index) => ({ id: lspIds[index], name })),
+    { id: 'unrelated', name: 'other-package' },
+    { id: 'disabled-lsp', name: '@deepseek-ai/dsh-lsp-stdio', disabled: true },
+  ] }])
   const tarballs = new Map(allHostPkgs.map((pkg) => [
     pkg,
     makeTarGz({
@@ -945,6 +1003,25 @@ test('apply() reads live DSH version from pluginPackages service to upgrade stal
   ]))
 
   const fake = createFakeCtx()
+  const hmr = fake.ctx.get('hmr')
+  const invalidated = []
+  let finishBoot
+  let applying = false
+  hmr.manifests = {
+    invalidate(path) {
+      assert.equal(applying, true, 'manifest invalidation belongs inside the DSH reload transaction')
+      invalidated.push(path)
+    },
+  }
+  hmr.runExclusive = async (reconcile) => {
+    applying = true
+    try { return await reconcile() } finally { applying = false }
+  }
+  const reconcileProfile = hmr.reconcileProfile.bind(hmr)
+  hmr.reconcileProfile = (ids) => {
+    assert.deepEqual(invalidated, allHostPkgs.map((pkg) => join(sharedNm, pkg, 'package.json')))
+    return reconcileProfile(ids)
+  }
   const queried = []
   const pluginPackages = {
     packageOf(specifier, parentURL) {
@@ -954,7 +1031,17 @@ test('apply() reads live DSH version from pluginPackages service to upgrade stal
     },
   }
   const origGet = fake.ctx.get.bind(fake.ctx)
-  fake.ctx.get = (name) => (name === 'pluginPackages' ? pluginPackages : origGet(name))
+  const appReady = {
+    onReady(listener) {
+      finishBoot = listener
+      return () => { finishBoot = undefined }
+    },
+  }
+  fake.ctx.get = (name) => {
+    if (name === 'pluginPackages') return pluginPackages
+    if (name === 'appReady') return appReady
+    return origGet(name)
+  }
 
   const prevFetch = globalThis.fetch
   globalThis.fetch = async (url) => {
@@ -990,10 +1077,20 @@ test('apply() reads live DSH version from pluginPackages service to upgrade stal
     assert.equal(res.ok, true)
     assert.equal(res.installed.length, allHostPkgs.length)
     assert.equal(queried.some((q) => q.specifier === '@deepseek-ai/dsh-app-boot'), true)
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual(fake.hmrCalls, [], 'reconciliation must wait for the host to finish booting')
+    assert.equal(typeof finishBoot, 'function')
+    finishBoot()
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual(fake.hmrCalls, [lspIds])
     for (const pkg of allHostPkgs) {
       const m = JSON.parse(readFileSync(join(sharedNm, pkg, 'package.json'), 'utf8'))
       assert.equal(m.version, '0.2.2-rc.5')
     }
+
+    await fake.listeners.get('profileContext')({ profileContext: { name: 'desktop', installAnchor }, get: fake.ctx.get })
+    assert.deepEqual(await apply.provisioned(), { ok: true, installed: [] })
+    assert.deepEqual(fake.hmrCalls, [lspIds], 'an already healthy startup must not reload the profile')
   } finally {
     globalThis.fetch = prevFetch
   }

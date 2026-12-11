@@ -64,6 +64,25 @@ test('a reconcile that never settles is bounded and does not pin the queue', asy
   assert.ok(Date.now() - started < 1000)
 })
 
+test('coalesced reloads invalidate each repaired package manifest once before applying entries', async () => {
+  const calls = []
+  const apply = createProfileApplicator({ hmr: {
+    manifests: { invalidate: (path) => calls.push(path) },
+    reconcileProfile: async (ids) => {
+      calls.push(ids)
+      return { warnings: [] }
+    },
+  } })
+  const core = join('shared', 'dsh-lsp', 'package.json')
+  const stdio = join('shared', 'dsh-lsp-stdio', 'package.json')
+  const first = apply(['lsp-core'], { updatedManifests: [core] })
+  const second = apply(['lsp-demo'], { updatedManifests: [core, stdio] })
+
+  assert.equal((await first.done).application, 'applied')
+  assert.equal((await second.done).application, 'applied')
+  assert.deepEqual(calls, [core, stdio, ['lsp-core', 'lsp-demo']])
+})
+
 test('an unavailable HMR reports saved, not live', async () => {
   const apply = createProfileApplicator({ root: { get: () => undefined } })
   assert.equal(scheduledResult({ ok: true }, apply).application, 'scheduled')
@@ -101,7 +120,7 @@ test('createProfileApplicator resolves hmr on plain mock contexts without .get',
       },
     },
   })
-  scheduledResult({ ok: true }, directApply, ['a'])
+  directApply(['a'], { updatedManifests: [join('shared', 'package.json')] })
   const directDone = await waitFor(directApply, (s) => s.application === 'applied')
   assert.equal(directDone.application, 'applied')
 

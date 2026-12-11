@@ -2,14 +2,12 @@
  * Plugin entry point: mounts the HTTP routes once the profile composes
  * the webServer service, attaches the native Cordis plugin-hook runtime, and
  * provisions the LSP host packages (`dsh-lsp`, `dsh-lsp-stdio`, `dsh-tool-lsp`)
- * on startup. `scripts/postinstall.js` does the same LSP pre-provisioning during
- * `dsh plugin add`, but package managers gate install scripts behind an approval
- * prompt, so startup is the reliable path.
+ * when DSH starts and before applying changes that need LSP support.
  */
 import { mountRoutes } from './routes.js'
 import { startupMarketplaceArtwork } from './catalog-artwork.js'
 import { cancelAllOAuthVerifications } from './oauth.js'
-import { syncAllInstalledSkillsToDsh, installProfilePackages, hasHostPackagesInstalled, findDshMainNodeModules, toolCallIconGroups, LSP_HOST_PACKAGES, migrateLegacyHookBridges } from './install.js'
+import { syncAllInstalledSkillsToDsh, installProfilePackages, hasHostPackagesInstalled, findDshMainNodeModules, resolveHostPackageRoot, toolCallIconGroups, LSP_HOST_PACKAGES, migrateLegacyHookBridges, readCordisPatch } from './install.js'
 import { attachPluginHooksRuntime } from './hooks.js'
 import { createSkillsManager } from './skills.js'
 import { sweepTrash, resolveOptionalService } from './store.js'
@@ -23,6 +21,7 @@ import {
   invalidateAtPluginsCache,
 } from './at-plugins.js'
 import { createRequire } from 'node:module'
+import { realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import semver from 'semver'
@@ -42,6 +41,12 @@ export function apply(ctx) {
   let liveDshVersion
   let profileHostCtx = null
   const applyProfile = createProfileApplicator(ctx)
+
+  function enqueueProvisioning(provision) {
+    const run = provisionQueue.then(provision)
+    provisionQueue = run.catch(() => {})
+    return run
+  }
 
   function resolveRuntimeDshVersion(hostCtx) {
     const pluginPackages =
@@ -70,8 +75,7 @@ export function apply(ctx) {
     if (list.length === 0 || hasHostPackagesInstalled(list, undefined, dshVersion)) {
       return { ok: true, installed: [] }
     }
-    const run = provisionQueue.catch(() => {}).then(async () => {
-      await provisioned.catch(() => {})
+    return enqueueProvisioning(async () => {
       const currentDshVersion = liveDshVersion ?? resolveRuntimeDshVersion(profileHostCtx || ctx)
       const missing = list.filter((name) => !hasHostPackagesInstalled([name], undefined, currentDshVersion))
       if (missing.length === 0) return { ok: true, installed: [] }
@@ -89,8 +93,6 @@ export function apply(ctx) {
         return { ok: false, error: err.message, installed: [] }
       }
     })
-    provisionQueue = run.catch(() => {})
-    return run
   }
 
   ctx.inject(['profileContext'], async (hostCtx) => {
@@ -98,6 +100,10 @@ export function apply(ctx) {
     const name = hostCtx.profileContext?.name
     if (typeof name === 'string' && name.trim()) process.env.DSH_PROFILE = name.trim()
     liveDshVersion = resolveRuntimeDshVersion(hostCtx)
+    const startupLspIds = readCordisPatch()
+      .flatMap(block => Array.isArray(block?.insert) ? block.insert : [])
+      .filter(entry => typeof entry?.id === 'string' && entry.disabled !== true && LSP_HOST_PACKAGES.includes(entry.name))
+      .map(entry => entry.id)
 
     // Ensure all installed plugin skills are immediately synced to $DSH_HOME/skills
     try {
@@ -135,19 +141,33 @@ export function apply(ctx) {
     // Detached on purpose: Cordis awaits whatever apply returns, and this does
     // network probes and tarball extraction — the hub fiber must not wait on it.
     // Exposed on the callback for tests that need to await it.
-    const startupOptions = liveDshVersion !== undefined ? { dshVersion: liveDshVersion } : undefined
-    const provisioning = installProfilePackages([...LSP_HOST_PACKAGES], startupOptions).then((res) => {
-      if (res && !res.ok) {
-        ctx.logger?.warn?.(`[universal-plugin-hub] host package provisioning skipped: ${res.error}`)
-      } else if (res?.installed?.length > 0) {
-        ctx.logger?.info?.(`[universal-plugin-hub] provisioned host packages (${res.installed.join(', ')})`)
+    provisioned = enqueueProvisioning(async () => {
+      try {
+        const runtimeModules = findDshMainNodeModules()
+        const startupOptions = liveDshVersion !== undefined ? { runtimeModules, dshVersion: liveDshVersion } : { runtimeModules }
+        const res = await installProfilePackages(LSP_HOST_PACKAGES, startupOptions)
+        if (!res.ok) {
+          ctx.logger?.warn?.(`[universal-plugin-hub] host package provisioning skipped: ${res.error}`)
+        } else if (res.installed?.length > 0) {
+          ctx.logger?.info?.(`[universal-plugin-hub] provisioned host packages (${res.installed.join(', ')})`)
+          if (startupLspIds.length > 0) {
+            const root = realpathSync(resolveHostPackageRoot(runtimeModules))
+            const updatedManifests = res.installed.map(pkg => join(root, pkg, 'package.json'))
+            const reloadLsp = () => { applyProfile(startupLspIds, { updatedManifests }) }
+            const appReady = resolveOptionalService(hostCtx, 'appReady') || resolveOptionalService(ctx, 'appReady')
+            if (typeof appReady?.onReady === 'function') {
+              ctx.effect(() => appReady.onReady(reloadLsp), 'universal-plugin-hub: reload repaired LSP entries')
+            } else {
+              reloadLsp()
+            }
+          }
+        }
+        return res
+      } catch (err) {
+        ctx.logger?.warn?.(`[universal-plugin-hub] host package provisioning skipped: ${err.message}`)
+        return { ok: false, error: err.message, installed: [] }
       }
-      return res
-    }).catch((err) => {
-      ctx.logger?.warn?.(`[universal-plugin-hub] host package provisioning skipped: ${err.message}`)
-      return { ok: false, error: err.message, installed: [] }
     })
-    provisioned = provisioning
   })
   // Exposed only so a test can await the detached provisioning.
   apply.provisioned = () => provisioned

@@ -30,14 +30,28 @@ import { listAtPlugins, invalidateAtPluginsCache } from './at-plugins.js'
 
 function scheduledIfOk(result, applyProfile, ids) {
   if (!result || result.ok === false) return result
-  return scheduledResult(result, applyProfile, ids)
+  const scheduled = scheduledResult(result, applyProfile, ids)
+  // Reconcile the saved profile while preserving any specific provisioning error.
+  return result.application === 'failed' ? result : scheduled
 }
 
 async function ensurePluginHostPackages(ensureHostPackages, pluginName, result, enabled = true) {
   if (!enabled || result?.ok === false || typeof ensureHostPackages !== 'function') return result
   const needed = requiredHostPackagesForPlugin(pluginName)
-  if (needed.length > 0) await ensureHostPackages(needed).catch(() => {})
-  return result
+  if (needed.length === 0) return result
+  let error
+  try {
+    const provisioning = await ensureHostPackages(needed)
+    if (provisioning?.ok !== false) return result
+    error = provisioning.error
+  } catch (err) {
+    error = err?.message || String(err)
+  }
+  return {
+    ...result,
+    application: 'failed',
+    applicationError: error ? `无法准备 LSP 依赖：${error}` : '无法准备 LSP 依赖',
+  }
 }
 
 function createNdjsonStream(req, res) {
@@ -547,7 +561,7 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
         invalidateAtPluginsCache()
         if (Array.isArray(result?.refreshed) && result.refreshed.length > 0) {
           for (const refreshedName of result.refreshed) {
-            await ensurePluginHostPackages(ensureHostPackages, refreshedName, result)
+            result = await ensurePluginHostPackages(ensureHostPackages, refreshedName, result)
           }
           return stream.result(scheduledIfOk(result, applyProfile))
         }
@@ -1087,8 +1101,8 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
       invalidateMarketplaceCache(sourceId)
       invalidateLocalIconCache(sourceId)
       invalidateAtPluginsCache()
-      await ensurePluginHostPackages(ensureHostPackages, pluginName, result)
-      return sendJson(res, 200, scheduledIfOk(result, applyProfile))
+      const provisioned = await ensurePluginHostPackages(ensureHostPackages, pluginName, result)
+      return sendJson(res, 200, scheduledIfOk(provisioned, applyProfile))
     }
 
     if (method === 'POST' && path.startsWith('/plugins/') && path.endsWith('/toggle')) {
@@ -1108,8 +1122,8 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
       invalidateMarketplaceCache()
       invalidateLocalIconCache()
       invalidateAtPluginsCache()
-      await ensurePluginHostPackages(ensureHostPackages, pluginName, result)
-      return sendJson(res, 200, scheduledIfOk(withPluginDetail(result, pluginName), applyProfile))
+      const provisioned = await ensurePluginHostPackages(ensureHostPackages, pluginName, result)
+      return sendJson(res, 200, scheduledIfOk(withPluginDetail(provisioned, pluginName), applyProfile))
     }
 
     if (method === 'POST' && path === '/restart') {

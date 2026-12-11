@@ -45,8 +45,7 @@
   "scripts": {
     "build:client": "node scripts/build-client.mjs",
     "check:client": "node scripts/build-client.mjs --check",
-    "prepack": "node scripts/build-client.mjs --check",
-    "postinstall": "node scripts/postinstall.js"
+    "prepack": "node scripts/build-client.mjs --check"
   },
   "dsh": {
     "bundle": {
