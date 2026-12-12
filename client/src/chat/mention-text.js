@@ -48,7 +48,7 @@
 			AT_PLUGIN_WIRE_RE.lastIndex = at;
 			const wire = AT_PLUGIN_WIRE_RE.exec(text);
 			if (wire !== null) {
-				if (isAtPluginLeftBoundary(text, at)) {
+				if (wire[2] !== undefined && isAtPluginLeftBoundary(text, at)) {
 					try {
 						const decoded = decodeURIComponent(wire[2]);
 						const live = byLowerName?.get(decoded.toLowerCase()) || null;

@@ -17,6 +17,13 @@ import { safeSegment, pluginPath, sourceRepositoryDir, snapshotSourceRepository,
 import { parseAgentDefinition } from './agents-map.js'
 import { buildPluginIcons, supportsRemoteIconManifest, touchLru, setLru } from './icons.js'
 
+import {
+  adaptManifest, connectorAuthentication, createPluginDescriptor, formatDisplayName,
+  MARKETPLACE_COMPONENT_KEYS, mergeManifestWithRow, normalizeVersion, resolveMarketplacePluginSource,
+} from './ecosystems/plugin.js'
+
+export { formatDisplayName, MARKETPLACE_COMPONENT_KEYS, mergeManifestWithRow, normalizeVersion }
+
 const DIR_PARSER_CACHE = new Map()
 const DIR_PARSER_CACHE_TTL = 20000 // 20s TTL for file scanning
 let PARSER_CACHE_REVISION = 0
@@ -164,38 +171,9 @@ export function resolvePluginSpecPath(dir, specPath) {
   }
 }
 
-function resolveMarketplacePluginSource(rawSource, pluginRootMeta) {
-  if (rawSource?.source === 'local') {
-    const localPath = typeof rawSource.path === 'string' ? rawSource.path.trim() : ''
-    if (!localPath.startsWith('./')) return null
-    return localPath
-  }
-  if (rawSource && typeof rawSource === 'object') {
-    return normalizeRemotePluginSource(rawSource)
-  }
-  if (typeof rawSource === 'string') {
-    const trimmed = rawSource.trim()
-    if (!trimmed || trimmed === '.' || trimmed === './') return './'
-    if (trimmed.startsWith('./')) return trimmed
-    if (/^https?:\/\//i.test(trimmed) || /^git@/i.test(trimmed)) return trimmed
-    if (trimmed.startsWith('/') || trimmed.includes('..') || /^[a-z]:/i.test(trimmed)) return null
-    const rawBase = typeof pluginRootMeta === 'string' ? pluginRootMeta.trim() : ''
-    if (rawBase && (rawBase.includes('..') || rawBase.startsWith('/') || /^[a-z]:/i.test(rawBase))) return null
-    const baseRoot = rawBase.replace(/^\.\//, '').replace(/^\/+|\/+$/g, '')
-    const combined = baseRoot ? `${baseRoot}/${trimmed.replace(/^\/+/, '')}` : trimmed
-    return `./${combined}`
-  }
-  return './'
-}
-
 export function invalidateParserCaches() {
   DIR_PARSER_CACHE.clear()
   PARSER_CACHE_REVISION += 1
-}
-
-export function formatDisplayName(name) {
-  if (!name) return ''
-  return name.replace(/[-_]+/g, ' ').replace(/^\w/, (c) => c.toUpperCase())
 }
 
 function extractMdDescription(text) {
@@ -253,18 +231,6 @@ export function readPluginShortDescription(dir) {
   } catch { return '' }
 }
 
-/**
- * Normalizes a semantic/free-form version string: trims whitespace, drops a
- * redundant leading `v` before digits so UI badges render `vX.Y.Z` consistently,
- * and maps empty values to `undefined`.
- */
-export function normalizeVersion(value) {
-  if (typeof value !== 'string') return undefined
-  const trimmed = value.trim()
-  if (!trimmed) return undefined
-  return trimmed.replace(/^v(?=\d)/i, '')
-}
-
 function manifestRootDir(manifestPath) {
   const parent = dirname(manifestPath)
   const folder = basename(parent)
@@ -283,7 +249,6 @@ function readPackageVersion(dir) {
   }
 }
 
-export const MARKETPLACE_COMPONENT_KEYS = ['mcpServers', 'lspServers', 'hooks', 'skills', 'commands', 'agents', 'prompts']
 const CATALOG_ICON_INPUT = Symbol('catalog icon input')
 
 function exactArtworkDirectory(dir, source) {
@@ -312,7 +277,7 @@ function normalizeRow(row, sourceId, dir, { skipIcons = false, compactCatalog = 
   const shortDescription = readPluginShortDescription(dir)
     || (typeof row.interface?.shortDescription === 'string' ? row.interface.shortDescription.trim() : '')
 
-  const source = resolveMarketplacePluginSource(row.source, pluginRootMeta)
+  const source = resolveMarketplacePluginSource(row.source, pluginRootMeta, normalizeRemotePluginSource)
   if (source === null) return null
   const artworkDir = skipIcons ? null : exactArtworkDirectory(dir, source)
 
@@ -424,7 +389,7 @@ export function readMarketplaceIconRows(sourceId, names) {
 }
 
 function resolveCaseAEntryDir(sourceId, cache, r, pluginRootMeta, resolveOwnCheckout) {
-  const source = resolveMarketplacePluginSource(r.source, pluginRootMeta)
+  const source = resolveMarketplacePluginSource(r.source, pluginRootMeta, normalizeRemotePluginSource)
   let dir = null
   if (typeof source === 'string' && source.startsWith('./')) {
     try { dir = pluginPath(cache, source) } catch { return { source: null, dir: null } }
@@ -905,13 +870,7 @@ export function pluginContentDir(sourceId, pluginName, source, preferInstalled =
 /** Read plugin metadata with Claude/portable precedence and Codex overlay merge. */
 export function readPluginManifest(dir, includeParent = true) {
   const rootManifest = join(dir, 'plugin.json')
-  let portable = false
-  if (existsSync(rootManifest)) {
-    try {
-      const root = JSON.parse(readFileSync(rootManifest, 'utf8'))
-      portable = /^https:\/\/agent-plugins\.org\//.test(root.$schema || '') || Boolean(root.extensions?.['com.openai'])
-    } catch {}
-  }
+  const portable = isPortableRootManifest(dir)
   const candidates = [
     join(dir, '.claude-plugin', 'plugin.json'),
     ...(portable ? [rootManifest] : []),
@@ -933,72 +892,20 @@ export function readPluginManifest(dir, includeParent = true) {
     if (existsSync(p)) {
       try {
         const raw = JSON.parse(readFileSync(p, 'utf8'))
-        if (p.endsWith('package.json')) {
-          if (raw['claude-plugin']) {
-            return {
-              ...raw['claude-plugin'],
-              version: normalizeVersion(raw['claude-plugin']?.version) || normalizeVersion(raw.version),
-            }
-          }
-          return {
-            name: raw.name,
-            displayName: raw.displayName || formatDisplayName(raw.name),
-            description: raw.description,
-            version: normalizeVersion(raw.version),
-            author: raw.author,
-            mcpServers: raw.mcpServers,
-            lspServers: raw.lspServers,
-          }
-        }
-        if (raw && Array.isArray(raw.plugins) && raw.plugins.length > 0) {
-          const matched = raw.plugins.find((x) => x.name === basename(dir) || x.name === basename(join(dir, '..'))) || raw.plugins[0]
-          return {
-            name: matched.name || raw.name,
-            displayName: matched.displayName || formatDisplayName(matched.name || raw.name),
-            description: matched.description || raw.metadata?.description || '',
-            version: normalizeVersion(matched.version)
-              || normalizeVersion(matched.interface?.version)
-              || normalizeVersion(matched.extensions?.['com.openai']?.version)
-              || normalizeVersion(raw.metadata?.version)
-              || normalizeVersion(raw.version),
-            author: matched.author || raw.owner?.name || undefined,
-            strict: matched.strict,
-            prompts: matched.prompts,
-            skills: matched.skills,
-            commands: matched.commands,
-            agents: matched.agents,
-            hooks: matched.hooks,
-            mcpServers: matched.mcpServers,
-            lspServers: matched.lspServers,
-          }
-        }
-        const openai = raw.extensions?.['com.openai']
-        let overlay = openai && typeof openai === 'object' && !Array.isArray(openai) ? openai : null
-        if (!overlay && (p === join(dir, '.claude-plugin', 'plugin.json') || p === rootManifest)) {
-          const codexPath = join(manifestRootDir(p), '.codex-plugin', 'plugin.json')
-          if (existsSync(codexPath)) {
+        return adaptManifest(raw, {
+          isPackage: p.endsWith('package.json'),
+          matches: (name) => name === basename(dir) || name === basename(join(dir, '..')),
+          readPackageVersion: () => readPackageVersion(manifestRootDir(p)),
+          readCodexOverlay: () => {
+            if (p !== join(dir, '.claude-plugin', 'plugin.json') && p !== rootManifest) return
+            const codexPath = join(manifestRootDir(p), '.codex-plugin', 'plugin.json')
+            if (!existsSync(codexPath)) return
             try {
-              const codexRaw = JSON.parse(readFileSync(codexPath, 'utf8'))
-              if (codexRaw && typeof codexRaw === 'object') overlay = codexRaw
+              const overlay = JSON.parse(readFileSync(codexPath, 'utf8'))
+              if (overlay && typeof overlay === 'object') return overlay
             } catch {}
-          }
-        }
-        const merged = overlay ? { ...overlay, ...raw } : raw
-        const iface = overlay?.interface || raw.interface || {}
-        const version =
-          normalizeVersion(raw.version)
-          || normalizeVersion(overlay?.version)
-          || normalizeVersion(iface.version)
-          || readPackageVersion(manifestRootDir(p))
-        return {
-          ...merged,
-          name: raw.name || overlay?.name,
-          version,
-          displayName: raw.displayName || iface.displayName,
-          description: raw.description || iface.shortDescription || iface.longDescription || '',
-          author: raw.author || iface.developerName,
-          homepage: raw.homepage || iface.websiteURL,
-        }
+          },
+        })
       } catch {}
     }
   }
@@ -1150,7 +1057,7 @@ export function resolvePluginCommandEntries(dir, manifest = readPluginManifest(d
 }
 
 /** List skill & command directories/files (skills/*, commands/*, root SKILL.md, manifest declarations). */
-export function listSkills(dir, manifest = readPluginManifest(dir)) {
+export function listSkills(dir, manifest = readPluginManifest(dir), resolvedCommands) {
   const out = []
   const seen = new Set()
 
@@ -1222,7 +1129,7 @@ export function listSkills(dir, manifest = readPluginManifest(dir)) {
   }
 
   // 2. Check commands/ and .claude/commands/ and manifest.commands
-  const { entries: cmdEntries, inlineFallbacks: cmdFallbacks } = resolvePluginCommandEntries(dir, manifest)
+  const { entries: cmdEntries, inlineFallbacks: cmdFallbacks } = resolvedCommands ?? resolvePluginCommandEntries(dir, manifest)
   for (const cmd of cmdEntries) {
     addSkill(cmd.name, cmd.filePath, cmd.content, cmd.description)
   }
@@ -1822,27 +1729,7 @@ function extractConnectorDict(mcp) {
   return Object.keys(direct).length > 0 ? direct : null
 }
 
-function pushConnectorDict(dict, seen, connectors) {
-  if (!dict || typeof dict !== 'object') return
-  for (const [name, cfg] of Object.entries(dict)) {
-    if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) continue
-    if (!seen.has(name)) {
-      seen.add(name)
-      connectors.push({
-        name,
-        type: connectorTransport(cfg.type, cfg.url, cfg.command),
-        url: cfg.url || null,
-        command: cfg.command || null,
-        args: Array.isArray(cfg.args) ? cfg.args : [],
-        ...(cfg.cwd !== undefined ? { cwd: cfg.cwd } : {}),
-        env: cfg.env || {},
-        headers: cfg.headers || {},
-      })
-    }
-  }
-}
-
-function loadMcpEntry(entry, dir, seen, connectors, seenFiles) {
+function loadMcpEntry(entry, dir, add, seenFiles) {
   if (!entry) return
   if (typeof entry === 'string') {
     const resolved = resolvePluginSpecPath(dir, entry)
@@ -1851,56 +1738,55 @@ function loadMcpEntry(entry, dir, seen, connectors, seenFiles) {
     if (seenFiles.has(key)) return
     seenFiles.add(key)
     try {
-      const mcp = JSON.parse(readFileSync(resolved, 'utf8'))
-      pushConnectorDict(extractConnectorDict(mcp), seen, connectors)
-    } catch { /* ignore malformed */ }
+      entry = JSON.parse(readFileSync(resolved, 'utf8'))
+    } catch { return }
+  } else if (Array.isArray(entry)) {
+    for (const item of entry) loadMcpEntry(item, dir, add, seenFiles)
     return
   }
-  if (Array.isArray(entry)) {
-    for (const item of entry) loadMcpEntry(item, dir, seen, connectors, seenFiles)
-    return
-  }
-  if (typeof entry === 'object') {
-    pushConnectorDict(extractConnectorDict(entry), seen, connectors)
+  for (const [name, cfg] of Object.entries(extractConnectorDict(entry) || {})) {
+    if (cfg && typeof cfg === 'object' && !Array.isArray(cfg)) add(name, cfg)
   }
 }
 
 /** Connector-ish entries: .mcp.json, mcp.json, server.json, or plugin.json "mcpServers" / "connectors". */
-export function listConnectors(dir, manifest = readPluginManifest(dir)) {
+export function listConnectors(dir, manifest = readPluginManifest(dir), authentication) {
   const connectors = []
   const seen = new Set()
   const seenFiles = new Set()
+  const add = (name, cfg) => {
+    if (seen.has(name)) return
+    seen.add(name)
+    authentication?.set(name, connectorAuthentication(cfg))
+    connectors.push({
+      name,
+      type: connectorTransport(cfg.type, cfg.url, cfg.command),
+      url: cfg.url || null,
+      command: cfg.command || null,
+      args: Array.isArray(cfg.args) ? cfg.args : [],
+      ...(cfg.cwd !== undefined ? { cwd: cfg.cwd } : {}),
+      env: cfg.env || {},
+      headers: cfg.headers || {},
+    })
+  }
 
   for (const mcpFile of ['.mcp.json', 'mcp.json', 'server.json', 'mcp-servers.json']) {
     const mcpPath = join(dir, mcpFile)
     if (existsSync(mcpPath)) {
-      loadMcpEntry(`./${mcpFile}`, dir, seen, connectors, seenFiles)
+      loadMcpEntry(`./${mcpFile}`, dir, add, seenFiles)
     }
   }
 
   if (manifest) {
-    loadMcpEntry(manifest.mcpServers, dir, seen, connectors, seenFiles)
-    loadMcpEntry(manifest.servers, dir, seen, connectors, seenFiles)
+    loadMcpEntry(manifest.mcpServers, dir, add, seenFiles)
+    loadMcpEntry(manifest.servers, dir, add, seenFiles)
     if (manifest.mcp && typeof manifest.mcp === 'object') {
-      loadMcpEntry(manifest.mcp.mcpServers || manifest.mcp, dir, seen, connectors, seenFiles)
+      loadMcpEntry(manifest.mcp.mcpServers || manifest.mcp, dir, add, seenFiles)
     }
     if (Array.isArray(manifest.connectors)) {
       for (const c of manifest.connectors) {
         const name = typeof c === 'string' ? c : c?.name
-        if (name && !seen.has(name)) {
-          seen.add(name)
-          const cfg = typeof c === 'object' ? c : {}
-          connectors.push({
-            name,
-            type: connectorTransport(cfg.type, cfg.url, cfg.command),
-            url: cfg.url || null,
-            command: cfg.command || null,
-            args: Array.isArray(cfg.args) ? cfg.args : [],
-            ...(cfg.cwd !== undefined ? { cwd: cfg.cwd } : {}),
-            env: cfg.env || {},
-            headers: cfg.headers || {},
-          })
-        }
+        if (name) add(name, typeof c === 'object' ? c : {})
       }
     }
   }
@@ -1976,37 +1862,44 @@ export function listLspServers(input, manifestOverride) {
   return out
 }
 
-/** Merge manifest metadata with marketplace row overrides (especially `strict: false`). */
-export function mergeManifestWithRow(manifest, rowFallback) {
-  if (!rowFallback || typeof rowFallback !== 'object') return manifest
-  const base = manifest && typeof manifest === 'object' ? { ...manifest } : {}
-  for (const key of MARKETPLACE_COMPONENT_KEYS) {
-    if (rowFallback[key] !== undefined && (rowFallback.strict === false || !manifest || manifest[key] === undefined)) {
-      base[key] = rowFallback[key]
-    }
-  }
-  return Object.keys(base).length > 0 ? base : null
+/**
+ * Build one operation-scoped descriptor from a checkout or an installed copy.
+ * Never persist or send the descriptor itself: its loaders retain raw definitions.
+ */
+export function describePlugin(dir, {
+  rowFallback,
+  sourceId = rowFallback?.sourceId || '',
+  pluginName = rowFallback?.name,
+  source = rowFallback?.source ?? './',
+  dataDir,
+  manifest = readPluginManifest(dir),
+} = {}) {
+  const effective = mergeManifestWithRow(manifest, rowFallback)
+  const name = pluginName || effective?.name || basename(dir)
+  return createPluginDescriptor({
+    name, sourceId, source, installDir: dir, dataDir: pluginDataDirForRoot(dir, dataDir),
+    manifest: effective, rowFallback,
+  }, {
+    icons: () => buildPluginIcons(effective, { sourceId, name, dir: exactArtworkDirectory(dir, source), source }),
+    commands: () => resolvePluginCommandEntries(dir, effective),
+    skills: (commands) => listSkills(dir, effective, commands),
+    agents: () => listAgents(dir, effective),
+    prompts: () => listPrompts(dir, effective),
+    connectors: (auth) => listConnectors(dir, effective, auth),
+    hooks: () => listHooks(dir, effective),
+    lspServers: () => listLspServers(dir, effective ?? {}),
+  })
 }
 
 /** Full detail view for one plugin (installed copy or cache). */
 export function pluginDetail(sourceId, pluginName, source, rowFallback) {
   const dir = pluginContentDir(sourceId, pluginName, source)
   if (!dir) return null
-  const manifest = readPluginManifest(dir)
-  const effectiveManifest = mergeManifestWithRow(manifest, rowFallback)
-  let lspServers = listLspServers(dir, effectiveManifest)
-  if (lspServers.length === 0 && rowFallback) {
-    lspServers = listLspServers(rowFallback)
-  }
+  const plugin = describePlugin(dir, { sourceId, pluginName, source, rowFallback })
+  const { name, displayName, description, author, version, icons, skills, prompts, hooks, lspServers } = plugin
   return {
-    name: pluginName,
-    displayName: effectiveManifest?.displayName || rowFallback?.displayName || formatDisplayName(pluginName),
-    description: effectiveManifest?.description || rowFallback?.description || '',
-    author: effectiveManifest?.author?.name || (typeof effectiveManifest?.author === 'string' ? effectiveManifest.author : rowFallback?.author),
-    version: effectiveManifest?.version || rowFallback?.version,
-    icons: buildPluginIcons(effectiveManifest, { sourceId, name: pluginName, dir: exactArtworkDirectory(dir, source), source }),
-    skills: listSkills(dir, effectiveManifest),
-    agents: listAgents(dir, effectiveManifest).map((a) => ({
+    name, displayName, description, author, version, icons, skills,
+    agents: plugin.agents.map((a) => ({
       file: a.file,
       name: a.name,
       displayName: a.displayName || a.name,
@@ -2014,13 +1907,13 @@ export function pluginDetail(sourceId, pluginName, source, rowFallback) {
       tools: a.tools || null,
       model: a.model || null,
     })),
-    prompts: listPrompts(dir, effectiveManifest),
-    connectors: listConnectors(dir, effectiveManifest).map((c) => ({
+    prompts,
+    connectors: plugin.connectors.map((c) => ({
       ...c,
-      ...resolveConnectorDisplay(c, dir),
+      ...resolveConnectorDisplay(c, dir, plugin.dataDir),
     })),
-    hooks: listHooks(dir, effectiveManifest),
-    lspServers,
+    hooks,
+    lspServers: !lspServers.length && rowFallback ? listLspServers(rowFallback) : lspServers,
   }
 }
 

@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { compiledHooksPath, dshHome, installedDir, pluginDataDir, readState, resolveOptionalService, statePath, stateRevision } from './store.js'
 import { canonicalizeHookEventName, compileResolvedHooks, readPluginManifest } from './parser.js'
-import { findDshMainNodeModules } from './install.js'
+import { findDshMainNodeModules } from './host/lsp.js'
 
 export const DEFAULT_HOOK_TIMEOUT_MS = 600_000
 export const USER_PROMPT_SUBMIT_TIMEOUT_MS = 30_000

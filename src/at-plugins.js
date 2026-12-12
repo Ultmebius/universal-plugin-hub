@@ -34,8 +34,10 @@ import { discoverSkills } from './skills.js'
 export const PLUGIN_MENTION_SCHEME = 'uph-plugin:'
 export const AT_PLUGINS_BOOT_LIMIT = 128 * 1024
 
-const WIRE_MENTION_RE = /@\[([^\]\n]+)\]\(uph-plugin:([^)\s]+)\)/uy
-const WIRE_MENTION_TEXT_RE = /@\[([^\]\n]+)\]\(uph-plugin:([^)\s]+)\)/gu
+// DSH 0.3 owns dsh-plugin: links. Consume their entire escaped label before
+// looking for Hub tokens inside it. Only the Hub branch has captures.
+const WIRE_MENTION_RE = /@\[(?:\\.|[^\\\]])*\]\(dsh-plugin:(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*\)|@\[([^\]\n]+)\]\(uph-plugin:([^)\s]+)\)/uy
+const WIRE_MENTION_TEXT_RE = new RegExp(WIRE_MENTION_RE.source, 'gu')
 const WIRE_MENTION_TRUNCATED_TAIL_RE = /@\[([^\]\n]+)\]\(uph-plugin:([^)\s]*)$/u
 const TITLE_OSC_SEQUENCE_RE = /(?:\u001B\]|\u009D)(?:(?!\u0007|\u001B\\)[\s\S])*(?:\u0007|\u001B\\|$)/gu
 const TITLE_CSI_SEQUENCE_RE = /(?:\u001B\[|\u009B)[0-?]*[ -/]*[@-~]/gu
@@ -248,7 +250,7 @@ export function extractPluginMentions(text, knownByName) {
     WIRE_MENTION_RE.lastIndex = at
     const wire = WIRE_MENTION_RE.exec(text)
     if (wire !== null) {
-      if (isAtLeftBoundary(text, at)) {
+      if (wire[2] !== undefined && isAtLeftBoundary(text, at)) {
         try {
           const decoded = decodeURIComponent(wire[2])
           const plugin = knownByName.get(decoded.toLowerCase())
@@ -602,7 +604,8 @@ function fallbackDshTitle(input, maxWords, maxBytes) {
 export function stripPluginMentionsFromTitle(text) {
   if (typeof text !== 'string') return ''
   if (!text.includes('@[')) return text
-  const replaceMention = (_full, displayName, rawId) => {
+  const replaceMention = (full, displayName, rawId) => {
+    if (rawId === undefined) return full // native DSH reference
     if (cleanDshTitleText(displayName).length > 0) return displayName
     return rawId ? safeDecodePluginTarget(rawId) : ''
   }

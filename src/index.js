@@ -7,7 +7,8 @@
 import { mountRoutes } from './routes.js'
 import { startupMarketplaceArtwork } from './catalog-artwork.js'
 import { cancelAllOAuthVerifications } from './oauth.js'
-import { syncAllInstalledSkillsToDsh, installProfilePackages, hasHostPackagesInstalled, findDshMainNodeModules, resolveHostPackageRoot, toolCallIconGroups, LSP_HOST_PACKAGES, migrateLegacyHookBridges, readCordisPatch } from './install.js'
+import { syncAllInstalledSkillsToDsh, toolCallIconGroups, migrateLegacyHookBridges, readCordisPatch } from './install.js'
+import { installProfilePackages, hasHostPackagesInstalled, findDshMainNodeModules, resolveHostPackageRoot, LSP_HOST_PACKAGES } from './host/lsp.js'
 import { attachPluginHooksRuntime } from './hooks.js'
 import { createSkillsManager } from './skills.js'
 import { sweepTrash, resolveOptionalService } from './store.js'
@@ -201,7 +202,7 @@ export function apply(ctx) {
   })
   ctx.inject(['webServer'], (hostCtx) => {
     hostCtx.effect(() => {
-      const unmount = mountRoutes(hostCtx.webServer, skills, applyProfile, ensureHostPackages)
+      const unmount = mountRoutes(hostCtx.webServer, skills, applyProfile, ensureHostPackages, hostCtx)
       const offBoot = hostCtx.on?.('webserver/index-inject', (table) => {
         const catalog = startupMarketplaceArtwork()
         if (catalog) table.push({ kind: 'global', name: '__UPH_CATALOG_ARTWORK__', value: catalog })

@@ -1,5 +1,6 @@
 	const AT_PLUGIN_SCHEME = "uph-plugin:";
-	const AT_PLUGIN_WIRE_RE = /@\[([^\]\n]+)\]\(uph-plugin:([^)\s]+)\)/uy;
+	// Match the host scanner in src/at-plugins.js: native DSH links are opaque.
+	const AT_PLUGIN_WIRE_RE = /@\[(?:\\.|[^\\\]])*\]\(dsh-plugin:(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*\)|@\[([^\]\n]+)\]\(uph-plugin:([^)\s]+)\)/uy;
 	const AT_PLUGIN_RAW_TOKEN_RE = /@([^\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}，。；：、！？（）【】《》“”‘’」』]+)/uy;
 	const AT_PLUGIN_LEFT_ALLOWED_RE = /[\s(\[{"'“‘（【《，。；：、！？\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 	const AT_PLUGIN_TRAILING_PUNCT_RE = /[.,;:!?，。；：！？)"'\]”’）】》]+$/u;

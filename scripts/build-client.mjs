@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSyn
 import { join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Script } from 'node:vm'
+import { createRequire } from 'node:module'
 
 const sourceDir = fileURLToPath(new URL('../client/src/', import.meta.url))
 const output = fileURLToPath(new URL('../client/client.js', import.meta.url))
@@ -53,18 +54,26 @@ async function catalogFallbackArtwork() {
 const entry = 'index.js'
 const pending = new Set(
   readdirSync(sourceDir, { recursive: true, withFileTypes: true })
-    .filter(file => file.isFile() && /\.(js|css)$/.test(file.name))
+    .filter(file => file.isFile() && /\.(js|ts|css)$/.test(file.name))
     .map(file => relative(sourceDir, join(file.parentPath, file.name)).split(sep).join('/')),
 )
 pending.delete(entry)
 
-const includeLine = /^[\t ]*(?:\/\/[\t ]*@include[\t ]+([\w./-]+\.js)|\/\*[\t ]*@include[\t ]+([\w./-]+\.css)[\t ]*\*\/)[\t ]*$/gm
+const includeLine = /^[\t ]*(?:\/\/[\t ]*@include[\t ]+([\w./-]+\.[jt]s)|\/\*[\t ]*@include[\t ]+([\w./-]+\.css)[\t ]*\*\/)[\t ]*$/gm
 let bundle = readSource(entry).replace(includeLine, (_, jsPath, cssPath) => {
   const path = jsPath ?? cssPath
   if (!pending.delete(path)) {
     throw new Error(`Invalid or duplicate client include: ${path}`)
   }
   const part = readSource(path).replace(/\n$/, '')
+  if (path.endsWith('.ts')) {
+    // Plain script in the existing factory scope. Never ship a TS runtime.
+    const ts = createRequire(import.meta.url)('typescript')
+    return ts.transpileModule(part, { compilerOptions: {
+      target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None,
+      newLine: ts.NewLineKind.LineFeed,
+    } }).outputText.trimEnd()
+  }
   return cssPath ? part.replace(/\\|`|\$\{/g, '\\$&') : part
 })
 if (pending.size > 0) {

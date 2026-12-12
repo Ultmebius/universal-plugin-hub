@@ -93,6 +93,10 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 
 	// @include ui/clear-button.js
 
+	// DSH connector adapter
+	// @include mcp/dsh.ts
+	// End DSH connector adapter
+	// @include mcp/host-rows.js
 	// @include mcp/overview.js
 
 	// @include skills/catalog.js

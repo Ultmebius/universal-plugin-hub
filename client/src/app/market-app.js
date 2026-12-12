@@ -424,6 +424,7 @@
 			onBlur: handleRootBlur,
 		},
 			h(BrowseView, {
+				ctx,
 				view,
 				setView,
 				state,

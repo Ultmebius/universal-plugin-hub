@@ -4,6 +4,7 @@
  * Mutations are same-origin only.
  */
 import { existsSync } from 'node:fs'
+import { fallbackServers, toggleFallbackServer } from './host/connectors.js'
 import { randomUUID } from 'node:crypto'
 import { join, dirname } from 'node:path'
 import { sendJson, readJsonBody, sameOrigin } from './http.js'
@@ -182,11 +183,11 @@ async function resolveLocalImportTarget(body) {
   return { target: body?.path, stagedId: null, tempUploadDir: null }
 }
 
-export function mountRoutes(webServer, skills = null, applyProfile = null, ensureHostPackages = null) {
+export function mountRoutes(webServer, skills = null, applyProfile = null, ensureHostPackages = null, host = null) {
   const r = webServer.register({
     kind: 'prefix',
     path: API_PREFIX,
-    handler: (req, res) => handle(req, res, API_PREFIX, skills, applyProfile, ensureHostPackages),
+    handler: (req, res) => handle(req, res, API_PREFIX, skills, applyProfile, ensureHostPackages, host),
   })
   return () => {
     cleanupAllStagedUploads()
@@ -246,7 +247,7 @@ function resolvePluginIconDir(sourceId, name) {
 }
 
 
-async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile = null, ensureHostPackages = null) {
+async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile = null, ensureHostPackages = null, host = null) {
   const url = new URL(req.url, 'http://localhost')
   const path = url.pathname.slice(prefix.length).replace(/\/+$/, '') || '/'
   const method = req.method ?? 'GET'
@@ -738,6 +739,22 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
     }
 
     // ── user-added MCP servers (standalone, not tied to an installed plugin) ──
+    if (method === 'GET' && path === '/dsh-servers') {
+      res.setHeader('Cache-Control', 'no-store')
+      try { return sendJson(res, 200, fallbackServers(host)) }
+      catch { return sendJson(res, 503, { error: '无法读取 DSH 服务器列表' }) }
+    }
+    if (method === 'POST' && path === '/dsh-servers/toggle') {
+      requireSameOrigin(req)
+      const body = await readJsonBody(req, 8_192)
+      try { return sendJson(res, 200, await toggleFallbackServer(host, body)) }
+      catch (err) {
+        if (err.code === 'invalid') return sendJson(res, 400, { error: err.message })
+        if (err.code === 'conflict') return sendJson(res, 409, { error: err.message, code: 'connectors/conflict' })
+        if (err.code === 'unsupported') return sendJson(res, 422, { error: err.message })
+        return sendJson(res, 503, { error: 'DSH 未能切换此服务，请检查连接器设置' })
+      }
+    }
     if (method === 'GET' && path === '/mcps') {
       const state = readState()
       if (!Array.isArray(state.userMcps)) state.userMcps = []

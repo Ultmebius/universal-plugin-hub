@@ -4,7 +4,7 @@
  * Run with Node.js from the installed Hub directory when troubleshooting
  * startup provisioning.
  */
-import { installProfilePackages, LSP_HOST_PACKAGES } from '../src/install.js'
+import { installProfilePackages, LSP_HOST_PACKAGES } from '../src/host/lsp.js'
 
 const ALL_HOST_PACKAGES = [...LSP_HOST_PACKAGES]
 

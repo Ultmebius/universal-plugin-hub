@@ -1171,6 +1171,33 @@ test('e2e: compaction, CwdChanged, Notification, CLAUDE_ENV_FILE, once:true, asy
 // 8. Hot-reload & zero cordis.patch.yml mutations & legacy bridge migration
 // ============================================================================
 
+test('HMR detaches native hooks before reattaching to the same Cordis host', async () => {
+  resetHubState()
+  await installTestPlugin('hmr-hook', {
+    hooksConfig: { hooks: { SessionStart: [{
+      matcher: 'startup|resume',
+      hooks: [{ type: 'command', command: process.execPath, args: ['-e', 'console.log("HMR_START")'] }],
+    }] } },
+  })
+  const host = createMockDshHost()
+  const start = async (id, source) => {
+    const agent = host.createAgent(id, { sessionId: 'hmr-session' })
+    await host.ctx.serial('agent/created', { agent, source })
+    host.ctx.emit('agent/disposed', { agent })
+  }
+  for (const [i, source] of ['startup', 'resume', 'resume'].entries()) {
+    const dispose = hooksMod.attachPluginHooksRuntime(host.ctx)
+    try {
+      await start('live-' + i, source)
+      assert.equal(host.subprocessCalls.length, i + 1, 'one execution per live SessionStart')
+    } finally {
+      await dispose()
+    }
+    await start('between-' + i, 'resume')
+    assert.equal(host.subprocessCalls.length, i + 1, 'the previous instance must be silent after disposal')
+  }
+})
+
 test('e2e: install/toggle/uninstall hot-reloads hooks without touching cordis.patch.yml and migrateLegacyHookBridges preserves user entries', async () => {
   resetHubState()
 

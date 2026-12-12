@@ -240,6 +240,21 @@ test('extractPluginMentions enforces wire mentions and strict single-token manua
   assert.deepEqual(valid.map(m => m.plugin.name), ['remotion', 'computer-use', 'remotion'])
 })
 
+// A native bundle's title is display text, not a request to use a Hub plugin.
+const nativeChip = String.raw`@[DSH \](uph-plugin:remotion) and @remotion demo](dsh-plugin:@org/example)`
+
+test('native DSH mentions are opaque to Hub routing, including escaped labels and scoped packages', () => {
+  const known = new Map(['remotion', 'computer-use'].map(name => [name, { name }]))
+  assert.deepEqual(extractPluginMentions(nativeChip, known), [])
+  assert.equal(stripPluginMentionsFromTitle(nativeChip + ' @[Foo](uph-plugin:foo)'), nativeChip + ' Foo')
+  assert.deepEqual(extractPluginMentions('@[Use @remotion here](dsh-plugin:demo)', known), [])
+  const mixed = `@computer-use ${nativeChip} ${formatPluginMention('remotion', 'Remotion')}`
+  assert.deepEqual(extractPluginMentions(mixed, known).map(m => [m.plugin.name, m.via]), [
+    ['computer-use', 'manual'], ['remotion', 'chip'],
+  ])
+  assert.equal(extractPluginMentions('@[Use @remotion here](dsh-plugin:invalid/path)', known).length, 1)
+})
+
 test('fallback routing uses callable skill metadata when the native registry snapshot is absent', () => {
   const env = setupEnv()
   try {
@@ -414,6 +429,7 @@ test('client.js registers @ input trigger (order -1, scoped UI, reference chip) 
   const registeredRules = []
   const registeredSlots = []
   const cleanups = []
+  let onNativeChange
   let fetchCalls = 0
   let serverPlugins = [
     {
@@ -545,6 +561,16 @@ test('client.js registers @ input trigger (order -1, scoped UI, reference chip) 
     },
     effect(fn) { const d = fn(); if (typeof d === 'function') cleanups.push(d) },
     inject(services, fn) {
+      if (services.includes('remote')) {
+        fn({
+          remote: { $on(event, listener) {
+            assert.equal(event, 'plugin-manager/changed')
+            onNativeChange = listener
+            return () => { onNativeChange = undefined }
+          } },
+          effect: (cb) => { cleanups.push(cb()) },
+        })
+      }
       if (services.includes('inputTriggers')) {
         fn({
           inputTriggers: { registerSource: (s) => { registeredSources.push(s); return () => {} } },
@@ -674,6 +700,7 @@ test('client.js registers @ input trigger (order -1, scoped UI, reference chip) 
     assert.deepEqual({ ...secondChip.reference }, { ...pick.insert })
     assert.equal(tail.text, ' 看 @remotion 和 @[Bad](uph-plugin:%ZZ)')
     assert.equal(paste('普通文本 @remotion').defaultPrevented, undefined)
+    assert.equal(paste(nativeChip).defaultPrevented, undefined, 'native clipboard references remain host-owned')
     assert.equal(paste(remotion, [{ kind: 'file' }]).defaultPrevented, undefined)
     assert.equal(edits.length, 1)
 
@@ -684,6 +711,8 @@ test('client.js registers @ input trigger (order -1, scoped UI, reference chip) 
     assert.equal(rule.match('Run @computer use now', 0), undefined)
     assert.equal(rule.match('Import @remotion/player please', 0), undefined)
     assert.equal(rule.match('Mail user@remotion.com now', 0), undefined)
+    assert.equal(rule.match(nativeChip, 0), undefined)
+    assert.equal(rule.match(nativeChip + ' @remotion', 0).start, nativeChip.length + 1)
 
     const chipText = '请用 @[Computer Use](uph-plugin:computer-use) 和 @remotion!'
     const firstNode = rule.match(chipText, 0)
@@ -791,9 +820,15 @@ test('client.js registers @ input trigger (order -1, scoped UI, reference chip) 
     assert.equal(lexNotified, 1)
     assert.deepEqual(Array.from(src.lexicon({ sessionId: 's1' })), ['computer-use'])
     assert.equal(registeredRules.at(-1).match('Use @remotion', 0), undefined)
+    serverPlugins = []
+    onNativeChange()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(fetchCalls, 2)
+    assert.deepEqual(Array.from(src.lexicon({ sessionId: 's1' })), [])
   } finally {
     for (const cleanup of cleanups.reverse()) cleanup()
   }
+  assert.equal(onNativeChange, undefined)
 })
 
 test('client composer chip sync, hovercard placement and EasyRewrite bubble lifecycle', async () => {

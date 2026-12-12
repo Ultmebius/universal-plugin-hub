@@ -258,6 +258,7 @@
 			},
 			subscribe,
 			subscribeTheme,
+			invalidate: onInvalidate,
 			getByLowerName() {
 				return byLowerName;
 			},

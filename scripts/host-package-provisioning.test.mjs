@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, existsSync } from 'node:fs'
+import { delimiter, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { gzipSync } from 'node:zlib'
 import { EventEmitter } from 'node:events'
@@ -158,6 +158,85 @@ async function dispatch(handler, { method = 'GET', path = '/', body = null }) {
   return { status: statusCode, body: JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') }
 }
 
+test('the installer and standalone host adapter share the same live profile and LSP API', async () => {
+  resetHome()
+  const host = await import('../src/host/lsp.js')
+  for (const key of [
+    'cordisPatchPath', 'resolveActiveProfileName', 'findDshMainNodeModules', 'findDshVersion',
+    'resolveHostPackageRoot', 'hasHostPackagesInstalled', 'evaluateHostPackageCompatibility',
+    'selectMatchingVersion', 'matchingPublishedVersion', 'installProfilePackages',
+    'LSP_CORE_ID', 'LSP_TOOL_ID', 'LSP_HOST_PACKAGES',
+  ]) {
+    assert.ok(Object.hasOwn(host, key), key)
+    assert.equal(install[key], host[key], key)
+  }
+  // Profile injection may happen after imports. Never snapshot paths when the
+  // module loads, even if a Desktop profile is present on disk.
+  const original = process.env.DSH_PROFILE
+  try {
+    assert.equal(host.resolveActiveProfileName(), 'desktop')
+    process.env.DSH_PROFILE = 'preview-web'
+    assert.equal(host.cordisPatchPath(), join(TEST_HOME, 'profiles', 'preview-web', 'cordis.patch.yml'))
+    writeFileSync(join(TEST_HOME, 'cordis.patch.yml'), '[]\n')
+    assert.equal(host.cordisPatchPath(), join(TEST_HOME, 'cordis.patch.yml'))
+    mkdirSync(join(TEST_HOME, 'profiles', 'preview-web'), { recursive: true })
+    writeFileSync(join(TEST_HOME, 'profiles', 'preview-web', 'cordis.patch.yml'), '[]\n')
+    assert.equal(install.cordisPatchPath(), join(TEST_HOME, 'profiles', 'preview-web', 'cordis.patch.yml'))
+  } finally {
+    process.env.DSH_PROFILE = original
+  }
+})
+
+test('Desktop uses the running Electron bundle over stale profiles and other installations', () => {
+  resetHome()
+  const resources = join(TEST_HOME, 'preview', 'Resources')
+  const bundled = join(resources, 'app.asar', 'dsh', 'node_modules')
+  const boot = join(bundled, '@deepseek-ai', 'dsh-app-boot')
+  mkdirSync(boot, { recursive: true })
+  writeFileSync(join(boot, 'package.json'), JSON.stringify({ version: '0.3.0-alpha.1' }))
+  const electron = Object.getOwnPropertyDescriptor(process.versions, 'electron')
+  const original = process.resourcesPath
+  try {
+    Object.defineProperty(process.versions, 'electron', { configurable: true, value: '44.11.5' })
+    process.resourcesPath = resources
+    assert.equal(install.findDshMainNodeModules(), bundled)
+    assert.equal(install.findDshVersion(), '0.3.0-alpha.1')
+    assert.equal(install.resolveHostPackageRoot(bundled), TEST_HOST_MODULES)
+    // Electron without a DSH loader must still support profile-scoped hosts.
+    process.resourcesPath = join(TEST_HOME, 'other-app', 'resources')
+    assert.equal(install.findDshMainNodeModules(), TEST_HOST_MODULES)
+  } finally {
+    if (electron) Object.defineProperty(process.versions, 'electron', electron)
+    else delete process.versions.electron
+    if (original === undefined) delete process.resourcesPath
+    else process.resourcesPath = original
+  }
+})
+
+test('Node Web uses NODE_PATH with native delimiters before unrelated Desktop installations', () => {
+  resetHome()
+  rmSync(TEST_HOST_MODULES, { recursive: true })
+  const resources = join(TEST_HOME, 'Programs', 'DeepSeek Harness', 'resources')
+  const desktop = join(resources, 'app.asar.unpacked', 'dsh', 'node_modules')
+  const web = join(TEST_HOME, process.platform === 'win32' ? 'web cache' : 'web;cache', 'node_modules')
+  for (const nm of [desktop, web]) mkdirSync(join(nm, '@deepseek-ai', 'dsh-app-boot'), { recursive: true })
+  const old = { LOCALAPPDATA: process.env.LOCALAPPDATA, NODE_PATH: process.env.NODE_PATH }
+  const original = process.resourcesPath
+  try {
+    process.resourcesPath = resources
+    process.env.LOCALAPPDATA = TEST_HOME
+    process.env.NODE_PATH = [join(TEST_HOME, 'missing'), web].join(delimiter)
+    assert.equal(install.findDshMainNodeModules(), web)
+  } finally {
+    if (original === undefined) delete process.resourcesPath
+    else process.resourcesPath = original
+    for (const [key, value] of Object.entries(old)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+})
+
 test('resolveHostPackageRoot falls back from .asar and desktop bundle paths to profiles/node_modules', () => {
   resetHome()
   const expected = join(TEST_HOME, 'profiles', 'node_modules')
@@ -168,6 +247,9 @@ test('resolveHostPackageRoot falls back from .asar and desktop bundle paths to p
   const writableCustom = mkdtempSync(join(tmpdir(), 'uph-writable-nm-'))
   try {
     assert.equal(install.resolveHostPackageRoot(writableCustom), writableCustom)
+    const portable = join(writableCustom, 'resources', 'app.asar.unpacked', 'dsh', 'node_modules')
+    mkdirSync(portable, { recursive: true })
+    assert.equal(install.resolveHostPackageRoot(portable), expected, 'portable app files must never be provisioned in place')
   } finally {
     rmSync(writableCustom, { recursive: true, force: true })
   }
@@ -254,6 +336,61 @@ test('installProfilePackages extracts into profiles/node_modules when runtime is
   } finally {
     globalThis.fetch = prevFetch
   }
+})
+
+test('LSP provisioning verifies both registry and staged manifests before replacing a host package', async (t) => {
+  const [name] = install.LSP_HOST_PACKAGES
+  const dest = join(TEST_HOST_MODULES, name)
+  const tarball = 'https://example.test/guard.tgz'
+  let published, packed, downloads
+  const original = globalThis.fetch
+  t.after(() => { globalThis.fetch = original })
+  globalThis.fetch = async url => {
+    if (url === tarball) {
+      downloads++
+      return { ok: true, arrayBuffer: async () => makeTarGz({
+        'package/package.json': JSON.stringify({ name, ...packed }),
+      }) }
+    }
+    return { ok: true, json: async () => ({ versions: {
+      [published.version]: { name, ...published, dist: { tarball } },
+    } }) }
+  }
+  async function provision(dshVersion, metadata, manifest = metadata) {
+    published = metadata
+    packed = manifest
+    downloads = 0
+    return install.installProfilePackages([name], { runtimeModules: null, dshVersion })
+  }
+
+  resetHome()
+  const wrongLine = await provision('0.3.0-alpha.1', {
+    version: '0.2.2', peerDependencies: { '@deepseek-ai/dsh-agent': '0.2.2' },
+  })
+  assert.equal(wrongLine.ok, false, 'selecting the closest release does not prove compatibility')
+  assert.deepEqual(wrongLine.installed, [])
+  assert.equal(downloads, 0, 'do not download an explicitly incompatible release')
+  assert.equal(existsSync(dest), false)
+
+  const stale = { name, version: '0.2.2-rc.3' }
+  mkdirSync(dest, { recursive: true })
+  writeFileSync(join(dest, 'package.json'), JSON.stringify(stale))
+  const wrongTarball = await provision('0.2.2', { version: '0.2.2' }, {
+    version: '0.2.2', engines: { dsh: '>=0.3.0-0' },
+  })
+  assert.equal(wrongTarball.ok, false)
+  assert.deepEqual(wrongTarball.installed, [])
+  assert.equal(downloads, 1)
+  assert.deepEqual(JSON.parse(readFileSync(join(dest, 'package.json'), 'utf8')), stale)
+  assert.deepEqual(readdirSync(join(TEST_HOST_MODULES, '@deepseek-ai')).filter(s => s.includes('.staging-')), [])
+
+  resetHome()
+  const compatible = await provision('0.3.0-alpha.1', { version: '0.2.3', engines: { dsh: '>=0.2.2 <0.4.0' } })
+  assert.deepEqual(compatible, { ok: true, installed: [name] }, 'contracts can explicitly bridge version lines')
+
+  resetHome()
+  const legacy = await provision('0.2.1', { version: '0.2.0' })
+  assert.deepEqual(legacy, { ok: true, installed: [name] }, 'preserve pre-0.2.2 release-line fallback')
 })
 
 test('installProfilePackages skips packages already present in native runtimeModules', async () => {

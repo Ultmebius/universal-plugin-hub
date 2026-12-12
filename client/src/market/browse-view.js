@@ -1,4 +1,5 @@
 	function BrowseView({
+		ctx,
 		view,
 		setView,
 		state,
@@ -131,7 +132,11 @@
 				};
 			}).filter((c) => typeof c.name === "string" && c.name.trim())
 		), [state.plugins]);
-		const hasMcps = mcps.some((m) => m?.name) || pluginMcpRows.length > 0;
+		const dsh = useDshConnectors(ctx, showToast);
+		const [mcpQuery, setMcpQuery] = useState("");
+		const groups = useMemo(() => groupMcpRows(dsh.rows, mcps, pluginMcpRows, mcpQuery),
+			[dsh.rows, mcps, pluginMcpRows, mcpQuery]);
+		const hasMcps = dsh.rows.length > 0 || mcps.some((m) => m?.name) || pluginMcpRows.length > 0;
 		const showMcpTab = hasMcps || isMcpTab;
 
 		const loadGlobalTools = useCallback((owner, connectorName, forceFresh = false, options = {}) => (
@@ -374,6 +379,7 @@
 					// centers the icon and the right-hand buttons on the row.
 					h("div", { style: { flex: 1, minWidth: 0, display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" } },
 						h("span", { style: { fontSize: 14, fontWeight: 600, color: "var(--cpm-text)" } }, name),
+						opts.badge && h("span", { className: "cpm-badge" }, opts.badge),
 						// inline-flex so the pill's text baseline is the one that aligns,
 						// instead of the padded box being pushed around as a block.
 						h("span", { style: { display: "inline-flex", alignItems: "center", fontSize: 11, lineHeight: "16px", padding: "2px 8px", borderRadius: 6, background: "var(--cpm-pill-bg)", color: "var(--cpm-text)", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", flexShrink: 0 } }, transport === "stdio" ? "stdio" : "http"),
@@ -2069,11 +2075,11 @@
 					h("div", { className: "cpm-search" },
 						h(IconSearch),
 						h("input", {
-							placeholder: "Search plugins...",
-							value: query,
-							onChange: (e) => setQuery(e.target.value),
+							placeholder: mcpsOpen ? "搜索 MCP 或连接器…" : "Search plugins...",
+							value: mcpsOpen ? mcpQuery : query,
+							onChange: (e) => (mcpsOpen ? setMcpQuery : setQuery)(e.target.value),
 						}),
-						h(ClearBtn, { value: query, onClear: () => setQuery("") }),
+						h(ClearBtn, { value: mcpsOpen ? mcpQuery : query, onClear: () => (mcpsOpen ? setMcpQuery : setQuery)("") }),
 					),
 				),
 				h("div", { className: "cpm-topbar-row2" },
@@ -2397,13 +2403,17 @@
 						)),
 			),
 
+			dsh.dialog,
 			mcpsOpen && h(McpOverview, {
+				searching: !!mcpQuery.trim(),
+				officialRows: groups.official.map((row, i) => renderDshRow(row, i, "", dsh, isDark)),
 				containerRef: mcpGridRef,
 				scrollState: view,
 				maskClass: gridMaskClass,
 				updateMask: updateGridMask,
 				suspendHover: globalHover.suspend,
-				serverRows: mcps.map((m, i) => renderMcpServerRow({
+				serverRows: groups.servers.map(({ native, row: m, badge }, i) => native ? renderDshRow(m, i, badge, dsh, isDark) : renderMcpServerRow({
+					badge,
 					owner: "user-mcp",
 					row: m,
 					name: m.name,
@@ -2412,7 +2422,7 @@
 					canEdit: true,
 					first: i === 0,
 				})),
-				pluginRows: pluginMcpRows.map((r, i) => renderMcpServerRow({
+				pluginRows: groups.plugins.map((r, i) => renderMcpServerRow({
 					owner: r.owner,
 					record: r.record,
 					plugin: r.record,
