@@ -89,7 +89,8 @@
 		};
 		const buildAuthPayload = () => {
 			const headers = {};
-			for (const item of authDialog?.headersList || []) {
+			if (authDialog.bearer && authDialog.transport === "http") headers.Authorization = mcpBearerPayload(authDialog, true).authorization;
+			for (const item of authDialog.transport === "http" ? authDialog.headersList || [] : []) {
 				const value = (item.value || "").trim();
 				if (value) headers[(item.key || "").trim() || "Authorization"] = value;
 			}
@@ -109,10 +110,11 @@
 				}
 			}
 			return {
-				transport: authDialog.transport, url: authDialog.url, headers,
+				transport: authDialog.transport, url: authDialog.transport === "http" ? authDialog.url : null, headers,
+				...(authDialog.transport === "stdio" && authDialog.cwd != null ? { cwd: authDialog.cwd.trim() } : {}),
 				command: authDialog.transport === "stdio" ? (authDialog.command != null ? String(authDialog.command).trim() : undefined) : undefined,
-				oauth: authDialog.oauth, oauthClientId: authDialog.oauthClientId,
-				oauthClientSecret: authDialog.oauthClientSecret,
+				oauth: authDialog.transport === "http" ? authDialog.oauth : "none", oauthClientId: authDialog.oauthClientId,
+				oauthClientSecret: authDialog.transport === "http" && authDialog.oauth === "custom" ? authDialog.oauthClientSecret : "",
 				oauthCallbackPort: authDialog.oauthCallbackPort, oauthScope: authDialog.oauthScope,
 				args: parsedArgs, env: envMap,
 			};
@@ -606,7 +608,7 @@
 			if (!raw) return null;
 			try {
 				const parsed = JSON.parse(raw);
-				if (!Array.isArray(parsed)) return "Must be valid JSON.";
+				if (!Array.isArray(parsed) || !parsed.every(item => typeof item === "string")) return "Arguments 必须是字符串数组";
 				return null;
 			} catch {
 				return "Must be valid JSON.";
@@ -644,7 +646,9 @@
 		});
 		const openAuthDialog = (connectorName, connObj, authExpired = connObj?.authExpired === true) => {
 			const existingHeaders = (connObj && typeof connObj === "object" && connObj.headers) ? connObj.headers : {};
+			const token = (!connObj?.oauth || connObj.oauth === "none") && mcpBearerHeader(existingHeaders);
 			const headerEntries = Object.entries(existingHeaders)
+				.filter(([k]) => !token || k.toLowerCase() !== "authorization")
 				.filter(([_, v]) => typeof v === "string" && !hasUnresolvedVarPlaceholder(v) && v.trim().length > 0)
 				.map(([k, v], i) => makeKvRow("header", `h_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 7)}`, (k === "Authorization" || k === "authorization") ? "" : k, v != null ? String(v) : ""));
 
@@ -680,6 +684,8 @@
 				allowedTransports,
 				url: initUrl,
 				command: (connObj && connObj.command) || "",
+				cwd: connObj?.cwd,
+				bearer: !!token, pluginBearer: token || "", bearerToken: "", savedBearerUrl: token ? initUrl.trim() : "",
 				headersList: headerEntries,
 				args: rawArgs,
 				envList: envEntries,
@@ -1168,31 +1174,8 @@
 							),
 						),
 
-						authDialog.transport === "stdio" && (() => {
-							const argsError = getArgsJsonError(authDialog.args);
-							return h("div", { className: "cpm-mcp-row" },
-								h("div", { className: "cpm-mcp-label" }, "Arguments"),
-								h("div", { className: "cpm-mcp-control" },
-									h("input", {
-										className: "cpm-mcp-input" + (argsError ? " is-invalid" : ""),
-										style: { fontFamily: (authDialog.args && authDialog.args.trim().length > 0) ? "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" : "inherit" },
-										placeholder: '["arg1", "arg2"]',
-										value: authDialog.args,
-										onChange: (e) => updateAuthDialog({ args: e.target.value }),
-									}),
-									h("div", { className: "cpm-mcp-field-error-wrapper" + (argsError ? " is-visible" : "") },
-										h("div", { className: "cpm-mcp-field-error-inner" },
-											h("svg", { width: 12, height: 12, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: "2", strokeLinecap: "round", strokeLinejoin: "round", style: { flexShrink: 0 } },
-												h("circle", { cx: 12, cy: 12, r: 10 }),
-												h("line", { x1: 12, y1: 8, x2: 12, y2: 12 }),
-												h("line", { x1: 12, y1: 16, x2: 12.01, y2: 16 }),
-											),
-											h("span", null, argsError || "Must be valid JSON.")
-										)
-									)
-								)
-							);
-						})(),
+						authDialog.transport === "stdio" && h(McpArguments, { value: authDialog.args, error: getArgsJsonError(authDialog.args), onChange: updateAuthDialog }),
+						authDialog.transport === "stdio" && h(McpWorkingDirectory, { value: authDialog.cwd, onChange: updateAuthDialog }),
 
 						authDialog.transport === "stdio" && h("div", { className: "cpm-mcp-row cpm-mcp-row-top" },
 							h("div", { className: "cpm-mcp-label" }, "Environment variables"),
@@ -1208,21 +1191,7 @@
 							),
 						),
 
-						authDialog.transport === "http" && h("div", { className: "cpm-mcp-row" },
-							h("div", { className: "cpm-mcp-label" }, "OAuth"),
-							h("div", { className: "cpm-mcp-control" },
-								h(CustomSelect, {
-									value: authDialog.oauth,
-									options: [
-										{ label: "None", value: "none" },
-										{ label: "Auto-register (dynamic client registration)", value: "auto_register" },
-										{ label: "Bring your own client", value: "custom" },
-									],
-									onChange: (val) => updateAuthDialog({ oauth: val }),
-								}),
-							),
-						),
-						h(OauthFields, { form: authDialog, onChange: updateAuthDialog, idPrefix: "edit-mcp" }),
+						authDialog.transport === "http" && h(McpAuthFields, { form: authDialog, onChange: updateAuthDialog, idPrefix: "edit-mcp" }),
 						oauthFlow.pending && h(OauthPendingCard, { pending: oauthFlow.pending, onCancel: oauthFlow.cancel }),
 					),
 
@@ -1244,7 +1213,7 @@
 						h("div", { style: { display: "flex", alignItems: "center", gap: 8 } },
 							h("button", {
 								className: "cpm-btn cpm-btn-secondary",
-								disabled: authDialog.testing || authDialog.saving || !!oauthFlow.pending || (authDialog.transport === "stdio" && !!getArgsJsonError(authDialog.args)),
+								disabled: authDialog.testing || authDialog.saving || !!oauthFlow.pending || !!mcpBearerProblem(authDialog) || (authDialog.transport === "stdio" && !!getArgsJsonError(authDialog.args)),
 								onClick: runAuthTest,
 							}, oauthFlow.pending ? "等待授权…" : (authDialog.testing ? "测试中…" : (
 								needsOAuthLogin(authDialog, authDialog.oauthBaseline, authDialog.connectorName) ? "登录并连接" : "测试连接"
@@ -1252,7 +1221,7 @@
 
 							h("button", {
 								className: "cpm-btn cpm-btn-primary",
-								disabled: authDialog.saving || authDialog.testing || !!oauthFlow.pending || (authDialog.authExpired && needsOAuthLogin(authDialog, authDialog.oauthBaseline, authDialog.connectorName)) || (authDialog.transport === "stdio" && !!getArgsJsonError(authDialog.args)),
+								disabled: authDialog.saving || authDialog.testing || !!oauthFlow.pending || (authDialog.authExpired && needsOAuthLogin(authDialog, authDialog.oauthBaseline, authDialog.connectorName)) || !!mcpBearerProblem(authDialog) || (authDialog.transport === "stdio" && !!getArgsJsonError(authDialog.args)),
 								onClick: async () => {
 									setAuthDialog((prev) => prev ? { ...prev, saving: true } : null);
 									try {

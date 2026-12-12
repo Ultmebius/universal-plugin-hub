@@ -305,8 +305,8 @@ test('builtin plugin vars never trigger secret-required errors while real placeh
   assert.equal(ctx.api.isLikelySecretHeader('Authorization', 'Bearer abc'), true)
   assert.equal(ctx.api.isLikelySecretHeader('x-exa-source', 'agent-plugin'), false)
 
-  // Verify Working directory UI row / list subtitle removal and buildAuthPayload omits cwd
-  assert.equal(clientSource.includes('"Working directory"'), false)
+  // The 2.0 form exposes cwd when editing; the list remains compact and an omitted cwd stays implicit.
+  assert.match(clientSource, /function McpWorkingDirectory\([\s\S]*?工作目录 \(cwd\)/)
   assert.equal(clientSource.includes('工作目录 ·'), false)
   assert.equal(clientSource.includes('dispCwd'), false)
 

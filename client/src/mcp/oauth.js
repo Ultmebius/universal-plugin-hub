@@ -22,7 +22,7 @@
 	}
 
 	function OauthFields({ form, onChange, idPrefix }) {
-		if (form.oauth !== "custom") return null;
+		if (form.transport === "stdio" || (form.oauth !== "custom" && form.oauth !== "auto_register")) return null;
 		const input = (label, key, placeholder, type = "text") => h("div", { className: "cpm-mcp-row" },
 			h("label", { className: "cpm-mcp-label", htmlFor: `${idPrefix}-${key}` }, label),
 			h("div", { className: "cpm-mcp-control" }, h("input", {
@@ -31,6 +31,7 @@
 				onChange: (event) => onChange({ [key]: event.target.value }),
 			})),
 		);
+		if (form.oauth === "auto_register") return input("Scope", "oauthScope", "可选，默认由服务发现");
 		return h(React.Fragment, null,
 			input("Client ID", "oauthClientId", "OAuth client ID"),
 			input("Client Secret", "oauthClientSecret", form.oauthHasClientSecret ? "已保存，留空保持不变" : "Public client 可留空", "password"),
