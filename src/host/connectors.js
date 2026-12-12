@@ -1,5 +1,5 @@
 import { createHmac, randomBytes } from 'node:crypto'
-import { basename } from 'node:path'
+import { win32 } from 'node:path'
 import { resolveOptionalService } from '../store.js'
 
 // A profile may retain custom rows after the experimental Connectors UI
@@ -26,7 +26,8 @@ function plain(value, depth = 0) {
 function safeEndpoint(config) {
   if (!config || !plain(config)) return
   if (config.transport === 'stdio' && typeof config.command === 'string' && config.command.trim() && !config.command.includes('${')) {
-    return { transport: 'stdio', command: basename(config.command.trim()).split(/\s/, 1)[0] }
+    // Accept both Windows and POSIX path separators on any host.
+    return { transport: 'stdio', command: win32.basename(config.command.trim()) }
   }
   if (config.transport === 'streamable-http' && typeof config.url === 'string') {
     try {

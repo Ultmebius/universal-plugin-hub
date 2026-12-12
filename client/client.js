@@ -8978,7 +8978,8 @@ function dshAuthKind(raw) {
 function dshServerSummary({ id, name, state, raw, writable, legacy, inherited }) {
     let safe;
     if (raw?.transport === 'stdio' && typeof raw.command === 'string') {
-        safe = { transport: 'stdio', command: raw.command.split(/[\\/]/).pop()?.split(/\s/)[0] };
+        // DSH stores arguments separately. Spaces belong to the executable name.
+        safe = { transport: 'stdio', command: raw.command.trim().split(/[\\/]/).pop() };
     }
     else if (raw?.transport === 'streamable-http' && typeof raw.url === 'string') {
         try {

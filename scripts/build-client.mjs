@@ -70,7 +70,9 @@ let bundle = readSource(entry).replace(includeLine, (_, jsPath, cssPath) => {
     // Plain script in the existing factory scope. Never ship a TS runtime.
     const ts = createRequire(import.meta.url)('typescript')
     return ts.transpileModule(part, { compilerOptions: {
-      target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None,
+      target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext,
+      // Fragments are inserted mid-factory, where a strict-mode prologue is inert.
+      alwaysStrict: false,
       newLine: ts.NewLineKind.LineFeed,
     } }).outputText.trimEnd()
   }

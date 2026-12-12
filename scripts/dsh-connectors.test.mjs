@@ -43,6 +43,34 @@ test('official bundles, managed rows, account and tool state have separate ident
   assert.equal(rows[3].canToggle,false)
   assert.ok(!JSON.stringify(rows).includes('SECRET'))
 })
+const stdioCommands = [
+  [String.raw`C:\Apps\Example Server.exe`, 'Example Server.exe'],
+  ['/opt/Private Folder/本地  MCP 服务', '本地  MCP 服务'],
+  ['Example Server.exe', 'Example Server.exe'],
+  ['node', 'node'],
+]
+test('native stdio summaries keep the executable name intact for display and search', () => {
+  const { dshRows, groupMcpRows } = bridge()
+  for (const [command, expected] of stdioCommands) {
+    const raw = { transport: 'stdio', command, args: ['SECRET'], env: { token: 'SECRET' } }
+    const servers = [{ id: 'app', name: 'sample', state: 'off', raw }]
+    const rows = dshRows({ bundles: [], accounts: [], statuses: [], servers, revision: 'r1' })
+    assert.equal(rows[0].displayTarget, expected)
+    assert.equal(groupMcpRows(rows, [], [], expected).servers.length, 1)
+    assert.doesNotMatch(JSON.stringify(rows), /SECRET|Private Folder|Apps/)
+  }
+})
+test('fallback stdio summaries preserve spaces without forwarding paths, arguments or environment', async () => {
+  const { fallbackServers } = await import('../src/host/connectors.js')
+  for (const [command, expected] of stdioCommands) {
+    const config = { serverName: 'sample', transport: 'stdio', command, args: ['SECRET'], env: { token: 'SECRET' } }
+    const options = { name: '@deepseek-ai/dsh-mcp-manager/server', id: 'app', config }
+    const editor = { configuration: () => [{ entry: { options, disabled: true } }] }
+    const snapshot = fallbackServers({ get: key => key === 'configEditor' ? editor : undefined })
+    assert.deepEqual(snapshot.servers[0].raw, { transport: 'stdio', command: expected })
+    assert.doesNotMatch(JSON.stringify(snapshot), /SECRET|Private Folder|Apps/)
+  }
+})
 test('one server group, stable identities, no redundant labels, one search over both sources', () => {
   const { groupMcpRows } = bridge()
   const hub = [{name:'docs',transport:'stdio'}]

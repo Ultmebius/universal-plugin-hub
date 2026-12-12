@@ -50,7 +50,7 @@
   "scripts": {
     "build:client": "node scripts/build-client.mjs",
     "check:client": "node scripts/build-client.mjs --check",
-    "check:types": "tsc --noEmit --strict --skipLibCheck --target es2022 --module none --allowJs --checkJs client/src/mcp/dsh.ts client/src/api-contract.ts client/src/api.js scripts/api-contract.types.ts",
+    "check:types": "tsc --noEmit --strict --skipLibCheck --target es2022 --module esnext --allowJs --checkJs client/src/mcp/dsh.ts client/src/api-contract.ts client/src/api.js scripts/api-contract.types.ts",
     "build:ecosystems": "node scripts/build-ecosystems.mjs",
     "check:ecosystems": "node scripts/build-ecosystems.mjs --check",
     "check:types:host": "tsc --noEmit --strict --skipLibCheck --target es2022 --module node16 src/ecosystems/plugin.ts src/host/lsp.d.ts src/host/services.ts src/host/hmr.ts",
@@ -95,7 +95,7 @@
   ],
   "devDependencies": {
     "@deepseek-ai/cordis": "4.1.0",
-    "typescript": "5.9.3",
+    "typescript": "6.0.3",
     "acorn": "^8.18.0",
     "react": "^19.2.0",
     "react-test-renderer": "^19.2.0"
