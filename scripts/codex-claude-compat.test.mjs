@@ -1062,10 +1062,12 @@ test('AddMcpDialog and authDialog separate probe vs OAuth login and share McpCon
   await act(async () => { tree.unmount() })
 
   // OauthFields must emit pure field patches without injecting dead `status: "untested"` or spreading stale closures
-  const oauthFieldsFn = findFn(ast, 'OauthFields')
-  const oauthFieldsSrc = clientSource.slice(oauthFieldsFn.start, oauthFieldsFn.end)
+  const oauthFieldsSrc = ['McpValueInput', 'McpClientSecret', 'OauthFields'].map(name => {
+    const fn = findFn(ast, name)
+    return clientSource.slice(fn.start, fn.end)
+  }).join('\n')
   const patches = []
-  const fieldCtx = { ...React, React, h: React.createElement }
+  const fieldCtx = { ...React, React, h: React.createElement, IconEye: () => null, IconEyeOff: () => null }
   runInNewContext(oauthFieldsSrc + '\nglobalThis.OauthFields = OauthFields;', fieldCtx)
   let fieldsTree
   await act(async () => {

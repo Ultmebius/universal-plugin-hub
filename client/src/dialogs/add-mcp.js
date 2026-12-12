@@ -16,9 +16,8 @@
 			command: initial.command || "",
 			cwd: initial.cwd,
 			bearer: hasBearer, bearerToken: "", savedBearerUrl: hasBearer ? initial.url?.trim() : "",
-			savedBearerMask: hasBearer ? mcpBearerMask(savedBearer, initial.bearerSize) : "",
+			savedBearerHeader: savedBearer || "",
 			savedBearerName: !owner && hasBearer ? initial.name : undefined,
-			pluginBearer: owner ? savedBearer : "",
 			args: Array.isArray(initial.args) ? JSON.stringify(initial.args) : (initial.args || ""),
 			headersList: Object.entries(initial.headers || {})
 				.filter(([k]) => !hasBearer || k.toLowerCase() !== "authorization")
@@ -321,7 +320,7 @@
 								className: "cpm-mcp-input",
 								placeholder: "https://...",
 								value: form.url,
-								onChange: (e) => upd({ url: e.target.value }),
+								onChange: (e) => upd(mcpUrlChange(form, e.target.value)),
 							}),
 						),
 					),

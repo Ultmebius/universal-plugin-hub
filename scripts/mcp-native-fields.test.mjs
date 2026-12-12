@@ -65,7 +65,7 @@ test('Hub verifies, saves, reloads and clears stdio working directories, includi
 })
 
 // [token length without prefix, API size class, visible dots]. Cover both edges of each range.
-const bearerSizes = [[16, 1, 16], [17, 2, 22], [32, 2, 22], [33, 3, 28], [40, 3, 28], [48, 3, 28], [49, 4, 34], [256, 4, 34]]
+const bearerSizes = [[16, 1], [17, 2], [32, 2], [33, 3], [40, 3], [48, 3], [49, 4], [256, 4]]
 
 test('saved Authorization stays masked, survives a blank edit and never follows a URL change', async t => {
   let value = 'Bearer fixture-secret'
@@ -252,20 +252,73 @@ test('Bearer collapses empty rows on selection and keeps partial and additional 
   assert.ok(byText('添加请求头'))
 })
 
-test('masked and legacy Bearer forms agree on bounded size buckets and tolerate older hosts', async t => {
+test('saved tokens have their full native password length before the first click and no tooltip', async t => {
   const base = { name: 'fixture', transport: 'http', url: 'https://fixture.invalid' }
-  for (const [length, size, dots] of bearerSizes) {
-    for (const config of [{ hasBearer: true, bearerSize: size }, { headers: { Authorization: 'bEaReR   ' + 'z'.repeat(length) } }]) {
-      const { byLabel } = await mount(t, { initial: { ...base, ...config } })
-      assert.equal(byLabel('Bearer Token').props.placeholder, '•'.repeat(dots))
-      assert.equal(byLabel('Bearer Token').props.value, '')
+  for (const [length, size] of bearerSizes) {
+    const token = 'z'.repeat(length)
+    for (const config of [{ hasBearer: true, bearerSize: size }, { headers: { Authorization: 'bEaReR   ' + token } }]) {
+      const { byLabel, calls } = await mount(t, { initial: { ...base, ...config } }, async () => ({ token }))
+      const field = () => byLabel('Bearer Token').props
+      assert.equal(field().value, token)
+      assert.equal(field().type, 'password')
+      assert.equal(field().title, undefined)
+      assert.doesNotMatch(field().placeholder, /•/)
+      await act(async () => { field().onFocus?.(); field().onBlur?.() })
+      assert.equal(field().value, token)
+      assert.equal(calls.length, config.headers ? 0 : 1)
     }
   }
-  // Hosts without size metadata and invalid size classes use the same 22-dot fallback.
   for (const bearerSize of [undefined, 0, 1.5, 5000000]) {
-    const { byLabel } = await mount(t, { initial: { ...base, hasBearer: true, bearerSize } })
-    assert.equal(byLabel('Bearer Token').props.placeholder, '•'.repeat(22))
+    const { byLabel } = await mount(t, { initial: { ...base, hasBearer: true, bearerSize } }, async () => ({ token: 'real-value' }))
+    assert.equal(byLabel('Bearer Token').props.value, 'real-value')
   }
+})
+
+test('editing a hidden token works in place and never forwards a partial edit to another URL', async t => {
+  const initial = { name: 'demo', url: 'https://fixture.invalid', transport: 'http', hasBearer: true }
+  const { byLabel, click, calls, change, view } = await mount(t, { initial }, async () => ({ token: 'abcd' }))
+  assert.equal(byLabel('Bearer Token').props.value, 'abcd')
+  await change(byLabel('Bearer Token'), 'abXcd')
+  await click('测试连接')
+  assert.equal(calls.at(-1).data.headers.Authorization, 'Bearer abXcd')
+  await change(view.root.findByProps({ placeholder: 'https://...' }), 'https://other.invalid')
+  assert.equal(byLabel('Bearer Token').props.value, '')
+  assert.equal(byLabel('Bearer Token').props.type, 'password')
+})
+
+test('switching URL or auth cancels loading the selected credential and discards late values', async t => {
+  const reads = []
+  const initial = { name: 'demo', url: 'https://fixture.invalid', transport: 'http', hasBearer: true }
+  const { byLabel, change, view, select } = await mount(t, { initial }, signal => new Promise(resolve => reads.push({ signal, resolve })))
+  const field = () => byLabel('Bearer Token').props
+  const url = view.root.findByProps({ placeholder: 'https://...' })
+  assert.equal(field().value, '')
+  assert.doesNotMatch(field().placeholder, /•/)
+  await change(url, 'https://other.invalid')
+  assert.ok(reads[0].signal.aborted)
+  await change(url, initial.url)
+  await select(1, 'none')
+  assert.ok(reads[1].signal.aborted)
+  await select(1, 'bearer')
+  await act(async () => reads[2].resolve({ token: 'current' }))
+  await act(async () => { for (const read of reads.slice(0, 2)) read.resolve({ token: 'stale' }) })
+  assert.equal(field().value, 'current')
+  assert.equal(field().type, 'password')
+})
+
+test('OAuth secret can be previewed while editing a replacement only', async t => {
+  const initial = { name: 'demo', url: 'https://fixture.invalid', transport: 'http', oauth: 'custom', oauthHasClientSecret: true }
+  const { view, byLabel, calls, change } = await mount(t, { initial })
+  const field = () => view.root.findByProps({ id: 'add-mcp-oauthClientSecret' })
+  assert.equal(field().props.value, '')
+  assert.match(field().props.placeholder, /已保存/)
+  await change(field(), 'new-secret')
+  assert.equal(field().props.type, 'password')
+  await act(async () => byLabel('显示客户端密钥').props.onClick())
+  assert.equal(field().props.type, 'text')
+  await change(field(), '')
+  assert.equal(field().props.type, 'password')
+  assert.deepEqual(calls, [])
 })
 
 test('the eye reveals only the selected saved token and never copies the preview into a save', async t => {
@@ -273,7 +326,9 @@ test('the eye reveals only the selected saved token and never copies the preview
   const { view, byLabel, click, change, calls } = await mount(t, { initial }, async () => ({ token: 'saved-credential' }))
   const eye = label => act(async () => { await byLabel(label).props.onClick() })
   const input = () => byLabel('Bearer Token')
-  assert.equal(calls.length, 0)
+  assert.equal(calls.length, 1)
+  assert.equal(input().props.type, 'password')
+  assert.equal(input().props.value, 'saved-credential')
   await eye('显示令牌')
   assert.deepEqual(structuredClone(calls[0]), { path: '/mcps/reveal-bearer', data: { name: initial.name, url: initial.url } })
   assert.equal(input().props.type, 'text')
@@ -283,8 +338,7 @@ test('the eye reveals only the selected saved token and never copies the preview
   assert.equal(calls.at(-1).data.keepBearer, true)
   assert.doesNotMatch(JSON.stringify(calls), /saved-credential/)
   await eye('隐藏令牌')
-  assert.equal(input().props.value, '')
-  assert.match(input().props.className, /is-retained/)
+  assert.equal(input().props.value, 'saved-credential')
   assert.equal(input().props.type, 'password')
   await change(input(), 'replacement')
   await eye('显示令牌')
@@ -307,7 +361,7 @@ test('plugin previews use the owned header locally and hide again on authenticat
   await select(1, 'none')
   await select(1, 'bearer')
   assert.equal(byLabel('Bearer Token').props.type, 'password')
-  assert.equal(byLabel('Bearer Token').props.value, '')
+  assert.equal(byLabel('Bearer Token').props.value, 'plugin-value')
   assert.deepEqual(calls, [])
 })
 
@@ -318,7 +372,7 @@ test('a failed reveal stays masked and allows retry without changing the submitt
     if (!failures++) throw new Error('private fixture diagnostic')
     return { token: 'saved-fixture' }
   })
-  await act(async () => { await byLabel('显示令牌').props.onClick() })
+  assert.equal(byLabel('Bearer Token').props.value, '')
   assert.equal(byLabel('Bearer Token').props.type, 'password')
   assert.doesNotMatch(JSON.stringify(view.toJSON()), /private fixture diagnostic/)
   assert.match(view.root.findByProps({ role: 'alert' }).children.join(''), /重试/)
@@ -336,12 +390,13 @@ test('a second eye click cancels pending reveal and a late response cannot repla
   await press('显示令牌')
   await press('取消显示令牌')
   assert.equal(reads[0].signal.aborted, true)
+  assert.equal(byLabel('Bearer Token').props['aria-busy'], false)
   await press('显示令牌')
   await act(async () => reads[1].resolve({ token: 'current' }))
   await act(async () => reads[0].resolve({ token: 'stale' }))
   assert.equal(byLabel('Bearer Token').props.value, 'current')
   await press('隐藏令牌')
-  assert.equal(byLabel('Bearer Token').props.value, '')
+  assert.equal(byLabel('Bearer Token').props.value, 'current')
 })
 
 test('editing a revealed token drops the preview and submits exactly the visible draft', async t => {
@@ -372,13 +427,13 @@ test('a delayed reveal cannot overwrite newly typed credentials', async t => {
   assert.equal(byLabel('Bearer Token').props.value, 'new-value')
 })
 
-test('a masked GitHub Bearer shows approximate length without putting a token or the mask in the payload', async t => {
+test('a masked GitHub Bearer retains the full native length without putting a token or the mask in the payload', async t => {
   const initial = { name: 'github', transport: 'http', url: 'https://api.githubcopilot.com/mcp/', hasBearer: true, bearerSize: 3 }
-  const { view, byLabel, change, click, calls } = await mount(t, { initial })
+  const { view, byLabel, change, click, calls } = await mount(t, { initial }, async () => ({ token: 'z'.repeat(40) }))
   const field = () => byLabel('Bearer Token')
   const url = view.root.findByProps({ placeholder: 'https://...' })
-  assert.equal(field().props.value, '')
-  assert.equal(field().props.placeholder, '•'.repeat(28))
+  assert.equal(field().props.value.length, 40)
+  assert.equal(field().props.title, undefined)
   assert.match(field().props['aria-description'], /已保存/)
   await change(field(), 'fixture-replacement')
   assert.equal(field().props.title, undefined)
@@ -386,16 +441,16 @@ test('a masked GitHub Bearer shows approximate length without putting a token or
   assert.equal(calls.at(-1).data.headers.Authorization, 'Bearer fixture-replacement')
   assert.equal(calls.at(-1).data.keepBearer, undefined)
   await change(field(), '')
-  assert.equal(field().props.placeholder, '•'.repeat(28))
+  assert.match(field().props.placeholder, /留空/)
   await change(url, 'https://another.invalid/mcp/')
   assert.match(field().props.placeholder, /重新输入/)
   assert.equal(field().props['aria-description'], undefined)
   await change(url, initial.url)
-  assert.equal(field().props.placeholder, '•'.repeat(28))
+  assert.equal(field().props.value.length, 40)
   await click('保存并启用')
   assert.equal(calls.at(-1).data.keepBearer, true)
   assert.equal(calls.at(-1).data.headers.Authorization, undefined)
-  assert.doesNotMatch(JSON.stringify(calls), /•/)
+  assert.doesNotMatch(JSON.stringify(calls), /•|z{40}/)
 })
 
 test('the actual Hub form reuses a stored Bearer only on the same URL, masks credentials and blocks duplicate Authorization', async t => {
@@ -403,9 +458,9 @@ test('the actual Hub form reuses a stored Bearer only on the same URL, masks cre
   const { view, byLabel, byText, change, click, calls } = await mount(t, { initial })
   const field = () => byLabel('Bearer Token')
   assert.equal(field().props.type, 'password')
-  assert.equal(field().props.placeholder, '•'.repeat(16))
-  assert.equal(field().props.value, '')
-  assert.ok(!JSON.stringify(view.toJSON()).includes('old-secret'))
+  assert.equal(field().props.value, 'old-secret')
+  assert.equal(field().props.title, undefined)
+  assert.doesNotMatch(JSON.stringify(calls), /old-secret/)
   await click('保存并启用')
   assert.equal(calls.at(-1).data.keepBearer, true)
   assert.equal(calls.at(-1).data.headers.Authorization, undefined)

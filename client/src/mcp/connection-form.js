@@ -99,11 +99,13 @@
 		return h("div", { className: "cpm-mcp-pw-wrap" },
 			h("input", {
 				className: "cpm-mcp-input", ...input,
-				type: toggleable && hidden ? "password" : "text",
+				type: hidden ? "password" : "text",
 			}),
 			toggleable && h("button", {
 				type: "button", className: "cpm-mcp-pw-btn",
 				"aria-label": action + subject, "aria-busy": pending, onClick: onToggle,
+				// Keep the selection when clicking the eye. Tab can still focus the button.
+				onMouseDown: (event) => { if (event.button === 0) event.preventDefault(); },
 			}, h(pending ? IconClose : (hidden ? IconEye : IconEyeOff), { size: 14 })),
 		);
 	}

@@ -118,16 +118,6 @@
 	color: var(--cpm-muted);
 	opacity: 1;
 }
-.cpm-mcp-input.is-retained::placeholder {
-	color: var(--cpm-text);
-	letter-spacing: 2px;
-}
-@container (max-width: 300px) {
-	.cpm-mcp-input.is-retained::placeholder { letter-spacing: normal; }
-}
-.cpm-mcp-input.is-retained:focus {
-	caret-color: transparent;
-}
 /* Mask the native spinner's paint only. Both 15px-wide hit targets stay intact. */
 @supports (mask: linear-gradient(black, black) center / contain no-repeat) {
 	.cpm-mcp-input[type="number"]::-webkit-inner-spin-button {
@@ -234,6 +224,9 @@
 }
 .cpm-mcp-pw-wrap:has(> .cpm-mcp-pw-btn) > .cpm-mcp-input {
 	padding-right: 32px;
+}
+.cpm-mcp-pw-wrap > .cpm-mcp-input::-ms-reveal {
+	display: none;
 }
 .cpm-mcp-pw-btn {
 	position: absolute;

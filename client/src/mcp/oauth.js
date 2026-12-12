@@ -21,6 +21,21 @@
 		);
 	}
 
+	function McpClientSecret({ input, saved }) {
+		const [shown, setShown] = useState(false);
+		return h(McpValueInput, {
+			toggleable: !saved || !!input.value, hidden: !shown, subject: "客户端密钥",
+			onToggle: () => setShown(!shown),
+			input: {
+				...input, spellCheck: false,
+				onChange: (event) => {
+					if (!event.target.value) setShown(false);
+					input.onChange(event);
+				},
+			},
+		});
+	}
+
 	function OauthFields({ form, onChange, idPrefix }) {
 		if (form.transport === "stdio" || (form.oauth !== "custom" && form.oauth !== "auto_register")) return null;
 		// Chromium exposes one spin button for both halves. Leave all stepping to the browser.
@@ -29,9 +44,8 @@
 			const half = clientY < top + height / 2 ? "up" : "down";
 			if (currentTarget.dataset.stepHover !== half) currentTarget.dataset.stepHover = half;
 		};
-		const input = (label, key, placeholder, type = "text") => h("div", { className: "cpm-mcp-row" },
-			h("label", { className: "cpm-mcp-label", htmlFor: `${idPrefix}-${key}` }, label),
-			h("div", { className: "cpm-mcp-control" }, h("input", {
+		const input = (label, key, placeholder, type = "text") => {
+			const props = {
 				id: `${idPrefix}-${key}`, className: "cpm-mcp-input", type,
 				value: form[key] || "", placeholder, autoComplete: "off",
 				...(key === "oauthCallbackPort" ? {
@@ -40,8 +54,14 @@
 					onPointerLeave: (event) => { delete event.currentTarget.dataset.stepHover; },
 				} : {}),
 				onChange: (event) => onChange({ [key]: event.target.value }),
-			})),
-		);
+			};
+			return h("div", { className: "cpm-mcp-row" },
+				h("label", { className: "cpm-mcp-label", htmlFor: props.id }, label),
+				h("div", { className: "cpm-mcp-control" }, type === "password"
+					? h(McpClientSecret, { saved: form.oauthHasClientSecret, input: props })
+					: h("input", props)),
+			);
+		};
 		if (form.oauth === "auto_register") return input("Scope", "oauthScope", "可选，默认由服务发现");
 		return h(React.Fragment, null,
 			input("Client ID", "oauthClientId", "OAuth client ID"),
