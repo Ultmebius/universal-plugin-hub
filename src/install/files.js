@@ -1,0 +1,169 @@
+// Filesystem layer used by installation, local overwrite and skill repair.
+import { existsSync, mkdirSync } from 'node:fs'
+import { copyFile, lstat, readdir, readFile, readlink, stat, symlink, unlink } from 'node:fs/promises'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { copyDirAsync } from '../parser.js'
+import { removeManagedDir, quarantineFileToTrash, isSameOrInsidePath } from '../store.js'
+
+async function hasMatchingSkillCopy(source, destination) {
+  try {
+    // A link must still be repaired, even if its target currently matches.
+    if (!(await lstat(destination)).isDirectory()) return false
+    const [entries, copies] = await Promise.all([source, destination].map(path => readdir(path, { withFileTypes: true })))
+    const existing = new Map(copies.map(entry => [entry.name, entry]))
+    if (entries.length !== existing.size) return false
+    for (const entry of entries) {
+      const other = existing.get(entry.name)
+      const from = join(source, entry.name)
+      const to = join(destination, entry.name)
+      if (entry.isDirectory()) {
+        if (!other?.isDirectory() || !(await hasMatchingSkillCopy(from, to))) return false
+        continue
+      }
+      if (!entry.isFile() || !other?.isFile()) return false
+      if (process.platform !== 'win32') {
+        const [sourceStat, copyStat] = await Promise.all([stat(from), stat(to)])
+        if ((sourceStat.mode & 0o777) !== (copyStat.mode & 0o777)) return false
+      }
+      const [original, copy] = await Promise.all([readFile(from), readFile(to)])
+      if (!original.equals(copy)) return false
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
+export async function retryManagedDirOperation(operation, destination) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await operation()
+    } catch (err) {
+      // Windows can keep a deleted directory name reserved until the last
+      // handle closes. Keep retries scoped to directory cleanup and creation.
+      const insideDestination = !destination || !err.path || isSameOrInsidePath(err.path, destination)
+      if (process.platform !== 'win32' || attempt >= 5 || !insideDestination ||
+        ![undefined, 'lstat', 'stat', 'scandir', 'unlink', 'rmdir', 'rm', 'mkdir', 'rename'].includes(err.syscall) ||
+        !['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY'].includes(err.code)) throw err
+      await delay(50 * 2 ** attempt)
+    }
+  }
+}
+
+export async function removeManagedDirAsync(dir, options) {
+  return retryManagedDirOperation(() => removeManagedDir(dir, options), dir)
+}
+
+async function clearDirContentsBestEffort(dir) {
+  let entries
+  try { entries = await readdir(dir, { withFileTypes: true }) } catch { return }
+  for (const entry of entries) {
+    const child = join(dir, entry.name)
+    try {
+      removeManagedDir(child, { allowTrash: true, deferCleanup: true })
+    } catch (err) {
+      if (entry.isDirectory() && ['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY'].includes(err?.code)) {
+        await clearDirContentsBestEffort(child)
+      }
+    }
+  }
+}
+
+async function copyFileOverwritingLocked(srcPath, dstPath) {
+  try {
+    await copyFile(srcPath, dstPath)
+  } catch (err) {
+    if (process.platform === 'win32' && ['EPERM', 'EACCES', 'EBUSY'].includes(err?.code) && quarantineFileToTrash(dstPath)) {
+      await copyFile(srcPath, dstPath)
+      return
+    }
+    throw err
+  }
+}
+
+/**
+ * Mirror `from` onto an existing `to` directory without removing `to` itself.
+ * Required on Windows when an active child process (e.g. a stdio MCP server)
+ * holds `to` as its working directory and blocks directory rename/rmdir.
+ */
+async function syncDirInPlaceAsync(from, to, { excludeNames = null } = {}) {
+  mkdirSync(to, { recursive: true })
+  const srcEntries = await readdir(from, { withFileTypes: true })
+  const copiedNames = new Set()
+
+  for (const entry of srcEntries) {
+    if (excludeNames?.has(entry.name)) continue
+    copiedNames.add(entry.name)
+    const srcPath = join(from, entry.name)
+    const dstPath = join(to, entry.name)
+
+    let existingStat = null
+    try { existingStat = await lstat(dstPath) } catch {}
+
+    if (entry.isDirectory()) {
+      if (existingStat && !existingStat.isDirectory()) {
+        try { await unlink(dstPath) } catch { removeManagedDir(dstPath, { allowTrash: true, deferCleanup: true }) }
+      }
+      await syncDirInPlaceAsync(srcPath, dstPath, { excludeNames })
+    } else if (entry.isSymbolicLink()) {
+      if (existingStat) {
+        try { removeManagedDir(dstPath, { allowTrash: true, deferCleanup: true }) } catch {}
+      }
+      try {
+        await symlink(await readlink(srcPath), dstPath)
+      } catch {
+        let targetStat = null
+        try { targetStat = await stat(srcPath) } catch {}
+        if (targetStat?.isDirectory()) {
+          await syncDirInPlaceAsync(srcPath, dstPath, { excludeNames })
+        } else if (targetStat) {
+          await copyFileOverwritingLocked(srcPath, dstPath)
+        }
+      }
+    } else {
+      if (existingStat?.isDirectory()) {
+        removeManagedDir(dstPath, { allowTrash: true, deferCleanup: true })
+      }
+      await copyFileOverwritingLocked(srcPath, dstPath)
+    }
+  }
+
+  let dstEntries = []
+  try { dstEntries = await readdir(to, { withFileTypes: true }) } catch {}
+  for (const entry of dstEntries) {
+    if (copiedNames.has(entry.name) || excludeNames?.has(entry.name)) continue
+    const dstPath = join(to, entry.name)
+    try {
+      removeManagedDir(dstPath, { allowTrash: true, deferCleanup: true })
+    } catch (err) {
+      if (process.platform === 'win32' && ['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY'].includes(err?.code)) {
+        if (entry.isDirectory()) await clearDirContentsBestEffort(dstPath)
+        else quarantineFileToTrash(dstPath)
+      } else {
+        throw err
+      }
+    }
+  }
+}
+
+export async function replaceManagedDirAsync(from, to, keepExisting, repairOnly = false, { allowTrash = false, deferCleanup = false, excludeNames = null, inPlaceFallback = false } = {}) {
+  return retryManagedDirOperation(async () => {
+    if (keepExisting?.(to)) return false
+    if (repairOnly) {
+      if (await hasMatchingSkillCopy(from, to)) return true
+      if (keepExisting?.(to)) return false
+    }
+    try {
+      removeManagedDir(to, { allowTrash, deferCleanup })
+    } catch (err) {
+      if (inPlaceFallback && ['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY'].includes(err?.code) && existsSync(to)) {
+        await syncDirInPlaceAsync(from, to, { excludeNames })
+        return true
+      }
+      throw err
+    }
+    await copyDirAsync(from, to, { excludeNames })
+    return true
+  }, to)
+}

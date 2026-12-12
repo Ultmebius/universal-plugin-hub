@@ -1,33 +1,42 @@
 /**
  * Install / uninstall / toggle / update lifecycle for plugins.
  *
- * On install the plugin directory is copied into the hub's own
- * `installed/` tree and its `skills/` directory is registered in the
- * dsh-agent-skills scan state (`$DSH_HOME/agent-skills/state.json`), so the
- * next DSH restart (or registry re-scan) exposes the plugin's skills to
- * agents.
+ * Coordinates registration and metadata. Projection, filesystem replacement,
+ * transaction lanes and host configuration each have a single owner.
  */
-import { existsSync, lstatSync, mkdirSync, rmSync, readFileSync, writeFileSync, renameSync, readdirSync, copyFileSync, statSync, accessSync, constants as fsConstants } from 'node:fs'
-import { copyFile, lstat, readdir, readFile, readlink, stat, symlink, unlink } from 'node:fs/promises'
+import { existsSync, mkdirSync, rmSync, readFileSync, writeFileSync, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { dirname, join, basename, isAbsolute, resolve, extname, delimiter, sep } from 'node:path'
+import { dirname, join } from 'node:path'
 import { createHash } from 'node:crypto'
-import { setImmediate as yieldToHost, setTimeout as delay } from 'node:timers/promises'
-import * as yaml from 'js-yaml'
-import { installedDir, pluginDataDir, compiledHooksPath, marketRoot, readState, writeState, slugify, dshHome, dshSkillsDir, safeRmDir, removeManagedDir, quarantineFileToTrash, sourceCacheDir, trashRoot, isSameOrInsidePath } from './store.js'
+import { installedDir, pluginDataDir, compiledHooksPath, marketRoot, readState, writeState, slugify, dshHome, sourceCacheDir, isSameOrInsidePath } from './store.js'
 import { materializePlugin, pullSource, sourceRepositoryDir, normalizeRemotePluginSource, remoteCheckoutDir, pluginPath } from './market.js'
-import { copyDir, copyDirAsync, normalizeVersion, describePlugin, listConnectors, listLspServers, readPluginManifest, readPluginShortDescription, formatDisplayName, invalidateParserCaches, invalidateMarketplaceCache, readMarketplace, connectorTransport, isRemoteTransportName, PLUGIN_RUNTIME_ENV_KEYS, hasUnresolvedVarPlaceholder, isDotRelativePath, expandPluginVars, resolvePluginCommand, resolvePluginCwd, resolvePluginSpecPath, resolveConnectorDisplay, compileResolvedHooks } from './parser.js'
+import { normalizeVersion, describePlugin, listConnectors, readPluginManifest, readPluginShortDescription, formatDisplayName, invalidateParserCaches, invalidateMarketplaceCache, readMarketplace, connectorTransport, isRemoteTransportName, PLUGIN_RUNTIME_ENV_KEYS, hasUnresolvedVarPlaceholder, expandPluginVars, resolvePluginCommand, resolvePluginCwd, resolveConnectorDisplay, compileResolvedHooks } from './parser.js'
 import { marketplaceComponentOverrides } from './ecosystems/plugin.js'
-import { parseAgentDefinition, compileSubagentsHubSkill, cleanupLegacyPresets } from './agents-map.js'
-import { isUploadedSkillTarget } from './skill-uploads.js'
+import { cleanupLegacyPresets } from './agents-map.js'
 import { buildPluginIcons } from './icons.js'
 import { beginOAuthVerification, completeOAuthVerification, cancelPluginOAuthVerifications, standaloneOAuthConnectorNames, saveCustomOAuthClient, readSavedOAuthClient } from './oauth.js'
 import { bridgeRuntimeEnv, encodeOAuthConfig, isOAuthExpiredError, isOAuthMode, oauthCredentialKey, oauthRuntimeConfig, OAUTH_EXPIRED_MESSAGE, remoteConfigFromEntry } from './oauth-config.js'
 import { oauthStoreDir, readOAuthRecord, writeOAuthRecord, deleteOAuthRecord, expireOAuthTokens, openOAuthRecordWriter } from './oauth-store.js'
 import { invalidateHooksCache } from './hooks.js'
+import { cordisPatchPath, LSP_HOST_PACKAGES, semverGt } from './host/lsp.js'
+import { loadCordisPatch, readCordisPatch, writeCordisPatch, withCordisPatchBatch } from './host/patch.js'
+import { resolveCommandPath } from './host/command.js'
 import {
-  cordisPatchPath, LSP_CORE_ID, LSP_TOOL_ID, LSP_DEF_PKG, LSP_STDIO_PKG, LSP_TOOL_PKG, LSP_HOST_PACKAGES, semverGt,
-} from './host/lsp.js'
+  canRegisterAnyLsp, registerLspDefinitions, getPluginLspServers, registerLspServer,
+  unregisterPluginLsp, registerPluginLsp, isLspActive, getLspServerId,
+} from './host/lsp-registration.js'
+import { syncPluginSkillsToDsh, removePluginSkillsFromDsh } from './host/skill-mirror.js'
+import { projectPluginSkills, repairLegacySkillFolders } from './install/skill-projection.js'
+import { removeManagedDirAsync, replaceManagedDirAsync } from './install/files.js'
+import {
+  withSourceLock, withPluginLock, withPluginMutation, isPluginLocked, bumpPluginEpoch, currentPluginEpoch,
+} from './install/transaction.js'
+
+// Preserve existing public installer exports: each binding shares its module's state.
+export { readCordisPatch, writeCordisPatch, resolveCommandPath, getLspServerId, getPluginLspServers,
+  registerLspServer, unregisterPluginLsp, registerPluginLsp, isLspActive, syncPluginSkillsToDsh,
+  removePluginSkillsFromDsh, removeManagedDirAsync, replaceManagedDirAsync, withPluginLock, withSourceLock }
+export { isScanDirRegistered, syncAllInstalledSkillsToDsh } from './host/skill-mirror.js'
 
 // Keep existing installer imports working while consumers migrate to the host adapter.
 export {
@@ -37,147 +46,6 @@ export {
 } from './host/lsp.js'
 
 const OAUTH_BRIDGE_PATH = fileURLToPath(new URL('./oauth-bridge.js', import.meta.url))
-
-/** Sentinel wrapper distinguishing DSH `!!js` YAML expressions from plain objects. */
-class CordisJsExpr {
-  constructor(expr) {
-    this.expr = expr
-  }
-}
-
-// DSH's Cordis loader (@deepseek-ai/cordis-plugin-include) extends YAML with `!!js` scalar expressions.
-const CORDIS_JS_TAG = yaml.defineScalarTag('tag:yaml.org,2002:js', {
-  resolve: (source) => new CordisJsExpr(source),
-  identify: (value) => value instanceof CordisJsExpr,
-  represent: (value) => value.expr,
-})
-
-const CORDIS_LOAD_SCHEMA = yaml.CORE_SCHEMA.withTags(CORDIS_JS_TAG)
-const CORDIS_DUMP_SCHEMA = yaml.DUMP_SCHEMA.withTags(CORDIS_JS_TAG)
-
-// js-yaml v4 (used by DSH's loader) rejects unquoted empty `!!js` scalars; force single quotes when empty.
-// js-yaml 5.3 uses a Style object while 5.4+ uses numeric SCALAR_STYLE values.
-function quoteEmptyJsTags(docs) {
-  yaml.visit(docs, (node) => {
-    if (node.kind === 'scalar' && (node.tag === '!!js' || node.tag === 'tag:yaml.org,2002:js') && node.value === '') {
-      if (node.style && typeof node.style === 'object') {
-        node.style.singleQuoted = true
-      } else {
-        node.style = yaml.SCALAR_STYLE.SINGLE_QUOTED
-      }
-    }
-  })
-}
-
-/** Extract a concise single-line YAML parse location and reason for UI error toasts. */
-function formatCordisYamlError(error) {
-  const reason = typeof error?.reason === 'string' && error.reason.trim()
-    ? error.reason.trim()
-    : String(error?.message || error || '').split(/\r?\n/)[0].trim()
-  const mark = error?.mark
-  if (mark && Number.isInteger(mark.line) && Number.isInteger(mark.column)) {
-    const loc = `第 ${mark.line + 1} 行第 ${mark.column + 1} 列`
-    return reason ? `${loc}：${reason}` : loc
-  }
-  return reason
-}
-
-function loadCordisPatch(file) {
-  let source
-  try {
-    source = readFileSync(file, 'utf8')
-  } catch (error) {
-    if (error.code === 'ENOENT') return []
-    throw new Error(`无法读取 ${file}，已中止写入以保护现有配置。`, { cause: error })
-  }
-  // Strip UTF-8 BOM once: Windows Notepad writes one, and js-yaml v5 rejects BOM before comments.
-  const text = source.charCodeAt(0) === 0xFEFF ? source.slice(1) : source
-  // js-yaml can reject an empty stream. An explicit null value is still a document.
-  if (text.split(/\r\n?|\n/).every((line) => /^[ \t]*(?:#.*)?$/.test(line))) return []
-
-  let parsed
-  try {
-    parsed = yaml.load(text, { schema: CORDIS_LOAD_SCHEMA })
-  } catch (error) {
-    const detail = formatCordisYamlError(error)
-    const suffix = detail ? `（${detail}）` : ''
-    throw new Error(`无法解析 ${file}${suffix}，已中止写入以保护现有配置。请通过 DSH 配置文件手动修改。`, { cause: error })
-  }
-  if (!Array.isArray(parsed)) {
-    throw new Error(`${file} 的顶层必须是数组，已中止写入以保护现有配置。`)
-  }
-  return parsed
-}
-
-let PATCH_TMP_SEQ = 0
-let ACTIVE_CORDIS_BATCH = null
-
-function readCordisPatchRaw() {
-  try {
-    return loadCordisPatch(cordisPatchPath())
-  } catch {
-    return []
-  }
-}
-
-function writeCordisPatchRaw(patch) {
-  const file = cordisPatchPath()
-  // A tolerant read can return [] for a damaged document.
-  // Check the on-disk document before any mutation can replace it.
-  loadCordisPatch(file)
-  mkdirSync(dirname(file), { recursive: true })
-  const content = yaml.dump(patch, {
-    schema: CORDIS_DUMP_SCHEMA,
-    indent: 2,
-    lineWidth: -1,
-    transform: quoteEmptyJsTags,
-  })
-  const seq = (PATCH_TMP_SEQ = (PATCH_TMP_SEQ + 1) & 0xffffff).toString(36)
-  const tmp = join(dirname(file), `.cordis.patch.${process.pid}.${Date.now().toString(36)}.${seq}.tmp`)
-  try {
-    writeFileSync(tmp, content, 'utf8')
-    renameSync(tmp, file)
-  } catch (error) {
-    try { rmSync(tmp, { force: true }) } catch {}
-    throw error
-  }
-}
-
-export function readCordisPatch() {
-  if (ACTIVE_CORDIS_BATCH) {
-    return (ACTIVE_CORDIS_BATCH.patch ??= readCordisPatchRaw())
-  }
-  return readCordisPatchRaw()
-}
-
-export function writeCordisPatch(patch) {
-  if (ACTIVE_CORDIS_BATCH) {
-    ACTIVE_CORDIS_BATCH.patch = patch
-    ACTIVE_CORDIS_BATCH.dirty = true
-    return
-  }
-  writeCordisPatchRaw(patch)
-}
-
-function withCordisPatchBatch(fn) {
-  if (ACTIVE_CORDIS_BATCH) return fn()
-  const batch = { patch: null, dirty: false }
-  ACTIVE_CORDIS_BATCH = batch
-  let completed = false
-  try {
-    const result = fn()
-    completed = true
-    return result
-  } finally {
-    ACTIVE_CORDIS_BATCH = null
-    if (batch.dirty && batch.patch !== null) {
-      if (completed) writeCordisPatchRaw(batch.patch)
-      else {
-        try { writeCordisPatchRaw(batch.patch) } catch {}
-      }
-    }
-  }
-}
 
 export function getConnectorId(pluginName, connectorName) {
   return `mcp-${slugify(pluginName)}-${slugify(connectorName)}`
@@ -752,213 +620,8 @@ export function renameUserMcp(oldName, newName, payload, { enable = false, probe
   return { ok: true, name: newName, previousName: oldName }
 }
 
-// ── LSP server registration (cordis.patch.yml → @deepseek-ai/dsh-lsp-stdio) ──
-//
-// DSH exposes LSP as a capability seam with three packages:
-//   @deepseek-ai/dsh-lsp         (service definition, mounted once)
-//   @deepseek-ai/dsh-lsp-stdio   (stdio provider, one instance per server)
-//   @deepseek-ai/dsh-tool-lsp    (model-facing tool, mounted once)
-// Claude plugin marketplaces declare these in the `lspServers` field, whose
-// shape (command/args/extensionToLanguage/env) matches dsh-lsp-stdio's
-// `servers` table directly, so registration is a straight pass-through.
-
-/**
- * Replicate @deepseek-ai/dsh-subprocess-local's `resolveExecutable` check to
- * test whether a bare command name would be resolvable at DSH load time.
- *
- * Returns the resolved absolute path, or null when no PATH entry satisfies
- * `stat.isFile()` + `X_OK` — the same probe DSH runs when wiring up a
- * stdio LSP provider. Without this pre-flight, registering a server whose
- * binary is missing poisons `cordis.patch.yml`: the loader resolves the
- * package fine, then `lsp-stdio.apply()` rejects the command at load time
- * and the entire DSH plugin tree fails to come up.
- */
-function findExecutable(basePath, exts) {
-  for (const ext of exts) {
-    const candidate = basePath + ext
-    try {
-      if (!statSync(candidate).isFile()) continue
-      accessSync(candidate, fsConstants.X_OK)
-      return candidate
-    } catch {
-      // try next extension candidate
-    }
-  }
-  return null
-}
-
-export function resolveCommandPath(command, env = process.env, { cwd } = {}) {
-  if (typeof command !== 'string') return null
-  const trimmed = command.trim()
-  if (!trimmed) return null
-  const exts = process.platform === 'win32' && !extname(trimmed)
-    ? String(env?.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)
-    : ['']
-  if (isAbsolute(trimmed)) return findExecutable(trimmed, exts)
-  if (cwd && isDotRelativePath(trimmed)) return findExecutable(resolve(cwd, trimmed), exts)
-  if (trimmed.includes('/') || (process.platform === 'win32' && trimmed.includes('\\'))) {
-    return null
-  }
-  const pathEnv = (env && (env.PATH || env.Path)) || ''
-  if (!pathEnv) return null
-  for (const dir of pathEnv.split(delimiter).filter(Boolean)) {
-    const hit = findExecutable(resolve(dir, trimmed), exts)
-    if (hit) return hit
-  }
-  return null
-}
-
 /** Legacy external Claude Code hook bridge package name (used only to migrate old cordis.patch.yml entries). */
 const LEGACY_HOOK_BRIDGE_PKG = '@deepseek-ai/dsh-hooks-claude-code'
-
-export function getLspServerId(pluginName, serverName) {
-  return `lsp-${slugify(pluginName)}-${slugify(serverName)}`
-}
-
-function getLspEntry(pluginName, serverName) {
-  const patch = readCordisPatch()
-  const id = getLspServerId(pluginName, serverName)
-  for (const block of patch) {
-    if (block && Array.isArray(block.insert)) {
-      const found = block.insert.find((item) => item && item.id === id)
-      if (found) return found
-    }
-  }
-  return null
-}
-
-function hasLspEntryWithName(patch, pkgName) {
-  for (const block of patch) {
-    if (block && Array.isArray(block.insert)) {
-      if (block.insert.some((item) => item && item.name === pkgName)) return true
-    }
-  }
-  return false
-}
-
-function ensureInsertBlock(patch) {
-  let block = patch.find((item) => item && Array.isArray(item.insert))
-  if (!block) {
-    block = { insert: [] }
-    patch.push(block)
-  }
-  return block
-}
-
-/** Mount the shared LSP service definition + model tool once (idempotent). */
-function ensureLspInfra(patch) {
-  const block = ensureInsertBlock(patch)
-  if (!hasLspEntryWithName(patch, LSP_DEF_PKG)) {
-    block.insert.push({ id: LSP_CORE_ID, name: LSP_DEF_PKG })
-  }
-  if (!hasLspEntryWithName(patch, LSP_TOOL_PKG)) {
-    block.insert.push({ id: LSP_TOOL_ID, name: LSP_TOOL_PKG })
-  }
-}
-
-/** Read LSP servers declared by an installed plugin (from its manifest copy). */
-export function getPluginLspServers(pluginName) {
-  const target = installedDir(pluginName)
-  if (!existsSync(target)) return []
-  return listLspServers(target)
-}
-
-/** Register one LSP server into cordis.patch.yml (idempotent). */
-export function registerLspServer(pluginName, serverName, serverConfig) {
-  const patch = readCordisPatch()
-  const id = getLspServerId(pluginName, serverName)
-  const pluginRoot = installedDir(pluginName)
-  const dataDir = pluginDataDir(pluginName)
-  const resolved = substitutePluginRoot(serverConfig || {}, pluginRoot, dataDir)
-  const resolvedCmd = resolvePluginCommand(serverConfig?.command, pluginRoot, dataDir)
-
-  if (!resolvedCmd || typeof resolvedCmd !== 'string' || !resolvedCmd.trim()) {
-    return { ok: false, active: false, error: `LSP server ${serverName} 缺少有效的 command` }
-  }
-  if (!resolved.extensionToLanguage || typeof resolved.extensionToLanguage !== 'object' || Object.keys(resolved.extensionToLanguage).length === 0) {
-    return { ok: false, active: false, error: `LSP server ${serverName} 缺少 extensionToLanguage 映射` }
-  }
-
-  // Pre-flight: refuse to write the patch entry when the binary cannot be
-  // resolved. DSH's lsp-stdio provider calls `resolveExecutable` at load
-  // time and throws if the command is missing — that exception aborts the
-  // entire plugin tree. Returning here keeps DSH bootable and surfaces a
-  // concrete remediation hint to the caller (UI / install result).
-  if (!resolveCommandPath(resolvedCmd, process.env, { cwd: pluginRoot })) {
-    return {
-      ok: false,
-      active: false,
-      error: `LSP server ${serverName} 注册失败：未找到可执行文件 "${resolvedCmd}"。` +
-        `请先安装并确保其在 PATH 中（常见做法：npm install -g ${resolvedCmd}），` +
-        `然后在管理页点击「更新」重新注册。`,
-    }
-  }
-
-  ensureLspInfra(patch)
-
-  const block = ensureInsertBlock(patch)
-  block.insert = block.insert.filter((item) => item && item.id !== id)
-
-  const serverEntry = {
-    command: resolvedCmd,
-    extensionToLanguage: resolved.extensionToLanguage,
-  }
-  if (Array.isArray(resolved.args) && resolved.args.length > 0) serverEntry.args = resolved.args
-  if (resolved.env && typeof resolved.env === 'object' && Object.keys(resolved.env).length > 0) serverEntry.env = resolved.env
-  if (resolved.initializationOptions != null) serverEntry.initializationOptions = resolved.initializationOptions
-  if (resolved.configuration != null) serverEntry.configuration = resolved.configuration
-
-  block.insert.push({
-    id,
-    name: LSP_STDIO_PKG,
-    config: { servers: { [serverName]: serverEntry } },
-  })
-
-  writeCordisPatch(patch)
-  return { ok: true, active: true }
-}
-
-/** Remove a plugin's LSP server entries; reclaim shared infra when unused. */
-export function unregisterPluginLsp(pluginName) {
-  const patch = readCordisPatch()
-  const prefix = `lsp-${slugify(pluginName)}-`
-  let changed = false
-  for (const block of patch) {
-    if (block && Array.isArray(block.insert)) {
-      const before = block.insert.length
-      block.insert = block.insert.filter((item) => !(item && typeof item.id === 'string' && item.id.startsWith(prefix)))
-      if (block.insert.length !== before) changed = true
-    }
-  }
-
-  if (changed) {
-    const hasAnyServer = patch.some((block) => block && Array.isArray(block.insert) && block.insert.some((item) => item && item.name === LSP_STDIO_PKG))
-    if (!hasAnyServer) {
-      for (const block of patch) {
-        if (block && Array.isArray(block.insert)) {
-          block.insert = block.insert.filter((item) => !(item && (item.id === LSP_CORE_ID || item.id === LSP_TOOL_ID)))
-        }
-      }
-    }
-    const cleaned = patch.filter((item) => !item || !Array.isArray(item.insert) || item.insert.length > 0)
-    writeCordisPatch(cleaned)
-  }
-
-  return { ok: true, active: false }
-}
-
-/** Register every LSP server of an installed plugin. */
-export function registerPluginLsp(pluginName) {
-  return registerLspDefinitions(pluginName, getPluginLspServers(pluginName))
-}
-
-function registerLspDefinitions(pluginName, servers) {
-  const results = []
-  for (const s of servers) {
-    results.push(registerLspServer(pluginName, s.name, s))
-  }
-  return results
-}
 
 /** Legacy patch id of a plugin's external hooks bridge entry. */
 export function getHookBridgeId(pluginName) {
@@ -1118,11 +781,6 @@ export function migrateLegacyHookBridges() {
 
   invalidateHooksCache()
   return { removed, synced }
-}
-
-/** Active state for one LSP server of an installed plugin. */
-export function isLspActive(pluginName, serverName) {
-  return !!getLspEntry(pluginName, serverName)
 }
 
 /**
@@ -1950,424 +1608,17 @@ function warmInstalledConnectorTools(pluginName, connectors, record, epoch = cur
   }
 }
 
-export function isScanDirRegistered(path) {
-  const state = readState()
-  const target = (path || '').replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '')
-  const plugin = state.plugins.find((p) => {
-    const pPath = join(installedDir(p.name), 'skills').replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '')
-    return pPath === target
-  })
-  return plugin ? plugin.enabled !== false : existsSync(path)
-}
-
-function ensureSkillFrontmatter(content, skillName, description) {
-  const desc = description || skillName
-  if (content.startsWith('---')) {
-    const end = content.indexOf('---', 3)
-    if (end > 0) {
-      const yamlStr = content.slice(3, end)
-      let extra = ''
-      if (!/^\s*name\s*:/m.test(yamlStr)) {
-        extra += `name: ${skillName}\n`
-      }
-      if (!/^\s*description\s*:/m.test(yamlStr)) {
-        extra += `description: ${desc}\n`
-      }
-      if (!/^\s*user-invocable\s*:/m.test(yamlStr)) {
-        extra += `user-invocable: true\n`
-      }
-      if (extra) {
-        return `---\n${extra}${yamlStr.trim()}\n---` + content.slice(end + 3)
-      }
-      return content
-    }
-  }
-  return `---\nname: ${skillName}\ndescription: ${desc}\nuser-invocable: true\n---\n\n` + content
-}
-
-/**
- * Synchronize all skills from an installed plugin into $DSH_HOME/skills.
- * This ensures DSH Desktop's @deepseek-ai/dsh-skill-filesystem discovers them
- * natively and hot-reloads them into the composer's "/" slash command menu.
- */
-export async function syncPluginSkillsToDsh(pluginName, shouldSync = () => true, { repairOnly = false } = {}) {
-  const target = installedDir(pluginName)
-  const pluginSkillsDir = join(target, 'skills')
-  if (!existsSync(pluginSkillsDir)) return []
-
-  const dshSkills = dshSkillsDir()
-  mkdirSync(dshSkills, { recursive: true })
-
-  const keepExisting = path => !shouldSync() || isUploadedSkillTarget(path)
-  const candidates = []
-  for (const entry of readdirSync(pluginSkillsDir, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue
-    const srcSkillDir = join(pluginSkillsDir, entry.name)
-    if (!existsSync(join(srcSkillDir, 'SKILL.md'))) continue
-    candidates.push({ name: entry.name, srcSkillDir, destSkillDir: join(dshSkills, entry.name) })
-  }
-
-  const synced = []
-  if (repairOnly) {
-    for (const item of candidates) {
-      if (await replaceManagedDirAsync(item.srcSkillDir, item.destSkillDir, keepExisting, true, { allowTrash: true })) {
-        synced.push(item.name)
-      }
-      await yieldToHost()
-    }
-    return synced
-  }
-
-  const settled = await Promise.allSettled(candidates.map(async (item) => {
-    if (await replaceManagedDirAsync(item.srcSkillDir, item.destSkillDir, keepExisting, false, { allowTrash: true, deferCleanup: true })) {
-      synced.push(item.name)
-    }
-  }))
-  const rejected = settled.find((item) => item.status === 'rejected')
-  if (rejected) throw rejected.reason
-  return synced
-}
-
-async function hasMatchingSkillCopy(source, destination) {
-  try {
-    // A link must still be repaired, even if its target currently matches.
-    if (!(await lstat(destination)).isDirectory()) return false
-    const [entries, copies] = await Promise.all([source, destination].map(path => readdir(path, { withFileTypes: true })))
-    const existing = new Map(copies.map(entry => [entry.name, entry]))
-    if (entries.length !== existing.size) return false
-    for (const entry of entries) {
-      const other = existing.get(entry.name)
-      const from = join(source, entry.name)
-      const to = join(destination, entry.name)
-      if (entry.isDirectory()) {
-        if (!other?.isDirectory() || !(await hasMatchingSkillCopy(from, to))) return false
-        continue
-      }
-      if (!entry.isFile() || !other?.isFile()) return false
-      if (process.platform !== 'win32') {
-        const [sourceStat, copyStat] = await Promise.all([stat(from), stat(to)])
-        if ((sourceStat.mode & 0o777) !== (copyStat.mode & 0o777)) return false
-      }
-      const [original, copy] = await Promise.all([readFile(from), readFile(to)])
-      if (!original.equals(copy)) return false
-    }
-    return true
-  } catch {
-    return false
-  }
-}
-
-const PLUGIN_LOCKS = new Map()
-const SOURCE_LOCKS = new Map()
-const PLUGIN_EPOCHS = new Map()
-
-function pluginLockKey(pluginName) {
-  return pluginName == null ? '' : String(pluginName).toLowerCase()
-}
-
-function currentPluginEpoch(pluginName) {
-  return PLUGIN_EPOCHS.get(pluginLockKey(pluginName)) || 0
-}
-
-function bumpPluginEpoch(pluginName) {
-  const key = pluginLockKey(pluginName)
-  const next = (PLUGIN_EPOCHS.get(key) || 0) + 1
-  PLUGIN_EPOCHS.set(key, next)
-  return next
-}
-
-async function acquireKeyedLock(locks, key, fn) {
-  if (!key) return fn()
-  const prior = locks.get(key)
-  let release
-  const current = new Promise((resolve) => { release = resolve })
-  locks.set(key, current)
-  try {
-    if (prior) await prior
-    return await fn()
-  } finally {
-    if (locks.get(key) === current) locks.delete(key)
-    release()
-  }
-}
-
-/**
- * Serialize lifecycle operations on the same plugin while running immediately
- * when the lock is idle so startup repair reaches its first fs attempt synchronously.
- */
-export function withPluginLock(pluginName, fn) {
-  return acquireKeyedLock(PLUGIN_LOCKS, pluginLockKey(pluginName), fn)
-}
-
-/**
- * Serialize source-level mutations (clone, refresh, uninstall-source, install/update).
- * Always acquire after withPluginLock when both locks are required.
- */
-export function withSourceLock(sourceId, fn) {
-  return acquireKeyedLock(SOURCE_LOCKS, sourceId, fn)
-}
-
-async function retryManagedDirOperation(operation, destination) {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return await operation()
-    } catch (err) {
-      // Windows can keep a deleted directory name reserved until the last
-      // handle closes. Keep retries scoped to directory cleanup and creation.
-      const insideDestination = !destination || !err.path || isSameOrInsidePath(err.path, destination)
-      if (process.platform !== 'win32' || attempt >= 5 || !insideDestination ||
-        ![undefined, 'lstat', 'stat', 'scandir', 'unlink', 'rmdir', 'rm', 'mkdir', 'rename'].includes(err.syscall) ||
-        !['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY'].includes(err.code)) throw err
-      await delay(50 * 2 ** attempt)
-    }
-  }
-}
-
-export async function removeManagedDirAsync(dir, options) {
-  return retryManagedDirOperation(() => removeManagedDir(dir, options), dir)
-}
-
-async function clearDirContentsBestEffort(dir) {
-  let entries
-  try { entries = await readdir(dir, { withFileTypes: true }) } catch { return }
-  for (const entry of entries) {
-    const child = join(dir, entry.name)
-    try {
-      removeManagedDir(child, { allowTrash: true, deferCleanup: true })
-    } catch (err) {
-      if (entry.isDirectory() && ['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY'].includes(err?.code)) {
-        await clearDirContentsBestEffort(child)
-      }
-    }
-  }
-}
-
-async function copyFileOverwritingLocked(srcPath, dstPath) {
-  try {
-    await copyFile(srcPath, dstPath)
-  } catch (err) {
-    if (process.platform === 'win32' && ['EPERM', 'EACCES', 'EBUSY'].includes(err?.code) && quarantineFileToTrash(dstPath)) {
-      await copyFile(srcPath, dstPath)
-      return
-    }
-    throw err
-  }
-}
-
-/**
- * Mirror `from` onto an existing `to` directory without removing `to` itself.
- * Required on Windows when an active child process (e.g. a stdio MCP server)
- * holds `to` as its working directory and blocks directory rename/rmdir.
- */
-async function syncDirInPlaceAsync(from, to, { excludeNames = null } = {}) {
-  mkdirSync(to, { recursive: true })
-  const srcEntries = await readdir(from, { withFileTypes: true })
-  const copiedNames = new Set()
-
-  for (const entry of srcEntries) {
-    if (excludeNames?.has(entry.name)) continue
-    copiedNames.add(entry.name)
-    const srcPath = join(from, entry.name)
-    const dstPath = join(to, entry.name)
-
-    let existingStat = null
-    try { existingStat = await lstat(dstPath) } catch {}
-
-    if (entry.isDirectory()) {
-      if (existingStat && !existingStat.isDirectory()) {
-        try { await unlink(dstPath) } catch { removeManagedDir(dstPath, { allowTrash: true, deferCleanup: true }) }
-      }
-      await syncDirInPlaceAsync(srcPath, dstPath, { excludeNames })
-    } else if (entry.isSymbolicLink()) {
-      if (existingStat) {
-        try { removeManagedDir(dstPath, { allowTrash: true, deferCleanup: true }) } catch {}
-      }
-      try {
-        await symlink(await readlink(srcPath), dstPath)
-      } catch {
-        let targetStat = null
-        try { targetStat = await stat(srcPath) } catch {}
-        if (targetStat?.isDirectory()) {
-          await syncDirInPlaceAsync(srcPath, dstPath, { excludeNames })
-        } else if (targetStat) {
-          await copyFileOverwritingLocked(srcPath, dstPath)
-        }
-      }
-    } else {
-      if (existingStat?.isDirectory()) {
-        removeManagedDir(dstPath, { allowTrash: true, deferCleanup: true })
-      }
-      await copyFileOverwritingLocked(srcPath, dstPath)
-    }
-  }
-
-  let dstEntries = []
-  try { dstEntries = await readdir(to, { withFileTypes: true }) } catch {}
-  for (const entry of dstEntries) {
-    if (copiedNames.has(entry.name) || excludeNames?.has(entry.name)) continue
-    const dstPath = join(to, entry.name)
-    try {
-      removeManagedDir(dstPath, { allowTrash: true, deferCleanup: true })
-    } catch (err) {
-      if (process.platform === 'win32' && ['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY'].includes(err?.code)) {
-        if (entry.isDirectory()) await clearDirContentsBestEffort(dstPath)
-        else quarantineFileToTrash(dstPath)
-      } else {
-        throw err
-      }
-    }
-  }
-}
-
-export async function replaceManagedDirAsync(from, to, keepExisting, repairOnly = false, { allowTrash = false, deferCleanup = false, excludeNames = null, inPlaceFallback = false } = {}) {
-  return retryManagedDirOperation(async () => {
-    if (keepExisting?.(to)) return false
-    if (repairOnly) {
-      if (await hasMatchingSkillCopy(from, to)) return true
-      if (keepExisting?.(to)) return false
-    }
-    try {
-      removeManagedDir(to, { allowTrash, deferCleanup })
-    } catch (err) {
-      if (inPlaceFallback && ['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY'].includes(err?.code) && existsSync(to)) {
-        await syncDirInPlaceAsync(from, to, { excludeNames })
-        return true
-      }
-      throw err
-    }
-    await copyDirAsync(from, to, { excludeNames })
-    return true
-  }, to)
-}
-
-/**
- * Remove a plugin's skills from $DSH_HOME/skills upon uninstall or disabling.
- */
-function pathMayExist(targetPath) {
-  try {
-    if (lstatSync(targetPath, { throwIfNoEntry: false })) return true
-    return existsSync(targetPath)
-  } catch {
-    return true
-  }
-}
-
-function skillOwnedByOtherEnabledPlugin(pluginName, skillName, plugins = readState().plugins) {
-  for (const rec of plugins || []) {
-    if (!rec || rec.name === pluginName || rec.enabled === false) continue
-    const otherSkillDir = join(installedDir(rec.name), 'skills', skillName)
-    if (existsSync(join(otherSkillDir, 'SKILL.md')) || existsSync(join(otherSkillDir, 'skill.md'))) {
-      return true
-    }
-  }
-  return false
-}
-
-export async function removePluginSkillsFromDsh(pluginName, { allowQuarantine = true, preserveOtherEnabled = true, deferCleanup = false } = {}) {
-  const target = installedDir(pluginName)
-  const pluginSkillsDir = join(target, 'skills')
-  const dshSkills = dshSkillsDir()
-  if (!existsSync(dshSkills)) return []
-
-  const otherEnabledPlugins = preserveOtherEnabled
-    ? (readState().plugins || []).filter((rec) => rec && rec.name !== pluginName && rec.enabled !== false)
-    : []
-  const targets = []
-  if (existsSync(pluginSkillsDir)) {
-    for (const entry of readdirSync(pluginSkillsDir, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue
-      const destSkillDir = join(dshSkills, entry.name)
-      if (isUploadedSkillTarget(destSkillDir)) continue
-      if (preserveOtherEnabled && skillOwnedByOtherEnabledPlugin(pluginName, entry.name, otherEnabledPlugins)) continue
-      if (pathMayExist(destSkillDir)) targets.push({ name: entry.name, dest: destSkillDir })
-    }
-  }
-
-  // Older installs may have exposed the compiled subagent hub separately.
-  const subagentHubDir = join(dshSkills, `${pluginName}-agents`)
-  if (!isUploadedSkillTarget(subagentHubDir) && pathMayExist(subagentHubDir)) {
-    targets.push({ name: `${pluginName}-agents`, dest: subagentHubDir })
-  }
-
-  const removed = []
-  const settled = await Promise.allSettled(targets.map(async ({ name, dest }) => {
-    const didRemove = await retryManagedDirOperation(() => {
-      if (isUploadedSkillTarget(dest)) return false
-      removeManagedDir(dest, { allowTrash: allowQuarantine, deferCleanup })
-      return true
-    }, dest)
-    if (didRemove) removed.push(name)
-  }))
-  const rejected = settled.find((item) => item.status === 'rejected')
-  if (rejected) {
-    rejected.reason.removedSkills = removed
-    throw rejected.reason
-  }
-  return removed
-}
-
-/**
- * Sync all installed and enabled plugins into $DSH_HOME/skills.
- * Called at boot or after configuration change.
- */
-export async function syncAllInstalledSkillsToDsh() {
-  const state = readState()
-  const dshSkills = dshSkillsDir()
-  mkdirSync(dshSkills, { recursive: true })
-
-  const results = {}
-  for (const plugin of state.plugins || []) {
-    if (plugin.enabled === false) continue
-    results[plugin.name] = await withPluginLock(plugin.name, async () => {
-      const stillEnabled = () => readState().plugins.some(current =>
-        current.name === plugin.name && current.installedAt === plugin.installedAt && current.enabled !== false)
-      if (!stillEnabled()) return []
-      return syncPluginSkillsToDsh(plugin.name, stillEnabled, { repairOnly: true })
-    })
-  }
-  return results
-}
-
 /**
  * Install a plugin from the marketplace into the installed tree.
  * Returns a result summary for the UI.
  */
-const marketplaceInstalls = new Set()
-const activePluginUpdates = new Set()
-
-export async function installPlugin(options) {
-  const { pluginName } = options
-  const lockKey = pluginLockKey(pluginName)
-  if (marketplaceInstalls.has(lockKey)) {
-    throw Object.assign(new Error(`插件 ${pluginName} 正在安装`), { status: 409 })
-  }
-  if (activePluginUpdates.has(lockKey)) {
-    throw Object.assign(new Error(`插件 ${pluginName} 正在更新`), { status: 409 })
-  }
-  marketplaceInstalls.add(lockKey)
-  bumpPluginEpoch(pluginName)
-  cancelActivePluginProbes(pluginName)
-  try {
-    return await withPluginLock(pluginName, () => installMarketplacePluginUnlocked(options))
-  } finally {
-    marketplaceInstalls.delete(lockKey)
-  }
+export function installPlugin(options) {
+  return withPluginMutation(options.pluginName, 'install', cancelActivePluginProbes,
+    () => installMarketplacePluginUnlocked(options))
 }
 
 async function installMarketplacePluginUnlocked(options) {
   return withSourceLock(options.sourceId, () => installMarketplacePluginFromSourceLocked(options))
-}
-
-/** Return true when at least one declared LSP server passes pre-flight resolution. */
-function canRegisterAnyLsp(pluginRoot, dataDir, servers) {
-  for (const s of servers) {
-    const resolved = substitutePluginRoot(s || {}, pluginRoot, dataDir)
-    const resolvedCmd = resolvePluginCommand(s?.command, pluginRoot, dataDir)
-    if (!resolvedCmd || typeof resolvedCmd !== 'string' || !resolvedCmd.trim()) continue
-    if (!resolved.extensionToLanguage || typeof resolved.extensionToLanguage !== 'object' || Object.keys(resolved.extensionToLanguage).length === 0) continue
-    if (resolveCommandPath(resolvedCmd, process.env, { cwd: pluginRoot })) return true
-  }
-  return false
 }
 
 /** Return true when installing/updating this plugin may mutate cordis.patch.yml. */
@@ -2464,46 +1715,6 @@ async function installMarketplacePluginFromSourceLocked({ sourceId, pluginName, 
   }
 }
 
-function isPureSkillPackage(plugin) {
-  return (
-    plugin.prompts.length === 0 &&
-    plugin.connectors.length === 0 &&
-    plugin.hooks.length === 0 &&
-    plugin.lspServers.length === 0 &&
-    plugin.agents.length === 0 &&
-    plugin.commands.length === 0
-  )
-}
-
-function canMoveTopLevelSkillDir(target, skillDir, manifestOrPure) {
-  const isPure = typeof manifestOrPure === 'boolean'
-    ? manifestOrPure
-    : isPureSkillPackage(describePlugin(target, { manifest: manifestOrPure }))
-  if (!isPure) return false
-  if (resolve(dirname(skillDir)) !== resolve(target)) return false
-  for (const name of ['SKILL.md', 'skill.md']) {
-    const skillMdPath = join(skillDir, name)
-    if (!existsSync(skillMdPath)) continue
-    try {
-      return !/\$\{(?:CLAUDE_PLUGIN_ROOT|PLUGIN_ROOT)\}|\$(?:CLAUDE_PLUGIN_ROOT|PLUGIN_ROOT)\b/.test(readFileSync(skillMdPath, 'utf8'))
-    } catch {
-      return false
-    }
-  }
-  return false
-}
-
-async function mirrorSkillDir(target, skillDir, dest, pureSkill) {
-  if (resolve(dest) === resolve(skillDir)) return
-  if (!existsSync(dest) && canMoveTopLevelSkillDir(target, skillDir, pureSkill)) {
-    try {
-      renameSync(skillDir, dest)
-      return
-    } catch {}
-  }
-  await copyDirAsync(skillDir, dest)
-}
-
 async function materializeAndRegisterPlugin({ sourceId, pluginName, row, dir, target, installed, prevConnectors, initialEnabled }) {
   if (existsSync(target)) {
     await removePluginSkillsFromDsh(pluginName, { allowQuarantine: true, preserveOtherEnabled: true, deferCleanup: true })
@@ -2535,173 +1746,14 @@ async function materializeAndRegisterPlugin({ sourceId, pluginName, row, dir, ta
     writeFileSync(manifestPath, JSON.stringify(installedManifest, null, 2), 'utf8')
   }
 
-  // Ensure skills/ directory exists
-  const skillsDir = join(target, 'skills')
-  mkdirSync(skillsDir, { recursive: true })
-
-  // Codex / Agent Plugins manifests may declare `skills: ["."]` or custom paths outside skills/.
-  const NON_SKILL_COPY_DIRS = new Set([
-    'skills', 'commands', 'agents', '.agents', '.claude-plugin', '.codex-plugin', '.well-known',
-    'hooks', 'prompts', 'mcp', 'lsp', 'scripts', 'server', 'node_modules', '.git', 'assets', 'docs',
-  ])
   // Commands and other declared components can be read now. Defer the skills
   // projection until generated mirrors and delegates have been written.
   const plugin = describePlugin(target, {
     sourceId, pluginName, source: row.source, dataDir: pluginDataDir(pluginName),
     manifest: keysToPersist.length ? readPluginManifest(target) : existingDiskManifest,
   })
-  const rootSkillMd = ['SKILL.md', 'skill.md'].map((f) => join(target, f)).find(existsSync)
-  const pureSkill = !rootSkillMd && isPureSkillPackage(plugin)
-  const declaredSkills = plugin.manifest?.skills
-  const skillPaths = typeof declaredSkills === 'string'
-    ? (isDotRelativePath(declaredSkills) ? [declaredSkills] : [])
-    : (Array.isArray(declaredSkills) ? declaredSkills.filter((p) => typeof p === 'string' && isDotRelativePath(p)) : [])
-  for (const path of skillPaths) {
-    const root = resolvePluginSpecPath(target, path)
-    if (!root || !existsSync(root) || resolve(root) === resolve(skillsDir)) continue
-    if (statSync(root).isFile()) {
-      const base = basename(root)
-      if (/^skill\.md$/i.test(base)) {
-        const parent = dirname(root)
-        if (resolve(parent) !== resolve(target)) {
-          const dest = join(skillsDir, basename(parent))
-          await mirrorSkillDir(target, parent, dest, pureSkill)
-        }
-      } else if (/\.md$/i.test(base) && !['README.md', 'CONTRIBUTING.md', 'LICENSE.md', 'CHANGELOG.md'].includes(base)) {
-        const skillName = base.replace(/\.md$/i, '')
-        const singleDir = join(skillsDir, skillName)
-        if (!existsSync(singleDir)) {
-          mkdirSync(singleDir, { recursive: true })
-          const rawContent = readFileSync(root, 'utf8')
-          writeFileSync(join(singleDir, 'SKILL.md'), ensureSkillFrontmatter(rawContent, skillName), 'utf8')
-        }
-      }
-      continue
-    }
-    const dirs = existsSync(join(root, 'SKILL.md')) || existsSync(join(root, 'skill.md'))
-      ? [root]
-      : readdirSync(root, { withFileTypes: true })
-          .filter((e) => e.isDirectory() && !NON_SKILL_COPY_DIRS.has(e.name) && !e.name.startsWith('.'))
-          .map((e) => join(root, e.name))
-    for (const dir of dirs) {
-      if (resolve(dir) === resolve(target)) continue // handled as a root skill below
-      if (!existsSync(join(dir, 'SKILL.md')) && !existsSync(join(dir, 'skill.md'))) continue
-      const dest = join(skillsDir, basename(dir))
-      await mirrorSkillDir(target, dir, dest, pureSkill)
-    }
-  }
-
-  // 1. Mirror commands/ (nested subdirs, manifest string/array/object paths & inline commands) into skills/
-  for (const cmd of plugin.commands) {
-    const cmdSkillDir = join(skillsDir, cmd.name)
-    if (existsSync(cmdSkillDir)) continue
-    if (cmd.filePath) {
-      if (/^skill\.md$/i.test(basename(cmd.filePath))) {
-        mkdirSync(cmdSkillDir, { recursive: true })
-        await copyDirAsync(dirname(cmd.filePath), cmdSkillDir)
-      } else {
-        mkdirSync(cmdSkillDir, { recursive: true })
-        const rawContent = readFileSync(cmd.filePath, 'utf8')
-        const formatted = ensureSkillFrontmatter(rawContent, cmd.name, cmd.description)
-        writeFileSync(join(cmdSkillDir, 'SKILL.md'), formatted, 'utf8')
-      }
-    } else if (typeof cmd.content === 'string') {
-      mkdirSync(cmdSkillDir, { recursive: true })
-      const formatted = ensureSkillFrontmatter(cmd.content, cmd.name, cmd.description)
-      writeFileSync(join(cmdSkillDir, 'SKILL.md'), formatted, 'utf8')
-    }
-  }
-
-  // 2. If the plugin has a root SKILL.md, mirror it into skills/<pluginName>/SKILL.md
-  if (rootSkillMd) {
-    const rootSkillDir = join(skillsDir, pluginName)
-    if (!existsSync(rootSkillDir)) {
-      mkdirSync(rootSkillDir, { recursive: true })
-      // Keep relative scripts/references/assets usable when DSH copies the skill.
-      for (const entry of readdirSync(target, { withFileTypes: true })) {
-        if (entry.isDirectory() && !['skills', '.git', 'node_modules'].includes(entry.name)) await copyDirAsync(join(target, entry.name), join(rootSkillDir, entry.name))
-        else if (entry.isFile()) copyFileSync(join(target, entry.name), join(rootSkillDir, entry.name))
-      }
-      const rawContent = readFileSync(rootSkillMd, 'utf8')
-      const formatted = ensureSkillFrontmatter(rawContent, pluginName)
-      writeFileSync(join(rootSkillDir, 'SKILL.md'), formatted, 'utf8')
-    }
-  }
-
-  // 2.5. Skill directories beside a root SKILL.md belong to that one skill.
-  // Only expand them when the package has no root skill of its own.
-  try {
-    if (!rootSkillMd) for (const entry of readdirSync(target, { withFileTypes: true })) {
-      if (
-        entry.isDirectory() &&
-        entry.name !== 'skills' &&
-        entry.name !== 'commands' &&
-        entry.name !== 'agents' &&
-        entry.name !== '.agents' &&
-        entry.name !== 'node_modules' &&
-        entry.name !== '.git'
-      ) {
-        const sMd = join(target, entry.name, 'SKILL.md')
-        if (existsSync(sMd) && !existsSync(join(skillsDir, entry.name))) {
-          const subDir = join(skillsDir, entry.name)
-          await mirrorSkillDir(target, join(target, entry.name), subDir, pureSkill)
-        }
-      }
-    }
-  } catch {}
-
-  // 4. Compile Claude Agents into a clean Subagents Hub Skill (task-level specialized delegates)
-  const agents = plugin.agents
-  const validAgents = []
-  const convertErrors = []
-
-  for (const agent of agents) {
-    const text = agent.raw || readAgentYaml(target, agent.file)
-    const parsed = parseAgentDefinition(pluginName, agent.file, text)
-    if (parsed?.error) {
-      convertErrors.push(parsed.error)
-    } else if (parsed) {
-      validAgents.push(parsed)
-      // Also generate individual skill for direct user invocation and model task-delegation
-      const agentSkillDir = join(skillsDir, parsed.name)
-      mkdirSync(agentSkillDir, { recursive: true })
-      const agentSkillContent = ensureSkillFrontmatter(
-        `# ${parsed.displayName || parsed.name}\n\n` +
-        `Specialized subagent from **${pluginName}**.\n\n` +
-        `${parsed.description}\n\n` +
-        `## Autonomous Subagent Delegation\n` +
-        `When delegating a task to this specialized agent using the \`subagent\` tool:\n\n` +
-        '```markdown\n' +
-        parsed.instructions + '\n' +
-        '```\n',
-        parsed.name,
-        parsed.description
-      )
-      writeFileSync(join(agentSkillDir, 'SKILL.md'), agentSkillContent, 'utf8')
-    }
-  }
-
-  let subagentsHub = null
-  if (validAgents.length > 0) {
-    subagentsHub = compileSubagentsHubSkill(pluginName, row.displayName || pluginName, validAgents, skillsDir)
-  }
-
-  // Ensure all SKILL.md in skills/ have valid frontmatter with name: and expanded runtime vars
-  const dataDir = plugin.dataDir
-  for (const entry of readdirSync(skillsDir, { withFileTypes: true })) {
-    if (entry.isDirectory()) {
-      const skillFile = join(skillsDir, entry.name, 'SKILL.md')
-      const altSkillFile = join(skillsDir, entry.name, 'skill.md')
-      if (!existsSync(skillFile) && existsSync(altSkillFile)) copyFileSync(altSkillFile, skillFile)
-      if (existsSync(skillFile)) {
-        const raw = readFileSync(skillFile, 'utf8')
-        const fixed = expandPluginVars(ensureSkillFrontmatter(raw, entry.name), target, dataDir)
-        if (fixed !== raw) {
-          writeFileSync(skillFile, fixed, 'utf8')
-        }
-      }
-    }
-  }
+  const { skillsDir, agents, validAgents, subagentsHub, convertErrors } =
+    await projectPluginSkills(plugin, target, pluginName, row.displayName)
 
   // Clean any legacy preset directories left by prior versions
   cleanupLegacyPresets(pluginName)
@@ -2806,24 +1858,6 @@ async function materializeAndRegisterPlugin({ sourceId, pluginName, row, dir, ta
     droppedFields: [],
     restartRequired: false,
   }
-}
-
-function readAgentYaml(target, file) {
-  const candidates = [
-    join(target, 'agents', file),
-    join(target, '.agents', file),
-    join(target, '.claude-plugin', 'agents', file),
-    join(target, file),
-    join(target, '.well-known', file),
-  ]
-  for (const p of candidates) {
-    if (existsSync(p)) {
-      try {
-        return readFileSync(p, 'utf8')
-      } catch {}
-    }
-  }
-  return ''
 }
 
 /** Uninstall: remove copy, unregister scan dir, clean legacy presets and connectors. */
@@ -3052,61 +2086,44 @@ async function togglePluginUnlocked(pluginName, enabled, epoch, options = {}) {
  * reinstall the plugin copy and re-run conversions.
  */
 export async function updatePlugin(pluginName) {
-  const lockKey = pluginLockKey(pluginName)
-  if (activePluginUpdates.has(lockKey)) {
-    throw Object.assign(new Error(`插件 ${pluginName} 正在更新`), { status: 409 })
-  }
-  if (marketplaceInstalls.has(lockKey)) {
-    throw Object.assign(new Error(`插件 ${pluginName} 正在安装`), { status: 409 })
-  }
-  activePluginUpdates.add(lockKey)
-  bumpPluginEpoch(pluginName)
-  cancelActivePluginProbes(pluginName)
-  try {
-    return await withPluginLock(pluginName, async () => {
-      const initialRec = readState().plugins.find((p) => p.name === pluginName)
-      if (!initialRec) throw new Error(`plugin not installed: ${pluginName}`)
-      return withSourceLock(initialRec.sourceId, async () => {
-        const state = readState()
-        const rec = state.plugins.find((p) => p.name === pluginName)
-        if (!rec) throw new Error(`plugin not installed: ${pluginName}`)
-        if (rec.sourceId === 'local' && !readMarketplace('local').some(row => row.name === pluginName)) {
-          throw new Error('本地插件的原始来源不可用，请重新导入后再更新')
+  return withPluginMutation(pluginName, 'update', cancelActivePluginProbes, async () => {
+    const initialRec = readState().plugins.find((p) => p.name === pluginName)
+    if (!initialRec) throw new Error(`plugin not installed: ${pluginName}`)
+    return withSourceLock(initialRec.sourceId, async () => {
+      const state = readState()
+      const rec = state.plugins.find((p) => p.name === pluginName)
+      if (!rec) throw new Error(`plugin not installed: ${pluginName}`)
+      if (rec.sourceId === 'local' && !readMarketplace('local').some(row => row.name === pluginName)) {
+        throw new Error('本地插件的原始来源不可用，请重新导入后再更新')
+      }
+      const source = state.sources.find((s) => s.id === rec.sourceId)
+      let sourcePulled = false
+      if (source && typeof source.url === 'string') {
+        const cacheDir = sourceCacheDir(rec.sourceId)
+        if (existsSync(join(cacheDir, '.git'))) {
+          await pullSource(rec.sourceId)
+          sourcePulled = true
         }
-        const source = state.sources.find((s) => s.id === rec.sourceId)
-        let sourcePulled = false
-        if (source && typeof source.url === 'string') {
-          const cacheDir = sourceCacheDir(rec.sourceId)
-          if (existsSync(join(cacheDir, '.git'))) {
-            await pullSource(rec.sourceId)
-            sourcePulled = true
-          }
+      }
+      // Clear memory cache so fresh MCP tool lists can be queried
+      for (const k of Array.from(MEMORY_TOOLS_CACHE.keys())) {
+        if (k.startsWith(`${pluginName}::`)) {
+          MEMORY_TOOLS_CACHE.delete(k)
         }
-
-        // Clear memory cache so fresh MCP tool lists can be queried
-        for (const k of Array.from(MEMORY_TOOLS_CACHE.keys())) {
-          if (k.startsWith(`${pluginName}::`)) {
-            MEMORY_TOOLS_CACHE.delete(k)
-          }
-        }
-
-        // The marketplace rows are cached for 30s; without this the install below
-        // re-reads the pre-pull catalog and installs the old revision.
-        invalidateMarketplaceCache(rec.sourceId)
-
-        // Freshly materialized install (re-copies, re-registers, re-converts).
-        return installMarketplacePluginFromSourceLocked({
-          sourceId: rec.sourceId,
-          pluginName,
-          refresh: true,
-          sourcePulled,
-          initialEnabled: rec.enabled !== false,
-        })
+      }
+      // The marketplace rows are cached for 30s; without this the install below
+      // re-reads the pre-pull catalog and installs the old revision.
+      invalidateMarketplaceCache(rec.sourceId)
+      // Freshly materialized install (re-copies, re-registers, re-converts).
+      return installMarketplacePluginFromSourceLocked({
+        sourceId: rec.sourceId,
+        pluginName,
+        refresh: true,
+        sourcePulled,
+        initialEnabled: rec.enabled !== false,
       })
     })
-  } finally {
-    activePluginUpdates.delete(lockKey)
-  }
+  })
 }
 
 /**
@@ -3291,29 +2308,7 @@ function buildInstalledPluginDetail(rec, shared = {}) {
 
   const target = installedDir(rec.name)
   const installed = existsSync(target)
-  if (installed && !PLUGIN_LOCKS.has(pluginLockKey(rec.name))) {
-    const skillsDir = join(target, 'skills')
-    try {
-      for (const entry of readdirSync(target, { withFileTypes: true })) {
-        if (
-          entry.isDirectory() &&
-          entry.name !== 'skills' &&
-          entry.name !== 'commands' &&
-          entry.name !== 'agents' &&
-          entry.name !== '.agents' &&
-          entry.name !== 'node_modules' &&
-          entry.name !== '.git'
-        ) {
-          const sMd = join(target, entry.name, 'SKILL.md')
-          if (existsSync(sMd) && !existsSync(join(skillsDir, entry.name))) {
-            const subDir = join(skillsDir, entry.name)
-            mkdirSync(subDir, { recursive: true })
-            copyDir(join(target, entry.name), subDir)
-          }
-        }
-      }
-    } catch {}
-  }
+  if (installed && !isPluginLocked(rec.name)) repairLegacySkillFolders(target)
   const plugin = installed ? describePlugin(target, { pluginName: rec.name, sourceId: rec.sourceId }) : null
   const targetManifest = plugin?.manifest ?? null
   const connectors = installed ? plugin.connectors.map((c) => {
