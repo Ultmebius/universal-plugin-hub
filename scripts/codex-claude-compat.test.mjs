@@ -1064,6 +1064,7 @@ test('AddMcpDialog and authDialog separate probe vs OAuth login and share McpCon
   // OauthFields must emit pure field patches without injecting dead `status: "untested"` or spreading stale closures
   const oauthFieldsSrc = ['McpValueInput', 'McpClientSecret', 'OauthFields'].map(name => {
     const fn = findFn(ast, name)
+    assert.ok(fn, `missing ${name} in client.js`)
     return clientSource.slice(fn.start, fn.end)
   }).join('\n')
   const patches = []

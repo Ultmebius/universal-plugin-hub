@@ -3703,9 +3703,6 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 .cpm-mcp-pw-wrap:has(> .cpm-mcp-pw-btn) > .cpm-mcp-input {
 	padding-right: 32px;
 }
-.cpm-mcp-pw-wrap > .cpm-mcp-input::-ms-reveal {
-	display: none;
-}
 .cpm-mcp-pw-btn {
 	position: absolute;
 	right: 6px;
@@ -9077,7 +9074,9 @@ function dshServerSummary({ id, name, state, raw, writable, legacy, inherited })
     let safe;
     if (raw?.transport === 'stdio' && typeof raw.command === 'string') {
         // DSH stores arguments separately. Spaces belong to the executable name.
-        safe = { transport: 'stdio', command: raw.command.trim().split(/[\\/]/).pop() };
+        // Match the host's win32.basename for drive-relative paths and trailing separators.
+        const path = raw.command.trim().replace(/^[a-z]:/i, '').replace(/[\\/]+$/, '');
+        safe = { transport: 'stdio', command: path.split(/[\\/]/).pop() };
     }
     else if (raw?.transport === 'streamable-http' && typeof raw.url === 'string') {
         try {
@@ -13841,8 +13840,10 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			setShown(!shown);
 		};
 		const issue = form.bearerToken.trim() && mcpBearerTokenProblem(form);
+		const readErrorId = saved?.failed ? idPrefix + "-bearer-read-error" : undefined;
 		let placeholder = "例如 sk-abc123，无需加 Bearer 前缀";
 		if (saved?.pending) placeholder = "正在读取令牌…";
+		else if (saved?.failed || saved?.cancelled) placeholder = "点击眼睛重试或输入新令牌";
 		else if (retained) placeholder = "留空保留已保存的令牌";
 		else if (form.savedBearerUrl && !sameUrl) placeholder = "URL 已更改，请重新输入令牌，无需加 Bearer 前缀";
 		return h("div", { className: "cpm-mcp-control" },
@@ -13851,7 +13852,8 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 				subject: "令牌", pending: !!saved?.pending && shown,
 				input: {
 					id: idPrefix + "-bearer", "aria-label": "Bearer Token", autoComplete: "off", spellCheck: false,
-					"aria-description": retained ? "令牌已保存，留空保持不变" : undefined,
+					"aria-description": saved?.token ? "令牌已保存，留空保持不变" : undefined,
+					"aria-describedby": readErrorId,
 					"aria-invalid": !!issue, "aria-busy": !!saved?.pending,
 					value: saved?.token ?? form.bearerToken, placeholder,
 					onChange: (event) => {
@@ -13864,7 +13866,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 				},
 			}),
 			issue && h("small", { role: "alert", className: "cpm-mcp-inline-error" }, issue),
-			saved?.failed && h("small", { role: "alert", className: "cpm-mcp-inline-error" }, "无法读取已保存的令牌，请重试或输入新令牌"),
+			saved?.failed && h("small", { id: readErrorId, role: "alert", className: "cpm-mcp-inline-error" }, "无法读取已保存的令牌，请重试或输入新令牌"),
 		);
 	}
 
@@ -13885,16 +13887,17 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 							bearer: value === "bearer",
 							bearerToken: "",
 							oauth: value === "bearer" ? "none" : value,
-								// Only collapse on entry. A newly added blank row must stay editable.
-								...(value === "bearer" && !form.headersList.some(row => row.key.trim() || row.value.trim())
-									? { headersList: [] } : {}),
+							// Collapse blank rows on entry only. Keep populated headers for conflict checks.
+							...(value === "bearer" && !form.headersList.some(row => row.key.trim() || row.value.trim())
+								? { headersList: [] } : {}),
 						}),
 					}),
 				),
 			),
 			form.bearer && h("div", { className: "cpm-mcp-row" },
 				h("label", { className: "cpm-mcp-label", htmlFor: idPrefix + "-bearer" }, "Bearer Token"),
-				h(McpBearerInput, { key: canReuseMcpBearer(form) ? "saved" : "new", form, onChange, idPrefix }),
+				// Reset visibility whenever mcpUrlChange clears a destination's credential.
+				h(McpBearerInput, { key: form.savedBearerUrl ? form.url.trim() : "new", form, onChange, idPrefix }),
 			),
 			h("div", { className: "cpm-mcp-row cpm-mcp-row-top" },
 				h("div", { className: "cpm-mcp-label" }, "Headers"),
@@ -13924,6 +13927,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 		try { if (value.trim()) args = JSON.parse(value); } catch { args = null; }
 		const canShowRows = Array.isArray(args) && args.every(arg => typeof arg === "string" && !/[\r\n]/.test(arg));
 		const [asJson, setAsJson] = useState(() => !canShowRows);
+		const errorId = React.useId();
 		const json = asJson || !canShowRows;
 		const firstEmpty = json ? -1 : args.indexOf("");
 		const write = (items) => onChange({ args: JSON.stringify(items) });
@@ -13932,6 +13936,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			h("div", { className: "cpm-mcp-control" },
 				json ? h("input", {
 					className: "cpm-mcp-input" + (error ? " is-invalid" : ""), "aria-label": "参数 JSON",
+					"aria-invalid": !!error, "aria-describedby": error ? errorId : undefined,
 					placeholder: '["-y", "my server"]', value,
 					onChange: (e) => onChange({ args: e.target.value }),
 				}) : args.map((arg, index) => h("div", { key: index, className: "cpm-mcp-list-item" },
@@ -13945,7 +13950,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 						onClick: () => write(args.filter((_, i) => i !== index)),
 					}, h(IconClose, { size: 13 })),
 				)),
-				error && h("small", { role: "alert", style: { color: "#dc2626" } }, error),
+				error && h("small", { id: errorId, role: "alert", className: "cpm-mcp-inline-error" }, error),
 				h("div", { className: "cpm-mcp-arg-actions", role: "group", "aria-label": "参数操作" },
 					!json && h("button", { type: "button", className: "cpm-mcp-add-btn", onClick: () => write([...args, ""]) },
 						h(IconPlus, { size: 15 }), "添加参数"),

@@ -23,10 +23,10 @@ let handler
 mountRoutes({ register(route) { handler = route.handler } })
 async function call(path, body, headers = {}, expectedStatus) {
   const req = {
-    url: '/universal-plugin-hub/api' + path, method: body ? 'POST' : 'GET',
+    url: '/universal-plugin-hub/api' + path, method: body !== undefined ? 'POST' : 'GET',
     headers: { host: '127.0.0.1:8080', origin: 'http://127.0.0.1:8080', 'x-uph-mask-bearer': '1', ...headers },
     on(event, cb) {
-      if (event === 'data' && body) cb(JSON.stringify(body))
+      if (event === 'data' && body !== undefined) cb(JSON.stringify(body))
       if (event === 'end') cb()
     },
   }
@@ -64,7 +64,7 @@ test('Hub verifies, saves, reloads and clears stdio working directories, includi
   assert.equal((await call('/mcps')).mcps.find(item => item.name === name).cwd, undefined)
 })
 
-// [token length without prefix, API size class, visible dots]. Cover both edges of each range.
+// [token length without prefix, API size class]. Cover both edges of each range.
 const bearerSizes = [[16, 1], [17, 2], [32, 2], [33, 3], [40, 3], [48, 3], [49, 4], [256, 4]]
 
 test('saved Authorization stays masked, survives a blank edit and never follows a URL change', async t => {
@@ -108,10 +108,11 @@ test('saved Authorization stays masked, survives a blank edit and never follows 
   assert.ok(hits.length && hits.every(item => item === value))
   const count = hits.length
   for (const path of ['/mcps/verify', '/mcps/update']) {
-    const conflict = await call(path, { ...edited, oauth: 'custom' })
+    const conflict = await call(path, { ...edited, oauth: 'custom' }, {}, 400)
     assert.match(conflict.error, /认证方式/)
-    const refused = await call(path, { ...edited, url: url + '/changed' })
+    const refused = await call(path, { ...edited, url: url + '/changed' }, {}, 400)
     assert.match(refused.error, /重新输入/)
+    await call(path, { ...edited, headers: { authorization: 'Bearer other' } }, {}, 400)
     assert.equal(hits.length, count)
   }
   const failed = await call('/mcps/verify', { ...data, probeOnly: true, headers: { Authorization: 'Bearer wrong-token' } })
@@ -127,6 +128,33 @@ test('saved Authorization stays masked, survives a blank edit and never follows 
     assert.equal(saved.bearerSize, size)
     assert.deepEqual(saved.headers, {})
     assert.ok(!JSON.stringify(saved).includes('z'.repeat(length)))
+  }
+})
+
+test('reveal rejects non-object payloads without reporting an internal server error', async () => {
+  for (const body of [null, [], 'invalid']) {
+    const reply = await call('/mcps/reveal-bearer', body, {}, 400)
+    assert.equal(reply.token, undefined)
+  }
+})
+
+test('reveal does not resurrect an old Bearer when the active registration has removed all headers', async () => {
+  const { readState, writeState } = await import('../src/store.js')
+  const { readCordisPatch, writeCordisPatch } = await import('../src/host/patch.js')
+  const { registerConnector } = await import('../src/mcp/definitions.js')
+  const state = readState(), patch = readCordisPatch()
+  const name = 'removed-header', url = 'https://fixture.invalid/mcp'
+  const row = { name, transport: 'http', url, oauth: 'none', headers: { Authorization: 'Bearer obsolete' } }
+  try {
+    writeState({ ...state, userMcps: [...(state.userMcps || []), row] })
+    assert.equal((await call('/mcps/reveal-bearer', { name, url })).token, 'obsolete')
+    registerConnector('user-mcp', name, { transport: 'http', url, headers: {} })
+    assert.equal(getConnectorEntry('user-mcp', name).config.headers, undefined)
+    const denied = await call('/mcps/reveal-bearer', { name, url }, {}, 404)
+    assert.equal(denied.token, undefined)
+  } finally {
+    writeCordisPatch(patch)
+    writeState(state)
   }
 })
 
@@ -256,7 +284,10 @@ test('saved tokens have their full native password length before the first click
   const base = { name: 'fixture', transport: 'http', url: 'https://fixture.invalid' }
   for (const [length, size] of bearerSizes) {
     const token = 'z'.repeat(length)
-    for (const config of [{ hasBearer: true, bearerSize: size }, { headers: { Authorization: 'bEaReR   ' + token } }]) {
+    for (const [config, expectedReads] of [
+      [{ hasBearer: true, bearerSize: size, headers: { 'X-Mode': 'local' } }, 1],
+      [{ headers: { Authorization: 'bEaReR   ' + token } }, 0],
+    ]) {
       const { byLabel, calls } = await mount(t, { initial: { ...base, ...config } }, async () => ({ token }))
       const field = () => byLabel('Bearer Token').props
       assert.equal(field().value, token)
@@ -265,7 +296,7 @@ test('saved tokens have their full native password length before the first click
       assert.doesNotMatch(field().placeholder, /•/)
       await act(async () => { field().onFocus?.(); field().onBlur?.() })
       assert.equal(field().value, token)
-      assert.equal(calls.length, config.headers ? 0 : 1)
+      assert.equal(calls.length, expectedReads)
     }
   }
   for (const bearerSize of [undefined, 0, 1.5, 5000000]) {
@@ -276,7 +307,7 @@ test('saved tokens have their full native password length before the first click
 
 test('editing a hidden token works in place and never forwards a partial edit to another URL', async t => {
   const initial = { name: 'demo', url: 'https://fixture.invalid', transport: 'http', hasBearer: true }
-  const { byLabel, click, calls, change, view } = await mount(t, { initial }, async () => ({ token: 'abcd' }))
+  const { byLabel, byText, click, calls, change, view } = await mount(t, { initial }, async () => ({ token: 'abcd' }))
   assert.equal(byLabel('Bearer Token').props.value, 'abcd')
   await change(byLabel('Bearer Token'), 'abXcd')
   await click('测试连接')
@@ -284,6 +315,28 @@ test('editing a hidden token works in place and never forwards a partial edit to
   await change(view.root.findByProps({ placeholder: 'https://...' }), 'https://other.invalid')
   assert.equal(byLabel('Bearer Token').props.value, '')
   assert.equal(byLabel('Bearer Token').props.type, 'password')
+  assert.equal(byText('测试连接').props.disabled, true)
+  assert.equal(byText('保存并启用').props.disabled, true)
+  await change(byLabel('Bearer Token'), 'replacement')
+  await click('测试连接')
+  assert.equal(calls.at(-1).data.url, 'https://other.invalid')
+  assert.equal(calls.at(-1).data.headers.Authorization, 'Bearer replacement')
+  assert.equal(calls.at(-1).data.keepBearer, undefined)
+})
+
+test('changing the destination again hides the next Bearer after clearing a visible replacement', async t => {
+  const initial = { name: 'demo', url: 'https://fixture.invalid', transport: 'http', hasBearer: true }
+  const { byLabel, change, view } = await mount(t, { initial }, async () => ({ token: 'saved' }))
+  const url = view.root.findByProps({ placeholder: 'https://...' })
+  const field = () => byLabel('Bearer Token')
+  await change(url, 'https://second.invalid')
+  await change(field(), 'second-token')
+  await act(async () => byLabel('显示令牌').props.onClick())
+  assert.equal(field().props.type, 'text')
+  await change(url, 'https://third.invalid')
+  assert.equal(field().props.value, '')
+  await change(field(), 'third-token')
+  assert.equal(field().props.type, 'password')
 })
 
 test('switching URL or auth cancels loading the selected credential and discards late values', async t => {
@@ -295,11 +348,14 @@ test('switching URL or auth cancels loading the selected credential and discards
   assert.equal(field().value, '')
   assert.doesNotMatch(field().placeholder, /•/)
   await change(url, 'https://other.invalid')
+  assert.equal(reads.length, 1)
   assert.ok(reads[0].signal.aborted)
   await change(url, initial.url)
   await select(1, 'none')
+  assert.equal(reads.length, 2)
   assert.ok(reads[1].signal.aborted)
   await select(1, 'bearer')
+  assert.equal(reads.length, 3)
   await act(async () => reads[2].resolve({ token: 'current' }))
   await act(async () => { for (const read of reads.slice(0, 2)) read.resolve({ token: 'stale' }) })
   assert.equal(field().value, 'current')
@@ -312,6 +368,7 @@ test('OAuth secret can be previewed while editing a replacement only', async t =
   const field = () => view.root.findByProps({ id: 'add-mcp-oauthClientSecret' })
   assert.equal(field().props.value, '')
   assert.match(field().props.placeholder, /已保存/)
+  assert.equal(view.root.findAllByProps({ 'aria-label': '显示客户端密钥' }).length, 0)
   await change(field(), 'new-secret')
   assert.equal(field().props.type, 'password')
   await act(async () => byLabel('显示客户端密钥').props.onClick())
@@ -333,7 +390,6 @@ test('the eye reveals only the selected saved token and never copies the preview
   assert.deepEqual(structuredClone(calls[0]), { path: '/mcps/reveal-bearer', data: { name: initial.name, url: initial.url } })
   assert.equal(input().props.type, 'text')
   assert.equal(input().props.value, 'saved-credential')
-  assert.doesNotMatch(input().props.className, /is-retained/)
   await click('保存并启用')
   assert.equal(calls.at(-1).data.keepBearer, true)
   assert.doesNotMatch(JSON.stringify(calls), /saved-credential/)
@@ -375,9 +431,15 @@ test('a failed reveal stays masked and allows retry without changing the submitt
   assert.equal(byLabel('Bearer Token').props.value, '')
   assert.equal(byLabel('Bearer Token').props.type, 'password')
   assert.doesNotMatch(JSON.stringify(view.toJSON()), /private fixture diagnostic/)
-  assert.match(view.root.findByProps({ role: 'alert' }).children.join(''), /重试/)
+  const alert = view.root.findByProps({ role: 'alert' })
+  assert.match(alert.children.join(''), /重试/)
+  assert.doesNotMatch(byLabel('Bearer Token').props['aria-description'] || '', /已保存/)
+  assert.ok(alert.props.id)
+  assert.equal(byLabel('Bearer Token').props['aria-describedby'], alert.props.id)
   await act(async () => { await byLabel('显示令牌').props.onClick() })
   assert.equal(byLabel('Bearer Token').props.value, 'saved-fixture')
+  assert.equal(byLabel('Bearer Token').props['aria-describedby'], undefined)
+  assert.match(byLabel('Bearer Token').props['aria-description'], /已保存/)
   await click('保存并启用')
   assert.equal(calls.at(-1).data.keepBearer, true)
 })
@@ -387,11 +449,16 @@ test('a second eye click cancels pending reveal and a late response cannot repla
   const initial = { name: 'demo', url: 'https://fixture.invalid', transport: 'http', hasBearer: true }
   const { byLabel } = await mount(t, { initial }, signal => new Promise(resolve => reads.push({ signal, resolve })))
   const press = label => act(async () => { byLabel(label).props.onClick() })
+  assert.equal(byLabel('Bearer Token').props['aria-busy'], true)
+  assert.doesNotMatch(byLabel('Bearer Token').props['aria-description'] || '', /已保存/)
   await press('显示令牌')
   await press('取消显示令牌')
+  assert.equal(reads.length, 1)
   assert.equal(reads[0].signal.aborted, true)
   assert.equal(byLabel('Bearer Token').props['aria-busy'], false)
+  assert.doesNotMatch(byLabel('Bearer Token').props['aria-description'] || '', /已保存/)
   await press('显示令牌')
+  assert.equal(reads.length, 2)
   await act(async () => reads[1].resolve({ token: 'current' }))
   await act(async () => reads[0].resolve({ token: 'stale' }))
   assert.equal(byLabel('Bearer Token').props.value, 'current')
@@ -493,8 +560,14 @@ test('argument actions share one group and JSON mode keeps a single guarded retu
   assert.equal(group().findAllByType('button').length, 1)
   await change(byLabel('参数 JSON'), '[')
   assert.equal(byText('逐项编辑').props.disabled, true)
+  assert.equal(byLabel('参数 JSON').props['aria-invalid'], true)
+  const alert = view.root.findByProps({ role: 'alert' })
+  assert.ok(alert.props.id)
+  assert.equal(byLabel('参数 JSON').props['aria-describedby'], alert.props.id)
   await change(byLabel('参数 JSON'), '["a b"]')
   assert.equal(byText('逐项编辑').props.disabled, false)
+  assert.equal(byLabel('参数 JSON').props['aria-describedby'], undefined)
+  assert.equal(view.root.findAllByProps({ role: 'alert' }).length, 0)
   await click('逐项编辑')
   assert.equal(byLabel('参数 1').props.value, 'a b')
 })

@@ -42,7 +42,9 @@ function dshServerSummary({ id, name, state, raw, writable, legacy, inherited }:
   let safe: DshServer['raw']
   if (raw?.transport === 'stdio' && typeof raw.command === 'string') {
     // DSH stores arguments separately. Spaces belong to the executable name.
-    safe = { transport: 'stdio', command: raw.command.trim().split(/[\\/]/).pop() }
+    // Match the host's win32.basename for drive-relative paths and trailing separators.
+    const path = raw.command.trim().replace(/^[a-z]:/i, '').replace(/[\\/]+$/, '')
+    safe = { transport: 'stdio', command: path.split(/[\\/]/).pop() }
   } else if (raw?.transport === 'streamable-http' && typeof raw.url === 'string') {
     try {
       const url = new URL(raw.url)

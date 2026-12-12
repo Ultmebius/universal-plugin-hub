@@ -230,17 +230,19 @@ function savedUserBearer(name, url, saved) {
   const previous = saved || readState().userMcps?.find(item => item.name === name)
   if (!previous || url !== String(previous.url || '').trim() || (entry && entry.url !== url)) return null
   if ((previous.oauth && previous.oauth !== 'none') || (entry?.oauth && entry.oauth !== 'none')) return null
-  return bearerOf(entry?.headers || previous.headers)
+  // The live registration omits headers when the last one was removed.
+  // Only an absent registration may fall back to the saved definition.
+  return bearerOf(entry ? entry.headers : previous.headers)
 }
 
 function retainUserBearer(body, name, saved) {
   if (!body.keepBearer) return body
   if (body.transport !== 'http' || body.oauth !== 'none') {
-    throw new Error('当前连接或认证方式不支持沿用 Bearer Token，请检查配置')
+    throw Object.assign(new Error('当前连接或认证方式不支持沿用 Bearer Token，请检查配置'), { status: 400 })
   }
   const bearer = savedUserBearer(name, String(body.url || '').trim(), saved)
   if (!bearer || Object.keys(body.headers || {}).some(key => key.trim().toLowerCase() === 'authorization')) {
-    throw new Error('已保存的令牌不可用于此配置，请重新输入 Bearer Token')
+    throw Object.assign(new Error('已保存的令牌不可用于此配置，请重新输入 Bearer Token'), { status: 400 })
   }
   return { ...body, headers: { ...body.headers, Authorization: bearer } }
 }
@@ -870,8 +872,11 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
         return sendJson(res, 403, { ok: false, error: '需要同源请求才能查看令牌' })
       }
       requireSameOrigin(req)
-      const { name, url: address } = await readJsonBody(req)
-      const bearer = typeof name === 'string' && typeof address === 'string' && savedUserBearer(name, address.trim())
+      const body = await readJsonBody(req)
+      if (typeof body?.name !== 'string' || typeof body?.url !== 'string') {
+        return sendJson(res, 400, { ok: false, error: '请提供 MCP 名称和服务地址' })
+      }
+      const bearer = savedUserBearer(body.name, body.url.trim())
       if (!bearer) return sendJson(res, 404, { ok: false, error: '未找到匹配的已保存令牌' })
       return sendJson(res, 200, { ok: true, token: bearer.replace(/^Bearer\s+/i, '') })
     }

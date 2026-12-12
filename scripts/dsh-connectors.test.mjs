@@ -46,6 +46,8 @@ test('official bundles, managed rows, account and tool state have separate ident
 const stdioCommands = [
   [String.raw`C:\Apps\Example Server.exe`, 'Example Server.exe'],
   ['/opt/Private Folder/本地  MCP 服务', '本地  MCP 服务'],
+  ['/opt/Private Folder/Example Server//', 'Example Server'],
+  ['C:Example Server.exe', 'Example Server.exe'],
   ['Example Server.exe', 'Example Server.exe'],
   ['node', 'node'],
 ]

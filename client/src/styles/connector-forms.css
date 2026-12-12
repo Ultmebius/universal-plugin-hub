@@ -225,9 +225,6 @@
 .cpm-mcp-pw-wrap:has(> .cpm-mcp-pw-btn) > .cpm-mcp-input {
 	padding-right: 32px;
 }
-.cpm-mcp-pw-wrap > .cpm-mcp-input::-ms-reveal {
-	display: none;
-}
 .cpm-mcp-pw-btn {
 	position: absolute;
 	right: 6px;
