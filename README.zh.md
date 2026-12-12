@@ -52,7 +52,9 @@ Universal Plugin Hub 为 DSH 扩展插件来源。你可以浏览内置的 Claud
 
 ![本地 Skills 列表与启用开关](assets/Skills.png)
 
-**MCP 管理**：集中查看手动添加的服务器和插件连接器，展开工具说明，管理服务器与工具的开关。
+**MCP 管理**：「服务器」同时显示 DSH 原生和 Hub 自有服务器，但配置分别保存。DSH 自建服务器回原生「连接器」页编辑；Hub 自建服务器在 Hub 里编辑，也可以逐个开关工具。已安装的官方连接器、第三方插件提供的服务器分别显示。
+
+Hub 的本地命令（stdio）可填工作目录，留空沿用原有默认值；远程连接支持 Bearer 认证和高级 OAuth。在启用了原生连接器服务的 DSH 0.3 profile 中，可以从 Hub 调用原生 Codex／Claude Code 导入，结果归 **DSH** 管理。导入不会迁移已有 Hub 服务，也不会复制凭据、请求头或环境变量。[DSH 连接器文档](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-alpha.1/packages/experimental/client-ui-connectors/README.zh.md)。
 
 ![MCP 服务器、连接器与工具管理](assets/MCP.png)
 
