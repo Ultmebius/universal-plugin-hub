@@ -18,10 +18,16 @@ import { readBrandIcon } from './brand-artwork.js'
 import { ARTWORK_FORMAT, discardMarketplaceArtwork, markMarketplaceArtworkChanged, openingMarketplaceArtwork, prepareMarketplaceArtwork, startupMarketplaceArtwork, visibleMarketplaceArtwork } from './catalog-artwork.js'
 import {
   installPlugin, uninstallPlugin, togglePlugin, updatePlugin, installedDetails, installedPluginDetail, isScanDirRegistered, toolCallIconGroups,
-  toggleConnector, isConnectorActive, oauthConnectorStatus, verifyConnectorAuth, saveConnectorAuth, enableConnector, probeConnectorAuth, probeUserMcpUpdate,
-  fetchConnectorTools, setToolDisabled, isLspActive, readCordisPatch, unregisterConnector, removeUserMcp, renameUserMcp, getConnectorEntry, getConnectorId, readMcpToolsState, userMcpConfig,
-  withPluginLock, withSourceLock, removeManagedDirAsync, cancelActivePluginProbes, requiredHostPackagesForPlugin,
+  isLspActive, readCordisPatch, withPluginLock, withSourceLock, removeManagedDirAsync, requiredHostPackagesForPlugin,
 } from './install.js'
+import { getConnectorEntry, getConnectorId, isConnectorActive, oauthConnectorStatus, userMcpConfig } from './mcp/definitions.js'
+import {
+  toggleConnector, verifyConnectorAuth, saveConnectorAuth, enableConnector, probeConnectorAuth, probeUserMcpUpdate,
+  unregisterConnector, removeUserMcp, renameUserMcp,
+} from './mcp/connectors.js'
+import { fetchConnectorTools } from './mcp/discovery.js'
+import { setToolDisabled, readMcpToolsState } from './mcp/tools-state.js'
+import { cancelActivePluginProbes } from './mcp/transport.js'
 import { inspectLocalPlugin, importLocalPlugin, importLocalSkills, importLocalMarketplace, deleteLocalPlugin, saveUploadedZip, saveUploadedStream, MAX_UPLOAD_BYTES } from './local.js'
 import { uninstallUploadedSkill, uploadedSkillRecord } from './skill-uploads.js'
 import { getOAuthVerification, cancelOAuthVerification, readSavedOAuthClient } from './oauth.js'
