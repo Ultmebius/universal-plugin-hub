@@ -8,7 +8,7 @@ import { parse } from 'acorn'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 const client = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
-const backend = readFileSync(new URL('../src/install.js', import.meta.url), 'utf8')
+const backend = readFileSync(new URL('../src/mcp/discovery.js', import.meta.url), 'utf8')
 function functions(source) {
   const found = new Map()
   function walk(node) {

@@ -1287,8 +1287,9 @@ test('OAuth credentials survive toggle, blank-secret edits, cancelled re-auth, t
   assert.equal(freshTools.ok, true, freshTools.error)
   assert.deepEqual(freshTools.tools.map((tool) => tool.name), ['oauth_search'])
   assert.ok(oauthStore.readOAuthRecord(autoKey).discovery, 'non-interactive OAuth provider must save discoveryState')
-  const installSrc = readFileSync(new URL('../src/install.js', import.meta.url), 'utf8')
-  assert.doesNotMatch(installSrc, /createNonInteractiveOAuthProvider[\s\S]{0,600}http:\/\/127\.0\.0\.1:/, 'non-interactive OAuth provider must use localhost redirect_uri matching oauth-bridge')
+  const transportSrc = readFileSync(new URL('../src/mcp/transport.js', import.meta.url), 'utf8')
+  assert.match(transportSrc, /function createNonInteractiveOAuthProvider/)
+  assert.doesNotMatch(transportSrc, /createNonInteractiveOAuthProvider[\s\S]{0,600}http:\/\/127\.0\.0\.1:/, 'non-interactive OAuth provider must use localhost redirect_uri matching oauth-bridge')
 
   assert.equal(install.isConnectorActive(oauthPlug, 'remote'), true)
   assert.equal(install.installedPluginDetail(oauthPlug)?.connectors?.[0]?.oauthAuthenticated, true)
