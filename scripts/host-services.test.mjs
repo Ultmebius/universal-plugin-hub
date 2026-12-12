@@ -27,6 +27,30 @@ test('Cordis service lookup respects the injection proxy and resolves the active
   assert.equal(resolveRuntimeDshVersion(host, scope, import.meta.url), undefined)
 })
 
+test('a Cordis 0.3 fiber can reconcile and resolve versions without injecting root', async () => {
+  const calls = [], forbidden = []
+  const services = {
+    hmr: { async reconcileProfile(ids) { calls.push(ids) } },
+    pluginPackages: { packageOf() { return { version: '0.3.0' } } },
+  }
+  const ctx = new Proxy({ get: name => services[name], logger: {} }, {
+    get(target, key) {
+      if (Reflect.has(target, key)) return Reflect.get(target, key)
+      forbidden.push(key)
+      throw Error('cannot get property "' + key + '" without inject')
+    },
+  })
+  const apply = createProfileApplicator(ctx)
+  assert.equal((await apply(['hub-mcp']).done).application, 'applied')
+  assert.deepEqual(calls, [['hub-mcp']])
+  assert.equal(resolveRuntimeDshVersion(ctx, ctx, import.meta.url), '0.3.0')
+  delete services.hmr
+  delete services.pluginPackages
+  assert.equal((await apply(['hub-mcp']).done).restartReason, 'no-hmr')
+  assert.equal(resolveRuntimeDshVersion(ctx, ctx, import.meta.url), undefined)
+  assert.deepEqual(forbidden, [])
+})
+
 test('scoped skill fallback keeps the global provider and disposes agent effects on reload', () => {
   const callbacks = new Map(), active = new Set(), warnings = []
   const ctx = {

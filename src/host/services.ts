@@ -18,6 +18,7 @@ export interface HmrService {
 
 interface KnownServices {
   hmr: HmrService
+  profileContext: { installAnchor?: string; patchPath?: string }
   pluginPackages: { packageOf(specifier: string, parentURL: string): { version?: string } | undefined }
   appReady: { onReady(listener: () => void): () => void }
 }
@@ -30,6 +31,18 @@ export function resolveOptionalService(ctx: DshContext | null | undefined, name:
   if (!ctx || typeof name !== 'string') return undefined
   // Direct reads on a real Cordis proxy would bypass its inject contract.
   return typeof ctx.get === 'function' ? ctx.get(name) : ctx[name]
+}
+
+// In a 0.3 Cordis fiber even optional chaining on ctx.root throws: it is not
+// a declared service. The scoped get() already consults the host store. Only
+// older contexts with an explicit root data property need a second lookup.
+export function resolveHostService<K extends keyof KnownServices>(
+  ctx: DshContext | null | undefined, name: K,
+): KnownServices[K] | undefined {
+  const local = resolveOptionalService(ctx, name)
+  if (local != null || !ctx) return local
+  const root = Object.getOwnPropertyDescriptor(ctx, 'root')?.value
+  return root && root !== ctx ? resolveOptionalService(root, name) : undefined
 }
 
 type Dispose = () => void
