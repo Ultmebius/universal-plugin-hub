@@ -199,6 +199,35 @@ function normalizeMcpName(value) {
   return String(value || '').trim().toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^[.-]+|-+$/g, '') || 'mcp'
 }
 
+// The old client reads headers directly. New clients request a masked editor
+// snapshot and send only a keep flag when the password field was left blank.
+function bearerOf(headers) {
+  const entries = Object.entries(headers || {}).filter(([key]) => key.toLowerCase() === 'authorization')
+  if (entries.length !== 1) return null
+  const value = String(entries[0][1] ?? '').trim()
+  return /^Bearer\s+\S+$/i.test(value) && !value.includes('$' + '{') ? value : null
+}
+
+function maskUserBearer(row) {
+  if ((row.oauth && row.oauth !== 'none') || !bearerOf(row.headers)) return row
+  const headers = Object.fromEntries(Object.entries(row.headers).filter(([key]) => key.toLowerCase() !== 'authorization'))
+  return { ...row, headers, hasBearer: true }
+}
+
+function retainUserBearer(body, name, saved) {
+  if (!body.keepBearer) return body
+  const entry = getConnectorEntry('user-mcp', name)?.config
+  const previous = saved || readState().userMcps?.find(item => item.name === name)
+  const bearer = bearerOf(entry?.headers || previous?.headers)
+  const url = String(body.url || '').trim()
+  if (!previous || !bearer || body.transport !== 'http' || body.oauth !== 'none' || !url
+    || url !== String(previous.url || '').trim() || (entry && entry.url !== url)
+    || Object.keys(body.headers || {}).some(key => key.trim().toLowerCase() === 'authorization')) {
+    throw new Error('已保存的令牌不可用于此配置，请重新输入 Bearer Token')
+  }
+  return { ...body, headers: { ...body.headers, Authorization: bearer } }
+}
+
 const ICON_CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox"
 
 function etagMatches(ifNoneMatch, etag) {
@@ -814,7 +843,8 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
             enabled: enabledIds.has(getConnectorId('user-mcp', x.name)) && !oauthStatus.authExpired,
           }
         })
-      return sendJson(res, 200, { ok: true, mcps })
+      const masked = req.headers?.['x-uph-mask-bearer'] === '1'
+      return sendJson(res, 200, { ok: true, mcps: masked ? mcps.map(maskUserBearer) : mcps })
     }
     if (path === '/mcps/oauth-status') {
       requireSameOrigin(req)
@@ -828,7 +858,8 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
       requireSameOrigin(req)
       const body = await readJsonBody(req)
       const name = normalizeMcpName(body.name)
-      const result = await verifyConnectorAuth('user-mcp', name, body)
+      const previousName = safeSegment(normalizeMcpName(body.previousName || name), 'MCP 名称')
+      const result = await verifyConnectorAuth('user-mcp', name, retainUserBearer(body, previousName))
       return sendJson(res, 200, result)
     }
 
@@ -871,7 +902,7 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
       const saved = state.userMcps[idx]
       const wasEnabled = !!getConnectorEntry('user-mcp', oldName)
       const enable = wasEnabled || body.enable === true
-      const cfg = { ...userMcpConfig(name, body, saved), oauthClientSecret: body.oauthClientSecret }
+      const cfg = { ...userMcpConfig(name, retainUserBearer(body, oldName, saved), saved), oauthClientSecret: body.oauthClientSecret }
       let probe
       if (enable) {
         probe = await probeUserMcpUpdate(oldName, name, cfg)
@@ -884,6 +915,10 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
         }
         Object.assign(cfg, probe.definition)
       }
+      // Normalization omits an empty directory. Pass the explicit reset
+      // through the final merge as well, or the previous saved cwd returns
+      // on the next launch, including when a rename occurs in this edit.
+      if (cfg.transport !== 'stdio' || (body.cwd !== undefined && !cfg.cwd)) cfg.cwd = ''
       if (previousName && previousName !== name) {
         const renamed = renameUserMcp(previousName, name, cfg, { enable, probe })
         // A rename that failed registered nothing, so there is nothing to apply.

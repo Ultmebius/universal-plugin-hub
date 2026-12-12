@@ -2522,6 +2522,7 @@
 			}),
 
 			mcpDialog && h(AddMcpDialog, {
+				getImportService: dsh.canImport ? dsh.getImportService : undefined,
 				initial: editMcp,
 				owner: editMcpOwner,
 				onAuthExpired: () => editMcpOwner ? refreshState() : refreshMcps(),

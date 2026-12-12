@@ -1,5 +1,9 @@
 	// ────────────────────────────── Add MCP Dialog ──────────────────────────────
-	function AddMcpDialog({ onCancel, onSaved, onAuthExpired, showToast, initial, owner }) {
+	function AddMcpDialog({ onCancel, onSaved, onAuthExpired, showToast, initial, owner, getImportService }) {
+		const [importing, setImporting] = useState(false);
+		const localConfirmation = useLocalMcpConfirmation();
+		const savedBearer = (!initial?.oauth || initial.oauth === "none") && mcpBearerHeader(initial?.headers);
+		const hasBearer = !!(savedBearer || initial?.hasBearer);
 		const [form, setForm] = useState(() => initial ? {
 			name: initial.name || "",
 			transport: isRemoteTransport(initial.transport) ? "http" : "stdio",
@@ -11,14 +15,18 @@
 			oauthCallbackPort: initial.oauthCallbackPort || "",
 			oauthScope: initial.oauthScope || "",
 			command: initial.command || "",
+			cwd: initial.cwd,
+			bearer: hasBearer, bearerToken: "", savedBearerUrl: hasBearer ? initial.url?.trim() : "",
+			pluginBearer: owner ? savedBearer : "",
 			args: Array.isArray(initial.args) ? JSON.stringify(initial.args) : (initial.args || ""),
 			headersList: Object.entries(initial.headers || {})
+				.filter(([k]) => !hasBearer || k.toLowerCase() !== "authorization")
 				.filter(([, v]) => !hasUnresolvedVarPlaceholder(String(v ?? "")))
 				.map(([k, v], i) => makeKvRow("header", `hi_${i}`, k, String(v))),
 			envList: Object.entries(initial.env || {})
 				.filter(([, v]) => !hasUnresolvedVarPlaceholder(String(v ?? "")))
 				.map(([k, v], i) => makeKvRow("env", `ei_${i}`, k, String(v))),
-		} : { name: "", transport: "stdio", url: "", oauth: "none", oauthClientId: "", oauthClientSecret: "", oauthHasClientSecret: false, oauthCallbackPort: "", oauthScope: "", command: "", args: "", headersList: [], envList: [] });
+		} : { name: "", transport: "stdio", cwd: "", bearer: false, bearerToken: "", savedBearerUrl: "", url: "", oauth: "none", oauthClientId: "", oauthClientSecret: "", oauthHasClientSecret: false, oauthCallbackPort: "", oauthScope: "", command: "", args: "", headersList: [], envList: [] });
 		const [oauthBaseline, setOauthBaseline] = useState(() => initial ? {
 			name: initial.name || "",
 			url: initial.url || "",
@@ -54,16 +62,19 @@
 			if (!t) return null;
 			try {
 				const v = JSON.parse(t);
-				return Array.isArray(v) ? null : "Arguments 必须是 JSON 数组";
+				return Array.isArray(v) && v.every(item => typeof item === "string") ? null : "Arguments 必须是字符串数组";
 			} catch {
 				return "JSON 格式无效";
 			}
 		};
 		const argsError = form.transport === "stdio" ? argsJsonError(form.args) : null;
+		const authError = mcpBearerProblem(form);
 
 		const buildPayload = () => {
 			const headers = {};
-			for (const hItem of form.headersList) {
+			const bearer = mcpBearerPayload(form, !!owner);
+			if (bearer.authorization) headers.Authorization = bearer.authorization;
+			for (const hItem of form.transport === "http" ? form.headersList : []) {
 				const v = (hItem.value || "").trim();
 				if (!v) continue;
 				const k = (hItem.key || "").trim() || "Authorization";
@@ -91,9 +102,11 @@
 				url: form.transport === "http" ? form.url : null,
 				command: form.transport === "stdio" ? (form.command.trim() || null) : null,
 				headers,
+				...(bearer.keepBearer ? { keepBearer: true } : {}),
+				cwd: form.transport === "stdio" ? form.cwd?.trim() : null,
 				oauth: form.transport === "http" ? form.oauth : "none",
 				oauthClientId: form.oauthClientId,
-				oauthClientSecret: form.oauthClientSecret,
+				oauthClientSecret: form.transport === "http" && form.oauth === "custom" ? form.oauthClientSecret : "",
 				oauthCallbackPort: form.oauthCallbackPort,
 				oauthScope: form.oauthScope,
 				args,
@@ -262,6 +275,8 @@
 			}
 		};
 
+		if (importing) return h(DshMcpImport, { getImportService, onBack: () => setImporting(false), onDone: () => onSaved() });
+
 		return h("div", { className: "cpm-dialog" },
 			h("div", {
 				className: "cpm-mcp-modal",
@@ -272,6 +287,10 @@
 			},
 				h("button", { type: "button", className: "cpm-mcp-close-top", "aria-label": "关闭", onClick: onCancel }, h(IconClose, { size: 14 })),
 				h("div", { className: "cpm-mcp-body" },
+					!owner && !initial && getImportService && h("button", {
+						type: "button", className: "cpm-mcp-add-btn", disabled: testing || saving || !!oauthFlow.pending,
+						onClick: () => setImporting(true),
+					}, "从 Codex / Claude Code 导入到 DSH"),
 					h("div", { className: "cpm-mcp-row" },
 						h("div", { className: "cpm-mcp-label" }, "Name"),
 						h("div", { className: "cpm-mcp-control" },
@@ -324,21 +343,7 @@
 							}),
 						),
 					),
-					form.transport === "http" && h("div", { className: "cpm-mcp-row" },
-						h("div", { className: "cpm-mcp-label" }, "OAuth"),
-						h("div", { className: "cpm-mcp-control" },
-							h(CustomSelect, {
-								value: form.oauth,
-								options: [
-									{ label: "None", value: "none" },
-									{ label: "Auto-register (dynamic client registration)", value: "auto_register" },
-									{ label: "Bring your own client", value: "custom" },
-								],
-								onChange: (val) => upd({ oauth: val }),
-							}),
-						),
-					),
-					h(OauthFields, { form, onChange: upd, idPrefix: "add-mcp" }),
+					form.transport === "http" && h(McpAuthFields, { form, onChange: upd, idPrefix: "add-mcp" }),
 					oauthFlow.pending && h(OauthPendingCard, { pending: oauthFlow.pending, onCancel: oauthFlow.cancel }),
 					form.transport === "stdio" && h("div", { className: "cpm-mcp-row" },
 						h("div", { className: "cpm-mcp-label" }, "Command"),
@@ -351,28 +356,8 @@
 							}),
 						),
 					),
-					form.transport === "stdio" && h("div", { className: "cpm-mcp-row" },
-						h("div", { className: "cpm-mcp-label" }, "Arguments"),
-						h("div", { className: "cpm-mcp-control" },
-							h("input", {
-								className: "cpm-mcp-input" + (argsError ? " is-invalid" : ""),
-								style: { fontFamily: (form.args && form.args.trim().length > 0) ? "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" : "inherit" },
-								placeholder: '["arg1", "arg2"]',
-								value: form.args,
-								onChange: (e) => upd({ args: e.target.value }),
-							}),
-							argsError && h("div", { className: "cpm-mcp-field-error-wrapper is-visible" },
-								h("div", { className: "cpm-mcp-field-error-inner" },
-									h("svg", { width: 12, height: 12, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: "2", strokeLinecap: "round", strokeLinejoin: "round", style: { flexShrink: 0 } },
-										h("circle", { cx: 12, cy: 12, r: 10 }),
-										h("line", { x1: 12, y1: 8, x2: 12, y2: 12 }),
-										h("line", { x1: 12, y1: 16, x2: 12.01, y2: 16 }),
-									),
-									h("span", null, argsError)
-								)
-							),
-						),
-					),
+					form.transport === "stdio" && h(McpArguments, { value: form.args, error: argsError, onChange: upd }),
+					form.transport === "stdio" && h(McpWorkingDirectory, { value: form.cwd, onChange: upd }),
 					form.transport === "stdio" && h("div", { className: "cpm-mcp-row cpm-mcp-row-top" },
 						h("div", { className: "cpm-mcp-label" }, "Environment variables"),
 						h("div", { className: "cpm-mcp-control" },
@@ -417,19 +402,20 @@
 					h("div", { style: { display: "flex", alignItems: "center", gap: 8 } },
 						h("button", {
 							className: "cpm-btn cpm-btn-secondary",
-							disabled: testing || saving || !!oauthFlow.pending || (form.transport === "stdio" && !!argsError),
-							onClick: test,
+							disabled: testing || saving || !!oauthFlow.pending || !!authError || (form.transport === "stdio" && !!argsError),
+							onClick: () => localConfirmation.request(form, test),
 						}, oauthFlow.pending ? "等待授权…" : (testing ? "测试中…" : (
 							isLogin ? "登录并连接" : "测试连接"
 						))),
 						h("button", {
 							className: "cpm-btn cpm-btn-primary",
-							disabled: testing || saving || !!oauthFlow.pending || (authExpired && isLogin) || (form.transport === "stdio" && !!argsError),
-							onClick: () => save(),
+							disabled: testing || saving || !!oauthFlow.pending || (authExpired && isLogin) || !!authError || (form.transport === "stdio" && !!argsError),
+							onClick: () => localConfirmation.request(form, () => save()),
 						}, saving ? "保存中…" : "保存并启用"),
 					),
 				),
 			),
+			localConfirmation.dialog,
 			confirmDelete && h("div", { className: "cpm-dialog", ...backdropDismissProps(() => setConfirmDelete(false)) },
 				h(ConfirmDialogBox, {
 					titleId: "cpm-confirm-delete-mcp-title",
