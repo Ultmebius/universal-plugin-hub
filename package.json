@@ -83,7 +83,7 @@
     "./package.json": "./package.json"
   },
   "files": [
-    "src",
+    "src/**/*.js",
     "client/client.js",
     "scripts/postinstall.js",
     "cordis.patch.yml",

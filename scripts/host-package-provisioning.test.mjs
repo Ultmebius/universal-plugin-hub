@@ -256,6 +256,7 @@ test('resolveHostPackageRoot falls back from .asar and desktop bundle paths to p
 })
 
 test('selectMatchingVersion prioritizes exact lockstep version over newer alpha on same minor line', () => {
+  assert.equal(install.selectMatchingVersion(['0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0'], '0.3.0-rc.1'), '0.3.0-rc.1')
   const versions = ['0.1.1-rc.2', '0.2.2-rc.4', '0.2.2-rc.5', '0.2.3-alpha.1', '0.2.3-alpha.2']
   assert.equal(install.selectMatchingVersion(versions, '0.2.2-rc.5'), '0.2.2-rc.5')
   assert.equal(install.selectMatchingVersion(['0.2.2-rc.4', '0.2.2-rc.6', '0.2.3-alpha.2'], '0.2.2-rc.5'), '0.2.2-rc.6')

@@ -38,35 +38,35 @@ Plugin cards show descriptions and installation states, with source tabs, search
 
 **Official plugin catalog**: Browse official Claude plugins, search and preview descriptions, and install with one click.
 
-![Official plugin catalog and description preview](assets/Plugins-official.png)
+![Official plugin catalog and description preview](https://raw.githubusercontent.com/Ultmebius/universal-plugin-hub/main/assets/Plugins-official.png)
 
 **Scroll back to top**: After scrolling down a plugin list, click the active source tab again to return to the top.
 
-![Click the active source tab to scroll back to the top](assets/Tab-scroll-to-top.gif)
+![Click the active source tab to scroll back to the top](https://raw.githubusercontent.com/Ultmebius/universal-plugin-hub/main/assets/Tab-scroll-to-top.gif)
 
 **Plugin details**: Review a plugin's source, version, and capabilities, and manage the plugin and its MCP connectors.
 
-![Plugin details and MCP connector management](assets/Plugin-management.png)
+![Plugin details and MCP connector management](https://raw.githubusercontent.com/Ultmebius/universal-plugin-hub/main/assets/Plugin-management.png)
 
 **Local skills**: Automatically discover skills in `~/.agents/skills`, read their instructions, and enable or disable them individually.
 
-![Local skills list and enable switches](assets/Skills.png)
+![Local skills list and enable switches](https://raw.githubusercontent.com/Ultmebius/universal-plugin-hub/main/assets/Skills.png)
 
 **MCP management**: The **Servers** list includes both DSH-native and Hub-managed servers. They keep independent settings. Edit a DSH server in DSH's Connectors page; edit a Hub server in Hub, where you can also switch individual tools on or off. Installed official connectors and plugin-provided servers are shown in separate sections.
 
-Hub supports an optional working directory for local (stdio) servers and Bearer authentication or advanced OAuth for remote servers. To import MCP servers from Codex or Claude Code, use the Connectors page in DSH 0.3. DSH manages the imported servers and Hub displays them in the server list. [DSH Connectors documentation](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-alpha.1/packages/experimental/client-ui-connectors/README.md).
+Hub supports an optional working directory for local (stdio) servers and Bearer authentication or advanced OAuth for remote servers. To import MCP servers from Codex or Claude Code, use the Connectors page in DSH 0.3. DSH manages the imported servers and Hub displays them in the server list. [DSH 0.3 RC1 Connectors documentation](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/packages/experimental/client-ui-connectors/README.md).
 
-![MCP servers, connectors, and tool management](assets/MCP.png)
+![MCP servers, connectors, and tool management](https://raw.githubusercontent.com/Ultmebius/universal-plugin-hub/main/assets/MCP.png)
 
-![Dialog for adding an MCP server](assets/Add-MCP.png)
+![Dialog for adding an MCP server](https://raw.githubusercontent.com/Ultmebius/universal-plugin-hub/main/assets/Add-MCP.png)
 
 **Add plugin sources**: Add your own Git repositories to import Claude or Codex marketplaces and plugins.
 
-![Add a plugin source from a Git repository](assets/Add-plugin-source.png)
+![Add a plugin source from a Git repository](https://raw.githubusercontent.com/Ultmebius/universal-plugin-hub/main/assets/Add-plugin-source.png)
 
 **`@` plugin selector**: Type `@` in the DSH composer to select enabled plugins and route to their capabilities.
 
-![Select enabled plugins with @ in the DSH composer](assets/At-plugins.png)
+![Select enabled plugins with @ in the DSH composer](https://raw.githubusercontent.com/Ultmebius/universal-plugin-hub/main/assets/At-plugins.png)
 
 ## Installation
 

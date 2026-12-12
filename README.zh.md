@@ -38,35 +38,35 @@ Universal Plugin Hub 为 DSH 扩展插件来源。你可以浏览内置的 Claud
 
 **官方插件目录**：浏览 Claude 官方插件，搜索并查看说明，一键安装。
 
-![官方插件目录与插件悬停预览](assets/Plugins-official.png)
+![官方插件目录与插件悬停预览](https://raw.githubusercontent.com/Ultmebius/universal-plugin-hub/main/assets/Plugins-official.png)
 
 **点击标签回顶**：向下浏览插件列表时，再次点击当前选中的标签即可回到顶部。
 
-![点击当前插件源标签回到顶部](assets/Tab-scroll-to-top.gif)
+![点击当前插件源标签回到顶部](https://raw.githubusercontent.com/Ultmebius/universal-plugin-hub/main/assets/Tab-scroll-to-top.gif)
 
 **插件详情**：查看来源、版本和功能说明，管理插件及其 MCP 连接器。
 
-![插件详情与 MCP 连接器管理](assets/Plugin-management.png)
+![插件详情与 MCP 连接器管理](https://raw.githubusercontent.com/Ultmebius/universal-plugin-hub/main/assets/Plugin-management.png)
 
 **本地 Skills**：自动扫描 `~/.agents/skills` 中的技能，查看说明，并逐个启用或停用。
 
-![本地 Skills 列表与启用开关](assets/Skills.png)
+![本地 Skills 列表与启用开关](https://raw.githubusercontent.com/Ultmebius/universal-plugin-hub/main/assets/Skills.png)
 
 **MCP 管理**：「服务器」同时显示 DSH 原生和 Hub 自有服务器，但配置分别保存。DSH 自建服务器回原生「连接器」页编辑；Hub 自建服务器在 Hub 里编辑，也可以逐个开关工具。已安装的官方连接器、第三方插件提供的服务器分别显示。
 
-Hub 的本地服务（stdio）可填写工作目录，留空时使用默认目录。远程服务支持 Bearer 认证和高级 OAuth。如需从 Codex 或 Claude Code 导入 MCP，请在 DSH 0.3 的连接器页面操作。导入的服务由 DSH 管理，Hub 会同步显示。[DSH 连接器文档](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-alpha.1/packages/experimental/client-ui-connectors/README.zh.md)。
+Hub 的本地服务（stdio）可填写工作目录，留空时使用默认目录。远程服务支持 Bearer 认证和高级 OAuth。如需从 Codex 或 Claude Code 导入 MCP，请在 DSH 0.3 的连接器页面操作。导入的服务由 DSH 管理，Hub 会同步显示。[DSH 0.3 RC1 连接器文档](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/packages/experimental/client-ui-connectors/README.zh.md)。
 
-![MCP 服务器、连接器与工具管理](assets/MCP.png)
+![MCP 服务器、连接器与工具管理](https://raw.githubusercontent.com/Ultmebius/universal-plugin-hub/main/assets/MCP.png)
 
-![添加 MCP 服务器的配置窗口](assets/Add-MCP.png)
+![添加 MCP 服务器的配置窗口](https://raw.githubusercontent.com/Ultmebius/universal-plugin-hub/main/assets/Add-MCP.png)
 
 **添加插件源**：添加自己的 Git 仓库，导入 Claude 或 Codex 插件市场及插件。
 
-![通过 Git 仓库添加插件源](assets/Add-plugin-source.png)
+![通过 Git 仓库添加插件源](https://raw.githubusercontent.com/Ultmebius/universal-plugin-hub/main/assets/Add-plugin-source.png)
 
 **在对话中 `@` 插件**：在 DSH 输入框中输入 `@` 选择已启用的插件，自动路由到对应插件。
 
-![在 DSH 对话输入框中使用 @ 选择插件](assets/At-plugins.png)
+![在 DSH 对话输入框中使用 @ 选择插件](https://raw.githubusercontent.com/Ultmebius/universal-plugin-hub/main/assets/At-plugins.png)
 
 ## 安装
 
