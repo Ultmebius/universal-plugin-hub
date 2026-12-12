@@ -158,14 +158,12 @@ test('dismissible backdrops require a complete click, while editors keep their d
     n.arguments[1]?.properties?.some(p => p.key?.name === 'className' && p.value?.value === 'cpm-dialog'))
   assert.ok(overlays.length >= 5)
   const editors = overlays.filter(overlay => /cpm-mcp-modal|cpm-source-dialog-box/.test(code(overlay.arguments[2])))
-  const nativeImport = editors.find(overlay => code(overlay.arguments[2]).includes('"将 MCP 导入到 DSH"'))
-  assert.ok(nativeImport, 'the native import preview is a draft-preserving editor')
-  assert.equal(editors.filter(overlay => overlay !== nativeImport).length, 3)
+  assert.equal(editors.length, 3, 'source, MCP and plugin connector editors keep their drafts')
   for (const overlay of overlays) {
     const props = code(overlay.arguments[1])
     if (editors.includes(overlay)) {
       assert.doesNotMatch(props, /backdropDismissProps|onClick|onPointer/)
-      assert.match(code(overlay.arguments[2]), overlay === nativeImport ? /onClick: close\b/ : /onClick: (?:onCancel|closeAuthDialog)/)
+      assert.match(code(overlay.arguments[2]), /onClick: (?:onCancel|closeAuthDialog)/)
     } else {
       assert.match(props, /\.\.\.backdropDismissProps\(/)
     }

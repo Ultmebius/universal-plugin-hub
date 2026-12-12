@@ -48,24 +48,12 @@
 	box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.35);
 }
 .cpm-mcp-body {
+	container-type: inline-size;
 	padding: 18px 22px 16px 22px;
 	display: flex;
 	flex-direction: column;
 	gap: 12px;
 	overflow: visible;
-}
-.cpm-mcp-import {
-	max-height: 68vh;
-	overflow-y: auto;
-	font-size: 13px;
-	line-height: 1.55;
-	overflow-wrap: anywhere;
-}
-.cpm-mcp-import label {
-	display: flex;
-	align-items: flex-start;
-	gap: 8px;
-	padding-block: 4px;
 }
 .cpm-mcp-command-review {
 	white-space: pre-wrap;
@@ -77,7 +65,7 @@
 }
 .cpm-mcp-row {
 	display: grid;
-	grid-template-columns: 120px 1fr;
+	grid-template-columns: 120px minmax(0, 1fr);
 	gap: 16px;
 	align-items: flex-start;
 }
@@ -101,21 +89,19 @@
 	flex-direction: column;
 	gap: 8px;
 }
-.cpm-mcp-card-box {
-	background: rgba(0, 0, 0, 0.025);
-	border: 1px solid rgba(0, 0, 0, 0.08);
-	border-radius: 8px;
-	padding: 8px;
-	display: flex;
-	flex-direction: column;
-	gap: 6px;
-}
-.cpm-dark .cpm-mcp-card-box {
-	background: rgba(255, 255, 255, 0.03);
-	border: 1px solid rgba(255, 255, 255, 0.08);
+@container (max-width: 435px) {
+	.cpm-mcp-row {
+		grid-template-columns: minmax(0, 1fr);
+		gap: 6px;
+	}
+	.cpm-mcp-label {
+		height: auto;
+		line-height: 1.4;
+	}
 }
 .cpm-mcp-input {
 	width: 100%;
+	min-width: 0;
 	height: 34px;
 	background: #ffffff;
 	border: 1px solid rgba(0, 0, 0, 0.12);
@@ -127,6 +113,10 @@
 	outline: none;
 	box-sizing: border-box;
 	transition: all 0.15s ease;
+}
+.cpm-mcp-input::placeholder {
+	color: var(--cpm-muted);
+	opacity: 1;
 }
 .cpm-mcp-input:focus {
 	border-color: #2563eb;
@@ -195,6 +185,19 @@
 	gap: 8px;
 	width: 100%;
 }
+.cpm-mcp-kv {
+	display: grid;
+	grid-template-columns: minmax(0, 44fr) minmax(0, 56fr) auto;
+}
+.cpm-mcp-inline-error {
+	grid-column: 1 / -1;
+	font-size: 13px;
+	line-height: 1.4;
+	color: #b91c1c;
+}
+.cpm-dark .cpm-mcp-inline-error {
+	color: #fca5a5;
+}
 .cpm-mcp-pw-wrap {
 	position: relative;
 	flex: 1;
@@ -245,12 +248,12 @@
 	height: 30px;
 	padding: 0 12px;
 	color: var(--cpm-text);
-	font-size: 12.5px;
+	font-size: 13px;
 	font-weight: 500;
 	cursor: pointer;
 	width: 100%;
 	justify-content: center;
-	transition: all 0.15s ease;
+	transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 .cpm-dark .cpm-mcp-add-btn {
 	border: 1px dashed rgba(255, 255, 255, 0.18);

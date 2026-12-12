@@ -104,7 +104,7 @@ test('saved Authorization stays masked, survives a blank edit and never follows 
 })
 
 function clientFixture() {
-  const parts = ['mcp/connection-form.js', 'mcp/oauth.js', 'mcp/native-fields.js', 'mcp/native-import.js', 'dialogs/add-mcp.js']
+  const parts = ['mcp/connection-form.js', 'mcp/oauth.js', 'mcp/native-fields.js', 'dialogs/add-mcp.js']
   const src = parts.map(path => readFileSync(new URL('../client/src/' + path, import.meta.url), 'utf8')).join('\n')
   const calls = []
   const ctx = {
@@ -134,6 +134,35 @@ async function mount(t, props = {}) {
   return { view, byLabel, byText, change, click, calls }
 }
 
+test('Bearer collapses empty rows on selection and keeps partial and additional headers editable', async t => {
+  const initial = { name: 'test', transport: 'http', url: 'https://fixture.invalid' }
+  const { view, byLabel, byText, change, click, calls } = await mount(t, { initial })
+  const auth = () => view.root.findAllByType('select').find(s => s.props.options.some(o => o.value === 'bearer'))
+  const keys = () => view.root.findAllByProps({ placeholder: '请求头名称' })
+  await click('添加请求头')
+  assert.equal(keys().length, 1)
+  await act(async () => auth().props.onChange('bearer'))
+  assert.equal(keys().length, 0)
+  assert.equal(byLabel('Bearer Token').props.placeholder, '例如 sk-abc123，无需加 Bearer 前缀')
+  const labels = () => view.root.findAllByProps({ className: 'cpm-mcp-label' }).map(node => node.children[0])
+  assert.deepEqual(labels().slice(-4), ['URL', 'Authentication', 'Bearer Token', 'Headers'])
+  assert.doesNotMatch(JSON.stringify(view.toJSON()), /请输入 Bearer Token|cpm-mcp-card-box/)
+  assert.equal(byText('测试连接').props.disabled, true)
+  await click('添加请求头')
+  await change(keys()[0], 'X-Mode')
+  await act(async () => auth().props.onChange('none'))
+  assert.deepEqual(labels().slice(-3), ['URL', 'Authentication', 'Headers'])
+  await act(async () => auth().props.onChange('bearer'))
+  assert.equal(keys()[0].props.value, 'X-Mode')
+  await change(view.root.findByProps({ placeholder: '请求头值' }), 'fast')
+  await change(byLabel('Bearer Token'), 'abc123')
+  await click('保存并启用')
+  assert.deepEqual(calls.at(-1).data.headers, { Authorization: 'Bearer abc123', 'X-Mode': 'fast' })
+  await act(async () => byLabel('移除请求头 1').props.onClick())
+  assert.equal(keys().length, 0)
+  assert.ok(byText('添加请求头'))
+})
+
 test('the actual Hub form reuses a stored Bearer only on the same URL, masks credentials and blocks duplicate Authorization', async t => {
   const initial = { name: 'fixture', transport: 'http', url: 'https://fixture.invalid', headers: { Authorization: 'Bearer old-secret' } }
   const { view, byLabel, byText, change, click, calls } = await mount(t, { initial })
@@ -145,14 +174,46 @@ test('the actual Hub form reuses a stored Bearer only on the same URL, masks cre
   assert.equal(calls.at(-1).data.keepBearer, true)
   assert.equal(calls.at(-1).data.headers.Authorization, undefined)
   await change(view.root.findByProps({ placeholder: 'https://...' }), 'https://elsewhere.invalid')
+  assert.match(field.props.placeholder, /重新输入/)
   assert.equal(byText('测试连接').props.disabled, true)
   await change(field, 'Bearer replacement')
   assert.equal(byText('测试连接').props.disabled, false)
   await click('测试连接')
   assert.deepEqual(calls.at(-1).data.headers, { Authorization: 'Bearer replacement' })
-  await click('Add')
-  await change(view.root.findByProps({ placeholder: 'Bearer ...' }), 'Bearer duplicate')
+  await click('添加请求头')
+  await change(view.root.findByProps({ placeholder: '请求头值' }), 'Bearer duplicate')
   assert.equal(byText('保存并启用').props.disabled, true)
+  const key = view.root.findByProps({ placeholder: '请求头名称' })
+  assert.equal(key.props['aria-invalid'], true)
+  await change(key, ' aUtHoRiZaTiOn ')
+  assert.equal(byText('测试连接').props.disabled, true)
+  assert.match(view.root.findByProps({ role: 'alert' }).children.join(''), /Authorization/)
+  await change(key, 'X-Token')
+  assert.equal(byText('保存并启用').props.disabled, false)
+  assert.equal(view.root.findAllByProps({ role: 'alert' }).length, 0)
+})
+
+test('the stdio form shows the right help for each argument mode and places flat variables before cwd', async t => {
+  const { view, byLabel, change, click } = await mount(t)
+  await click('添加参数')
+  assert.equal(byLabel('参数 1').props.placeholder, '每行一个参数，含空格也不用加引号')
+  await click('添加参数')
+  assert.equal(byLabel('参数 2').props.placeholder, '参数 2')
+  await change(byLabel('参数 1'), 'my server')
+  assert.equal(byLabel('参数 2').props.placeholder, '每行一个参数，含空格也不用加引号')
+  await act(async () => byLabel('移除参数 2').props.onClick())
+  await click('JSON')
+  assert.equal(byLabel('参数 JSON').props.placeholder, '["-y", "my server"]')
+  assert.equal(byLabel('参数 JSON').props.value, '["my server"]')
+  await click('逐项编辑')
+  assert.equal(byLabel('参数 1').props.value, 'my server')
+  await click('添加环境变量')
+  await change(byLabel('环境变量名称 1'), 'API_KEY')
+  assert.equal(byLabel('环境变量值 1').props.type, 'password')
+  const controls = view.root.findAllByType('input')
+  assert.ok(controls.indexOf(byLabel('参数 1')) < controls.indexOf(byLabel('环境变量名称 1')))
+  assert.ok(controls.indexOf(byLabel('环境变量值 1')) < controls.indexOf(byLabel('工作目录 (cwd)')))
+  assert.doesNotMatch(JSON.stringify(view.toJSON()), /cpm-mcp-card-box/)
 })
 
 test('the actual Hub form confirms untrusted local commands and sends each argument and cwd to test and save', async t => {
@@ -172,32 +233,9 @@ test('the actual Hub form confirms untrusted local commands and sends each argum
   }
 })
 
-test('import is explicit, delegated to DSH with only ids/digests and command consent; normalized collisions cannot be submitted together', async t => {
-  const picks = []
-  const remote = {
-    scanImports: async () => ({ ok: true, value: [
-      { kind: 'codex', state: 'read', servers: [{ id: 'a', digest: 'first', name: 'doc-a', url: 'PRIVATE' }] },
-      { kind: 'claude-code', state: 'read', servers: [
-        { id: 'b', digest: 'second', name: 'Doc_A', command: 'node fixture.js', disabled: true },
-        { id: 'c', digest: 'third', name: 'taken', blocked: { kind: 'name-taken' } },
-      ] },
-    ] }),
-    importServers: async selected => { picks.push(structuredClone(selected)); return { ok: true, value: [{ id: 'b', status: 'skipped' }] } },
-  }
-  const { view, byLabel, byText, change, click, calls } = await mount(t, { getImportService: () => remote })
-  await click('从 Codex / Claude Code 导入到 DSH')
-  assert.ok(!JSON.stringify(view.toJSON()).includes('PRIVATE'))
-  assert.equal(byText('导入到 DSH').props.disabled, true)
-  assert.equal(byLabel('taken').props.disabled, true)
-  await change(byLabel('doc-a'), true)
-  await change(byLabel('Doc_A'), true)
-  assert.equal(byLabel('doc-a').props.checked, false)
-  await click('导入到 DSH')
-  assert.deepEqual(picks, [])
-  assert.equal(byText('确认导入并启用').props.disabled, true)
-  await change(view.root.findByType('input'), true)
-  await click('确认导入并启用')
-  assert.deepEqual(picks, [[{ id: 'b', digest: 'second' }]])
-  assert.match(JSON.stringify(view.toJSON()), /配置已变化/)
+test('Hub opens directly on the MCP form even when DSH provides native import', async t => {
+  const { view, byText, calls } = await mount(t, { getImportService: () => assert.fail('leave import to DSH') })
+  assert.ok(!byText('从 Codex / Claude Code 导入到 DSH'))
+  assert.equal(view.root.findAllByType('input')[0].props.placeholder, 'mcp-name，如 github、notion')
   assert.deepEqual(calls, [])
 })

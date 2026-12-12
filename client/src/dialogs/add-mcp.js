@@ -1,6 +1,5 @@
 	// ────────────────────────────── Add MCP Dialog ──────────────────────────────
-	function AddMcpDialog({ onCancel, onSaved, onAuthExpired, showToast, initial, owner, getImportService }) {
-		const [importing, setImporting] = useState(false);
+	function AddMcpDialog({ onCancel, onSaved, onAuthExpired, showToast, initial, owner }) {
 		const localConfirmation = useLocalMcpConfirmation();
 		const savedBearer = (!initial?.oauth || initial.oauth === "none") && mcpBearerHeader(initial?.headers);
 		const hasBearer = !!(savedBearer || initial?.hasBearer);
@@ -275,8 +274,6 @@
 			}
 		};
 
-		if (importing) return h(DshMcpImport, { getImportService, onBack: () => setImporting(false), onDone: () => onSaved() });
-
 		return h("div", { className: "cpm-dialog" },
 			h("div", {
 				className: "cpm-mcp-modal",
@@ -287,10 +284,6 @@
 			},
 				h("button", { type: "button", className: "cpm-mcp-close-top", "aria-label": "关闭", onClick: onCancel }, h(IconClose, { size: 14 })),
 				h("div", { className: "cpm-mcp-body" },
-					!owner && !initial && getImportService && h("button", {
-						type: "button", className: "cpm-mcp-add-btn", disabled: testing || saving || !!oauthFlow.pending,
-						onClick: () => setImporting(true),
-					}, "从 Codex / Claude Code 导入到 DSH"),
 					h("div", { className: "cpm-mcp-row" },
 						h("div", { className: "cpm-mcp-label" }, "Name"),
 						h("div", { className: "cpm-mcp-control" },
@@ -330,21 +323,20 @@
 							}),
 						),
 					),
+					form.transport === "http" && h(McpAuthFields, { form, onChange: upd, idPrefix: "add-mcp" }),
+					oauthFlow.pending && h(OauthPendingCard, { pending: oauthFlow.pending, onCancel: oauthFlow.cancel }),
 					form.transport === "http" && h("div", { className: "cpm-mcp-row cpm-mcp-row-top" },
 						h("div", { className: "cpm-mcp-label" }, "Headers"),
 						h("div", { className: "cpm-mcp-control" },
 							h(KeyValueEditor, {
 								kind: "header",
 								rows: form.headersList,
-								keyPlaceholder: "Authorization",
-								valuePlaceholder: "Bearer ...",
+								bearer: form.bearer,
 								onChange: (rows) => upd({ headersList: rows }),
 								onToggleSecret: (rows) => setForm((prev) => ({ ...prev, headersList: rows })),
 							}),
 						),
 					),
-					form.transport === "http" && h(McpAuthFields, { form, onChange: upd, idPrefix: "add-mcp" }),
-					oauthFlow.pending && h(OauthPendingCard, { pending: oauthFlow.pending, onCancel: oauthFlow.cancel }),
 					form.transport === "stdio" && h("div", { className: "cpm-mcp-row" },
 						h("div", { className: "cpm-mcp-label" }, "Command"),
 						h("div", { className: "cpm-mcp-control" },
@@ -357,20 +349,18 @@
 						),
 					),
 					form.transport === "stdio" && h(McpArguments, { value: form.args, error: argsError, onChange: upd }),
-					form.transport === "stdio" && h(McpWorkingDirectory, { value: form.cwd, onChange: upd }),
 					form.transport === "stdio" && h("div", { className: "cpm-mcp-row cpm-mcp-row-top" },
 						h("div", { className: "cpm-mcp-label" }, "Environment variables"),
 						h("div", { className: "cpm-mcp-control" },
 							h(KeyValueEditor, {
 								kind: "env",
 								rows: form.envList,
-								keyPlaceholder: "KEY_NAME",
-								valuePlaceholder: "Value",
 								onChange: (rows) => upd({ envList: rows }),
 								onToggleSecret: (rows) => setForm((prev) => ({ ...prev, envList: rows })),
 							}),
 						),
 					),
+					form.transport === "stdio" && h(McpWorkingDirectory, { value: form.cwd, onChange: upd }),
 				),
 				h("div", { className: "cpm-mcp-footer", style: { gap: 10 } },
 					// Delete sits alone on the left, away from the two confirm

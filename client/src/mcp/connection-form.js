@@ -94,14 +94,18 @@
 		return { ...row, isSecret: !row.isSecret, userToggledSecret: true };
 	}
 
-	function KeyValueEditor({ kind, rows, keyPlaceholder, valuePlaceholder, onChange, onToggleSecret }) {
+	function KeyValueEditor({ kind, rows, bearer, onChange, onToggleSecret }) {
 		const idPrefix = kind === "header" ? "h" : "e";
-		return h("div", { className: "cpm-mcp-card-box" },
-			rows.map((item, idx) => h("div", { key: item._id || idx, className: "cpm-mcp-list-item" },
+		const label = kind === "header" ? "请求头" : "环境变量";
+		const errors = kind === "header" && bearer ? rows.map(mcpHeaderConflict) : [];
+		return h(React.Fragment, null,
+			rows.map((item, idx) => h("div", { key: item._id || idx, className: "cpm-mcp-list-item cpm-mcp-kv" },
 				h("input", {
-					className: "cpm-mcp-input",
-					style: { width: 140, flexShrink: 0 },
-					placeholder: keyPlaceholder,
+					className: "cpm-mcp-input" + (errors[idx] ? " is-invalid" : ""),
+					"aria-label": label + "名称 " + (idx + 1),
+					"aria-invalid": !!errors[idx],
+					"aria-describedby": errors[idx] ? item._id + "-error" : undefined,
+					placeholder: kind === "header" ? "请求头名称" : "KEY_NAME",
 					value: item.key,
 					onChange: (e) => {
 						const updated = [...rows];
@@ -114,7 +118,8 @@
 						type: (item.secretToggleable && item.isSecret) ? "password" : "text",
 						className: "cpm-mcp-input",
 						style: item.secretToggleable ? { paddingRight: 32 } : undefined,
-						placeholder: valuePlaceholder,
+						"aria-label": label + "值 " + (idx + 1),
+						placeholder: label + "值",
 						value: item.value,
 						onChange: (e) => {
 							const updated = [...rows];
@@ -136,14 +141,16 @@
 				h("button", {
 					type: "button",
 					className: "cpm-mcp-del-btn",
+					"aria-label": "移除" + label + " " + (idx + 1),
 					onClick: () => onChange(rows.filter((_, i) => i !== idx)),
 				}, h(IconClose, { size: 13 })),
+				errors[idx] && h("small", { id: item._id + "-error", className: "cpm-mcp-inline-error", role: "alert" }, errors[idx]),
 			)),
 			h("button", {
 				type: "button",
 				className: "cpm-mcp-add-btn",
 				onClick: () => onChange([...rows, makeKvRow(kind, `${idPrefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`, "", "")]),
-			}, h(IconPlus, { size: 12 }), "Add"),
+			}, "添加" + label),
 		);
 	}
 

@@ -41,7 +41,7 @@ Run only synthetic commands or loopback fixtures. Never import real credentials.
 | Desktop renderer | Verify real bidirectional native switches, no duplicate MCP connections, actual harmless Hook subprocess and a real LSP hover. Check 100/125/150% scaling, both themes, narrow and wide windows and observer cleanup. |
 | Web | Open the actual host in a clean browser context. Check sidebar, LSP hover, the native/Hub shared list, edits, same-name independent switches, and deletion of only the selected source. |
 | Both renderers | Cancel local execution before launch, round-trip argument fields through JSON, probe/save/edit a working directory containing spaces, and verify it from the child process. Test a synthetic HTTP Bearer token, edit without retyping, and require re-entry on URL change. |
-| DSH 0.3 only | With native import available, import chosen synthetic Codex and Claude Code records into DSH only. Require confirmation for local processes. Verify secrets/environment are omitted and Hub never creates duplicate rows. With Connectors off, unknown expressions must remain read-only. |
+| DSH 0.3 only | Verify that Hub opens the MCP form directly without an import action. Import synthetic Codex and Claude Code records on the DSH Connectors page. Verify each server appears once in Hub, secrets stay hidden and enabling a local process requires confirmation. With Connectors off, unknown expressions must remain read-only. |
 
 A successful save with status `scheduled` does **not** prove live activation.
 Observe the corresponding `/apply-status` outcome and inspect the actual child

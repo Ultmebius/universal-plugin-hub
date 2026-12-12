@@ -110,7 +110,6 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	// @include dialogs/add-source.js
 
 	// @include mcp/native-fields.js
-	// @include mcp/native-import.js
 	// @include dialogs/add-mcp.js
 
 	// @include market/detail-view.js

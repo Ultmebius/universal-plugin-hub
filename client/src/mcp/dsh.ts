@@ -135,10 +135,6 @@ function groupMcpRows<T extends { name:string, transport?:string }, P extends { 
 
 type DshReply<T> = { ok:true, value:T } | { ok:false, error?:{code?:string, message?:string} }
 type DshChange = Promise<DshReply<{application?:string} | undefined>>
-type DshImportPick = {id:string, digest:string}
-type DshImportItem = DshImportPick & {name:string, project?:string, command?:string, disabled:boolean, blocked?:{kind:string}}
-type DshImportSource = {kind:'claude-code'|'codex',path:string} & ({state:'missing'}|{state:'unreadable',reason:string}|{state:'read',servers:DshImportItem[]})
-type DshImportResult = {id:string, status:'imported'|'skipped'|'failed', message?:string}
 type DshProbe = {ok:true,toolNames:string[],truncated:boolean,closeConfirmed:boolean,cleanupError?:string}|{ok:false}
 type DshStream<T> = AsyncIterable<{value:T, accept():void}> & { dispose():Promise<void>, restart():void }
 type DshRemote = {
@@ -149,8 +145,6 @@ type DshRemote = {
   connectors: {
     watchServers(s:AbortSignal):unknown
     setServerEnabled(id:string, enabled:boolean, revision:string):DshChange
-    scanImports?():Promise<DshReply<DshImportSource[]>>
-    importServers?(picks:DshImportPick[]):Promise<DshReply<DshImportResult[]>>
   }
   mcpManager: { watch(s:AbortSignal):unknown, probe?(name:string,signal:AbortSignal):Promise<DshReply<DshProbe>> }
   connectorAccounts: { watch(s:AbortSignal):unknown }
@@ -180,7 +174,7 @@ function dshSwitchError(kind:string) {
 
 // Optional remotes arrive and leave independently during reload. The stream
 // consumer acknowledges only after the new snapshot has replaced the old one.
-function connectDsh(ctx:DshContext, publish:(rows:DshRow[], canImport:boolean)=>void, fallback:()=>Promise<DshList>,
+function connectDsh(ctx:DshContext, publish:(rows:DshRow[])=>void, fallback:()=>Promise<DshList>,
     writeFallback?:(id:string, enabled:boolean, revision:string)=>DshChange) {
   const state:DshSnapshot = { bundles:[], servers:[], statuses:[], accounts:[], revision:'' }
   const disposers:(()=>void)[] = []
@@ -224,7 +218,7 @@ function connectDsh(ctx:DshContext, publish:(rows:DshRow[], canImport:boolean)=>
         row.readOnly='overridden'
       } else if (locked) overridden.delete(row.key)
     }
-    publish(current, !!getImportService())
+    publish(current)
   }
   function receive(list:DshList) {
     state.servers=list.available ? list.servers.map(dshServerSummary) : []
@@ -412,11 +406,6 @@ function connectDsh(ctx:DshContext, publish:(rows:DshRow[], canImport:boolean)=>
     if (application && application!=='applied' && application!=='restart-required') throw dshSwitchError(application)
     return application
   }
-  // Import belongs to DSH. This accessor neither scans the user's files nor
-  // imports anything. A detached service or a missing capability is not usable.
-  function getImportService() {
-    return !stopped && typeof edit?.scanImports==='function' && typeof edit.importServers==='function' ? edit : undefined
-  }
   // Never probe on mount/refresh. A DSH probe uses an independent temporary
   // connection; even explicit callers must confirm local commands first.
   async function probe(row:DshRow, confirmedLocal=false) {
@@ -440,7 +429,7 @@ function connectDsh(ctx:DshContext, publish:(rows:DshRow[], canImport:boolean)=>
       if (probes.get(row.key)===controller) probes.delete(row.key)
     }
   }
-  return {toggle, refresh, getImportService, probe, openSettings(row:DshRow) {
+  return {toggle, refresh, probe, openSettings(row:DshRow) {
     if (stopped || !row.packageName || !current.some(x=>x.key===row.key && x.canOpenSettings)) return
     if (navigation?.openBundle) navigation.openBundle(row.packageName)
     else navigation?.openList?.()

@@ -234,22 +234,19 @@ test('native switch distinguishes saved-for-restart, higher layer override, capa
     assert.equal(f.last()[0].canToggle,false)
   } finally { f.live.dispose() }
 })
-test('native import capability requires an available server stream and leaves with its owning service',async()=>{
-  const f=fixture()
-  assert.equal(f.live.getImportService(),undefined)
-  f.remote.connectors.scanImports=()=>{throw new Error('must not scan by itself')}
-  f.streams.connectors.emit(demo)
-  await settle()
-  assert.equal(f.live.getImportService(),undefined)
-  f.remote.connectors.importServers=()=>{throw new Error('must not import by itself')}
-  assert.equal(f.live.getImportService(),f.remote.connectors)
-  f.streams.connectors.emit({available:false})
-  await settle()
-  assert.equal(f.live.getImportService(),undefined)
-  f.streams.connectors.emit(demo)
-  await settle()
-  f.live.dispose()
-  assert.equal(f.live.getImportService(),undefined)
+test('Hub observes servers imported in DSH without exposing or querying import services', async () => {
+  const f = fixture()
+  try {
+    let reads = 0
+    for (const key of ['scanImports', 'importServers']) {
+      Object.defineProperty(f.remote.connectors, key, { get() { reads++; return () => assert.fail(key) } })
+    }
+    f.streams.connectors.emit(demo)
+    await settle()
+    assert.ok(f.last().some(row => row.entryId === 'row' && row.name === 'docs'))
+    assert.equal(reads, 0)
+    assert.equal('getImportService' in f.live, false)
+  } finally { f.live.dispose() }
 })
 test('an explicit native probe never runs on refresh or on unconfirmed local commands and aborts with its owner',async()=>{
   const f=fixture()

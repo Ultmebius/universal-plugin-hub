@@ -113,14 +113,18 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		return { ...row, isSecret: !row.isSecret, userToggledSecret: true };
 	}
 
-	function KeyValueEditor({ kind, rows, keyPlaceholder, valuePlaceholder, onChange, onToggleSecret }) {
+	function KeyValueEditor({ kind, rows, bearer, onChange, onToggleSecret }) {
 		const idPrefix = kind === "header" ? "h" : "e";
-		return h("div", { className: "cpm-mcp-card-box" },
-			rows.map((item, idx) => h("div", { key: item._id || idx, className: "cpm-mcp-list-item" },
+		const label = kind === "header" ? "请求头" : "环境变量";
+		const errors = kind === "header" && bearer ? rows.map(mcpHeaderConflict) : [];
+		return h(React.Fragment, null,
+			rows.map((item, idx) => h("div", { key: item._id || idx, className: "cpm-mcp-list-item cpm-mcp-kv" },
 				h("input", {
-					className: "cpm-mcp-input",
-					style: { width: 140, flexShrink: 0 },
-					placeholder: keyPlaceholder,
+					className: "cpm-mcp-input" + (errors[idx] ? " is-invalid" : ""),
+					"aria-label": label + "名称 " + (idx + 1),
+					"aria-invalid": !!errors[idx],
+					"aria-describedby": errors[idx] ? item._id + "-error" : undefined,
+					placeholder: kind === "header" ? "请求头名称" : "KEY_NAME",
 					value: item.key,
 					onChange: (e) => {
 						const updated = [...rows];
@@ -133,7 +137,8 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 						type: (item.secretToggleable && item.isSecret) ? "password" : "text",
 						className: "cpm-mcp-input",
 						style: item.secretToggleable ? { paddingRight: 32 } : undefined,
-						placeholder: valuePlaceholder,
+						"aria-label": label + "值 " + (idx + 1),
+						placeholder: label + "值",
 						value: item.value,
 						onChange: (e) => {
 							const updated = [...rows];
@@ -155,14 +160,16 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 				h("button", {
 					type: "button",
 					className: "cpm-mcp-del-btn",
+					"aria-label": "移除" + label + " " + (idx + 1),
 					onClick: () => onChange(rows.filter((_, i) => i !== idx)),
 				}, h(IconClose, { size: 13 })),
+				errors[idx] && h("small", { id: item._id + "-error", className: "cpm-mcp-inline-error", role: "alert" }, errors[idx]),
 			)),
 			h("button", {
 				type: "button",
 				className: "cpm-mcp-add-btn",
 				onClick: () => onChange([...rows, makeKvRow(kind, `${idPrefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`, "", "")]),
-			}, h(IconPlus, { size: 12 }), "Add"),
+			}, "添加" + label),
 		);
 	}
 
@@ -3479,24 +3486,12 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.35);
 }
 .cpm-mcp-body {
+	container-type: inline-size;
 	padding: 18px 22px 16px 22px;
 	display: flex;
 	flex-direction: column;
 	gap: 12px;
 	overflow: visible;
-}
-.cpm-mcp-import {
-	max-height: 68vh;
-	overflow-y: auto;
-	font-size: 13px;
-	line-height: 1.55;
-	overflow-wrap: anywhere;
-}
-.cpm-mcp-import label {
-	display: flex;
-	align-items: flex-start;
-	gap: 8px;
-	padding-block: 4px;
 }
 .cpm-mcp-command-review {
 	white-space: pre-wrap;
@@ -3508,7 +3503,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 }
 .cpm-mcp-row {
 	display: grid;
-	grid-template-columns: 120px 1fr;
+	grid-template-columns: 120px minmax(0, 1fr);
 	gap: 16px;
 	align-items: flex-start;
 }
@@ -3532,21 +3527,19 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	flex-direction: column;
 	gap: 8px;
 }
-.cpm-mcp-card-box {
-	background: rgba(0, 0, 0, 0.025);
-	border: 1px solid rgba(0, 0, 0, 0.08);
-	border-radius: 8px;
-	padding: 8px;
-	display: flex;
-	flex-direction: column;
-	gap: 6px;
-}
-.cpm-dark .cpm-mcp-card-box {
-	background: rgba(255, 255, 255, 0.03);
-	border: 1px solid rgba(255, 255, 255, 0.08);
+@container (max-width: 435px) {
+	.cpm-mcp-row {
+		grid-template-columns: minmax(0, 1fr);
+		gap: 6px;
+	}
+	.cpm-mcp-label {
+		height: auto;
+		line-height: 1.4;
+	}
 }
 .cpm-mcp-input {
 	width: 100%;
+	min-width: 0;
 	height: 34px;
 	background: #ffffff;
 	border: 1px solid rgba(0, 0, 0, 0.12);
@@ -3558,6 +3551,10 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	outline: none;
 	box-sizing: border-box;
 	transition: all 0.15s ease;
+}
+.cpm-mcp-input::placeholder {
+	color: var(--cpm-muted);
+	opacity: 1;
 }
 .cpm-mcp-input:focus {
 	border-color: #2563eb;
@@ -3626,6 +3623,19 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	gap: 8px;
 	width: 100%;
 }
+.cpm-mcp-kv {
+	display: grid;
+	grid-template-columns: minmax(0, 44fr) minmax(0, 56fr) auto;
+}
+.cpm-mcp-inline-error {
+	grid-column: 1 / -1;
+	font-size: 13px;
+	line-height: 1.4;
+	color: #b91c1c;
+}
+.cpm-dark .cpm-mcp-inline-error {
+	color: #fca5a5;
+}
 .cpm-mcp-pw-wrap {
 	position: relative;
 	flex: 1;
@@ -3676,12 +3686,12 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	height: 30px;
 	padding: 0 12px;
 	color: var(--cpm-text);
-	font-size: 12.5px;
+	font-size: 13px;
 	font-weight: 500;
 	cursor: pointer;
 	width: 100%;
 	justify-content: center;
-	transition: all 0.15s ease;
+	transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 .cpm-dark .cpm-mcp-add-btn {
 	border: 1px dashed rgba(255, 255, 255, 0.18);
@@ -9139,7 +9149,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
             else if (locked)
                 overridden.delete(row.key);
         }
-        publish(current, !!getImportService());
+        publish(current);
     }
     function receive(list) {
         state.servers = list.available ? list.servers.map(dshServerSummary) : [];
@@ -9364,11 +9374,6 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
             throw dshSwitchError(application);
         return application;
     }
-    // Import belongs to DSH. This accessor neither scans the user's files nor
-    // imports anything. A detached service or a missing capability is not usable.
-    function getImportService() {
-        return !stopped && typeof edit?.scanImports === 'function' && typeof edit.importServers === 'function' ? edit : undefined;
-    }
     // Never probe on mount/refresh. A DSH probe uses an independent temporary
     // connection; even explicit callers must confirm local commands first.
     async function probe(row, confirmedLocal = false) {
@@ -9398,7 +9403,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
                 probes.delete(row.key);
         }
     }
-    return { toggle, refresh, getImportService, probe, openSettings(row) {
+    return { toggle, refresh, probe, openSettings(row) {
             if (stopped || !row.packageName || !current.some(x => x.key === row.key && x.canOpenSettings))
                 return;
             if (navigation?.openBundle)
@@ -9414,7 +9419,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 }
 	// End DSH connector adapter
 	function useDshConnectors(ctx, showToast) {
-		const [{ rows, canImport }, setSnapshot] = useState({ rows: [], canImport: false });
+		const [rows, setRows] = useState([]);
 		const [busy, setBusy] = useState(new Set());
 		const pending = useRef(new Set());
 		const bridge = useRef(null);
@@ -9425,7 +9430,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 		useEffect(() => {
 			if (!ctx?.inject) return;
 			const controller = new AbortController();
-			const live = connectDsh(ctx, (rows, canImport) => setSnapshot({ rows, canImport }), () => api("/dsh-servers", { signal: controller.signal }),
+			const live = connectDsh(ctx, setRows, () => api("/dsh-servers", { signal: controller.signal }),
 				async (id, enabled, revision) => {
 					try {
 						const value = await api("/dsh-servers/toggle", {
@@ -9479,8 +9484,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 					(confirmation.displayTarget || "本地命令") + "，不经过沙箱。请只启用你信任的服务。",
 				confirmLabel: "确认启用", onConfirm: () => toggle(confirmation, true), onCancel: cancel,
 			}));
-		const getImportService = useCallback(() => bridge.current?.getImportService?.(), []);
-		return { rows, busy, toggle, dialog, getImportService, canImport,
+		return { rows, busy, toggle, dialog,
 			openSettings: row => bridge.current?.openSettings(row) };
 	}
 
@@ -12201,7 +12205,6 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			}),
 
 			mcpDialog && h(AddMcpDialog, {
-				getImportService: dsh.canImport ? dsh.getImportService : undefined,
 				initial: editMcp,
 				owner: editMcpOwner,
 				onAuthExpired: () => editMcpOwner ? refreshState() : refreshMcps(),
@@ -13655,24 +13658,31 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 		);
 	}
 
-	// Hub remains the owner of Hub rows. These controls translate to the existing
-	// Hub wire format; DSH-owned imports use the host's separate Remote below.
+	// Hub-owned servers store Bearer credentials in the Authorization header.
 	function mcpBearerHeader(headers) {
 		const entry = Object.entries(headers || {}).find(([key]) => key.toLowerCase() === "authorization");
 		const value = String(entry?.[1] ?? "").trim();
 		return /^Bearer\s+\S+$/i.test(value) && !hasUnresolvedVarPlaceholder(value) ? value : "";
 	}
 
-	function mcpBearerProblem(form) {
-		if (form.transport !== "http" || !form.bearer) return "";
-		if (form.headersList.some(item => item.value.trim() && (!item.key.trim() || item.key.trim().toLowerCase() === "authorization"))) {
-			return "Bearer 已生成 Authorization，请移除重复的请求头";
-		}
+	function mcpHeaderConflict(item) {
+		if (!item.value.trim()) return "";
+		const name = item.key.trim().toLowerCase();
+		if (!name) return "请填写请求头名称，令牌请填在 Bearer Token 中";
+		return name === "authorization" ? "Bearer Token 会自动添加 Authorization，请移除此行" : "";
+	}
+
+	function mcpBearerTokenProblem(form) {
 		if (!form.bearerToken.trim()) {
-			return form.savedBearerUrl && form.savedBearerUrl === form.url.trim() ? "" : "请输入 Bearer Token，修改 URL 后需重新输入";
+			return form.savedBearerUrl && form.savedBearerUrl === form.url.trim() ? "" : "请输入 Bearer Token";
 		}
 		const value = form.bearerToken.trim().replace(/^Bearer\s+/i, "");
 		return !value || /\s/.test(value) || /^Bearer$/i.test(value) ? "请输入有效的 Bearer Token" : "";
+	}
+
+	function mcpBearerProblem(form) {
+		return form.transport === "http" && form.bearer &&
+			(form.headersList.some(mcpHeaderConflict) || !!mcpBearerTokenProblem(form));
 	}
 
 	function mcpBearerPayload(form, pluginOwned) {
@@ -13685,7 +13695,9 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 	}
 
 	function McpAuthFields({ form, onChange, idPrefix }) {
-		const issue = mcpBearerProblem(form);
+		const issue = form.bearer && form.bearerToken.trim() && mcpBearerTokenProblem(form);
+		const placeholder = !form.savedBearerUrl ? "例如 sk-abc123，无需加 Bearer 前缀"
+			: form.savedBearerUrl === form.url.trim() ? "已保存，留空保持不变" : "URL 已更改，请重新输入令牌，无需加 Bearer 前缀";
 		return h(React.Fragment, null,
 			h("div", { className: "cpm-mcp-row" },
 				h("div", { className: "cpm-mcp-label" }, "Authentication"),
@@ -13702,6 +13714,9 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 							bearer: value === "bearer",
 							bearerToken: "",
 							oauth: value === "bearer" ? "none" : value,
+								// Only collapse on entry. A newly added blank row must stay editable.
+								...(value === "bearer" && !form.headersList.some(row => row.key.trim() || row.value.trim())
+									? { headersList: [] } : {}),
 						}),
 					}),
 				),
@@ -13712,10 +13727,10 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 					h("input", {
 						className: "cpm-mcp-input", type: "password", autoComplete: "off", spellCheck: false,
 						id: idPrefix + "-bearer", "aria-label": "Bearer Token", value: form.bearerToken,
-						placeholder: form.savedBearerUrl === form.url.trim() && form.savedBearerUrl ? "已保存，留空保持不变" : "只需填写令牌",
+						placeholder, "aria-invalid": !!issue,
 						onChange: (event) => onChange({ bearerToken: event.target.value }),
 					}),
-					issue && h("small", { role: "status", style: { color: "var(--cpm-muted)" } }, issue),
+					issue && h("small", { role: "alert", className: "cpm-mcp-inline-error" }, issue),
 				),
 			),
 			h(OauthFields, { form, onChange, idPrefix }),
@@ -13743,17 +13758,19 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 		const canShowRows = Array.isArray(args) && args.every(arg => typeof arg === "string" && !/[\r\n]/.test(arg));
 		const [asJson, setAsJson] = useState(() => !canShowRows);
 		const json = asJson || !canShowRows;
+		const firstEmpty = json ? -1 : args.indexOf("");
 		const write = (items) => onChange({ args: JSON.stringify(items) });
 		return h("div", { className: "cpm-mcp-row" },
 			h("div", { className: "cpm-mcp-label" }, "Arguments"),
 			h("div", { className: "cpm-mcp-control" },
 				json ? h("input", {
 					className: "cpm-mcp-input" + (error ? " is-invalid" : ""), "aria-label": "参数 JSON",
-					placeholder: '["arg1", "arg2"]', value,
+					placeholder: '["-y", "my server"]', value,
 					onChange: (e) => onChange({ args: e.target.value }),
 				}) : args.map((arg, index) => h("div", { key: index, className: "cpm-mcp-list-item" },
 					h("input", {
 						className: "cpm-mcp-input", value: arg, "aria-label": "参数 " + (index + 1),
+						placeholder: index === firstEmpty ? "每行一个参数，含空格也不用加引号" : "参数 " + (index + 1),
 						onChange: (e) => write(args.map((old, i) => i === index ? e.target.value : old)),
 					}),
 					h("button", {
@@ -13795,131 +13812,8 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 		);
 		return { request, dialog };
 	}
-	// Only the host scans/validates source files and writes DSH rows. Never keep
-	// preview data in Hub state, the tool cache, or local storage. The service
-	// writes only the picks (id + digest) understood by the current preview.
-	function DshMcpImport({ getImportService, onBack, onDone }) {
-		const [state, setState] = useState({ phase: "scanning" });
-		const [chosen, setChosen] = useState(new Set());
-		const [acknowledged, setAcknowledged] = useState(false);
-		const working = useRef(false);
-		const revision = useRef(0);
-		const scan = async () => {
-			const seq = ++revision.current;
-			setChosen(new Set());
-			setAcknowledged(false);
-			setState({ phase: "scanning" });
-			try {
-				const service = getImportService?.();
-				const res = await service?.scanImports();
-				if (seq !== revision.current) return;
-				if (!res?.ok || !Array.isArray(res.value)) throw new Error();
-				const groups = res.value.filter(s => s.kind === "codex" || s.kind === "claude-code").map(s => ({
-					title: s.kind === "codex" ? "Codex" : "Claude Code", state: s.state,
-					rows: (s.servers || []).map(({ id, name, project, digest, command, disabled, blocked }) => ({
-						id, name, digest, command, disabled,
-						project: project?.split(/[\\/]/).filter(Boolean).at(-1),
-						blocked: blocked?.kind === "name-taken" ? "名称已使用" : blocked || !id || !digest || !name ? "无法导入" : "",
-					})),
-				}));
-				setState({ phase: "preview", groups, service });
-			} catch {
-				if (seq === revision.current) setState({ phase: "failed" });
-			}
-		};
-		useEffect(() => {
-			void scan();
-			return () => { revision.current++; };
-		}, []);
-		const rows = state.groups?.flatMap(group => group.rows) || [];
-		const picked = rows.filter(item => !item.blocked && chosen.has(item.id));
-		const local = picked.filter(item => item.command != null);
-		const nameKey = item => item.name.toLowerCase().replaceAll("-", "_");
-		const toggle = (item, checked) => {
-			setChosen(prev => {
-				const ids = new Set(prev);
-				// Match the credential reference collision rules of the native form.
-				for (const other of rows) if (nameKey(other) === nameKey(item)) ids.delete(other.id);
-				if (checked) ids.add(item.id);
-				return ids;
-			});
-			setAcknowledged(false);
-		};
-		const close = () => {
-			if (working.current) return;
-			if (state.phase === "confirm") { setAcknowledged(false); setState({ ...state, phase: "preview" }); }
-			else if (state.phase === "done" && state.imported) onDone();
-			else onBack();
-		};
-		useDialogEscape(true, close, true);
-		const submit = async () => {
-			if (!picked.length || working.current) return;
-			if (local.length && state.phase !== "confirm") return setState({ ...state, phase: "confirm" });
-			if (local.length && !acknowledged) return;
-			if (state.service !== getImportService?.()) return setState({ phase: "failed" });
-			working.current = true;
-			const seq = revision.current;
-			setState({ ...state, phase: "busy" });
-			try {
-				const res = await state.service.importServers(picked.map(({ id, digest }) => ({ id, digest })));
-				if (seq !== revision.current) return;
-				if (!res?.ok || !Array.isArray(res.value)) throw new Error();
-				const outcomes = picked.map(({ id, name }) => ({ name, status: res.value.find(item => item.id === id)?.status }));
-				const imported = outcomes.filter(item => item.status === "imported").length;
-				setState({ phase: "done", outcomes, imported });
-			} catch {
-				if (seq === revision.current) setState({ phase: "failed" });
-			} finally { working.current = false; }
-		};
-		const { phase } = state;
-		return h("div", { className: "cpm-dialog" },
-			h("div", { className: "cpm-mcp-modal", role: "dialog", "aria-modal": "true", "aria-label": "将 MCP 导入到 DSH" },
-				h("div", { className: "cpm-mcp-body cpm-mcp-import" },
-					h("strong", null, "将 MCP 导入到 DSH"),
-					phase === "scanning" && h("span", { role: "status" }, "正在读取来源…"),
-					phase === "busy" && h("span", { role: "status" }, "正在导入，请稍候…"),
-					phase === "failed" && h("span", { role: "alert" }, "请检查 DSH 连接器是否可用，并刷新列表。"),
-					phase === "preview" && h(React.Fragment, null,
-						h("span", null, "由 DSH 原生导入并启用所选服务，对当前配置的所有会话生效。不会复制请求头、环境变量或登录信息；URL 和命令参数会原样保留。"),
-						...state.groups.map(group => h("section", { key: group.title },
-							h("strong", null, group.title),
-							group.rows.length ? group.rows.map(item => h("label", { key: item.id },
-								h("input", {
-									type: "checkbox", checked: chosen.has(item.id), disabled: !!item.blocked,
-									"aria-label": item.name, onChange: (e) => toggle(item, e.target.checked),
-								}),
-								item.name, item.project && " · " + item.project,
-								item.disabled && " · 原为停用", item.blocked && " · " + item.blocked,
-							)) : h("div", null, group.state === "unreadable" ? "配置无法读取" : "未找到服务"),
-						)),
-					),
-					phase === "confirm" && h(React.Fragment, null,
-						h("span", null, "以下命令将在本机运行，请先检查命令及参数。"),
-						...local.map(item => h("pre", { key: item.id, className: "cpm-mcp-command-review" }, item.command)),
-						h("label", null, h("input", { type: "checkbox", checked: acknowledged, onChange: e => setAcknowledged(e.target.checked) }),
-							"我了解这些命令会以当前用户权限运行，不经过沙箱。"),
-					),
-					phase === "done" && h(React.Fragment, null,
-						h("span", { role: "status" }, "已导入 " + state.imported + " / " + state.outcomes.length + " 个服务"),
-						...state.outcomes.map(({ name, status }, i) => h("div", { key: i }, name, " · ",
-							status === "imported" ? "已导入" : status === "skipped" ? "配置已变化，请重新扫描" : "未导入，请检查 DSH 设置")),
-					),
-				),
-				h("div", { className: "cpm-mcp-footer" },
-					h("button", { type: "button", className: "cpm-btn cpm-btn-secondary", disabled: phase === "busy", onClick: close },
-						phase === "done" && state.imported ? "完成" : "返回"),
-					(phase === "done" || phase === "failed") && h("button", { type: "button", className: "cpm-btn cpm-btn-secondary", onClick: scan }, "重新扫描"),
-					(phase === "preview" || phase === "confirm") && h("button", {
-						type: "button", className: "cpm-btn cpm-btn-primary", onClick: submit,
-						disabled: !picked.length || (phase === "confirm" && !acknowledged),
-					}, phase === "confirm" ? "确认导入并启用" : "导入到 DSH"),
-				),
-			),
-		);
-	}
 	// ────────────────────────────── Add MCP Dialog ──────────────────────────────
-	function AddMcpDialog({ onCancel, onSaved, onAuthExpired, showToast, initial, owner, getImportService }) {
-		const [importing, setImporting] = useState(false);
+	function AddMcpDialog({ onCancel, onSaved, onAuthExpired, showToast, initial, owner }) {
 		const localConfirmation = useLocalMcpConfirmation();
 		const savedBearer = (!initial?.oauth || initial.oauth === "none") && mcpBearerHeader(initial?.headers);
 		const hasBearer = !!(savedBearer || initial?.hasBearer);
@@ -14194,8 +14088,6 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			}
 		};
 
-		if (importing) return h(DshMcpImport, { getImportService, onBack: () => setImporting(false), onDone: () => onSaved() });
-
 		return h("div", { className: "cpm-dialog" },
 			h("div", {
 				className: "cpm-mcp-modal",
@@ -14206,10 +14098,6 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			},
 				h("button", { type: "button", className: "cpm-mcp-close-top", "aria-label": "关闭", onClick: onCancel }, h(IconClose, { size: 14 })),
 				h("div", { className: "cpm-mcp-body" },
-					!owner && !initial && getImportService && h("button", {
-						type: "button", className: "cpm-mcp-add-btn", disabled: testing || saving || !!oauthFlow.pending,
-						onClick: () => setImporting(true),
-					}, "从 Codex / Claude Code 导入到 DSH"),
 					h("div", { className: "cpm-mcp-row" },
 						h("div", { className: "cpm-mcp-label" }, "Name"),
 						h("div", { className: "cpm-mcp-control" },
@@ -14249,21 +14137,20 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 							}),
 						),
 					),
+					form.transport === "http" && h(McpAuthFields, { form, onChange: upd, idPrefix: "add-mcp" }),
+					oauthFlow.pending && h(OauthPendingCard, { pending: oauthFlow.pending, onCancel: oauthFlow.cancel }),
 					form.transport === "http" && h("div", { className: "cpm-mcp-row cpm-mcp-row-top" },
 						h("div", { className: "cpm-mcp-label" }, "Headers"),
 						h("div", { className: "cpm-mcp-control" },
 							h(KeyValueEditor, {
 								kind: "header",
 								rows: form.headersList,
-								keyPlaceholder: "Authorization",
-								valuePlaceholder: "Bearer ...",
+								bearer: form.bearer,
 								onChange: (rows) => upd({ headersList: rows }),
 								onToggleSecret: (rows) => setForm((prev) => ({ ...prev, headersList: rows })),
 							}),
 						),
 					),
-					form.transport === "http" && h(McpAuthFields, { form, onChange: upd, idPrefix: "add-mcp" }),
-					oauthFlow.pending && h(OauthPendingCard, { pending: oauthFlow.pending, onCancel: oauthFlow.cancel }),
 					form.transport === "stdio" && h("div", { className: "cpm-mcp-row" },
 						h("div", { className: "cpm-mcp-label" }, "Command"),
 						h("div", { className: "cpm-mcp-control" },
@@ -14276,20 +14163,18 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 						),
 					),
 					form.transport === "stdio" && h(McpArguments, { value: form.args, error: argsError, onChange: upd }),
-					form.transport === "stdio" && h(McpWorkingDirectory, { value: form.cwd, onChange: upd }),
 					form.transport === "stdio" && h("div", { className: "cpm-mcp-row cpm-mcp-row-top" },
 						h("div", { className: "cpm-mcp-label" }, "Environment variables"),
 						h("div", { className: "cpm-mcp-control" },
 							h(KeyValueEditor, {
 								kind: "env",
 								rows: form.envList,
-								keyPlaceholder: "KEY_NAME",
-								valuePlaceholder: "Value",
 								onChange: (rows) => upd({ envList: rows }),
 								onToggleSecret: (rows) => setForm((prev) => ({ ...prev, envList: rows })),
 							}),
 						),
 					),
+					form.transport === "stdio" && h(McpWorkingDirectory, { value: form.cwd, onChange: upd }),
 				),
 				h("div", { className: "cpm-mcp-footer", style: { gap: 10 } },
 					// Delete sits alone on the left, away from the two confirm
@@ -15924,7 +15809,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			const headerEntries = Object.entries(existingHeaders)
 				.filter(([k]) => !token || k.toLowerCase() !== "authorization")
 				.filter(([_, v]) => typeof v === "string" && !hasUnresolvedVarPlaceholder(v) && v.trim().length > 0)
-				.map(([k, v], i) => makeKvRow("header", `h_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 7)}`, (k === "Authorization" || k === "authorization") ? "" : k, v != null ? String(v) : ""));
+				.map(([k, v], i) => makeKvRow("header", `h_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 7)}`, k, v));
 
 			const existingEnv = (connObj && typeof connObj === "object" && connObj.env) ? connObj.env : {};
 			const envEntries = Object.entries(existingEnv)
@@ -16394,20 +16279,6 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 					}, h(IconClose, { size: 14 })),
 
 					h("div", { className: "cpm-mcp-body" },
-						authDialog.transport === "http" && h("div", { className: "cpm-mcp-row cpm-mcp-row-top" },
-							h("div", { className: "cpm-mcp-label" }, "Headers"),
-							h("div", { className: "cpm-mcp-control" },
-								h(KeyValueEditor, {
-									kind: "header",
-									rows: authDialog.headersList,
-									keyPlaceholder: "Authorization",
-									valuePlaceholder: "Bearer ...",
-									onChange: (rows) => updateAuthDialog({ headersList: rows }),
-									onToggleSecret: (rows) => setAuthDialog((prev) => prev ? { ...prev, headersList: rows } : null),
-								}),
-							),
-						),
-
 						h("div", { className: "cpm-mcp-row" },
 							h("div", { className: "cpm-mcp-label" }, "Transport"),
 							h("div", { className: "cpm-mcp-control" },
@@ -16449,7 +16320,6 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 						),
 
 						authDialog.transport === "stdio" && h(McpArguments, { value: authDialog.args, error: getArgsJsonError(authDialog.args), onChange: updateAuthDialog }),
-						authDialog.transport === "stdio" && h(McpWorkingDirectory, { value: authDialog.cwd, onChange: updateAuthDialog }),
 
 						authDialog.transport === "stdio" && h("div", { className: "cpm-mcp-row cpm-mcp-row-top" },
 							h("div", { className: "cpm-mcp-label" }, "Environment variables"),
@@ -16457,16 +16327,27 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 								h(KeyValueEditor, {
 									kind: "env",
 									rows: authDialog.envList,
-									keyPlaceholder: "KEY_NAME",
-									valuePlaceholder: "Value",
 									onChange: (rows) => updateAuthDialog({ envList: rows }),
 									onToggleSecret: (rows) => setAuthDialog((prev) => prev ? { ...prev, envList: rows } : null),
 								}),
 							),
 						),
+						authDialog.transport === "stdio" && h(McpWorkingDirectory, { value: authDialog.cwd, onChange: updateAuthDialog }),
 
 						authDialog.transport === "http" && h(McpAuthFields, { form: authDialog, onChange: updateAuthDialog, idPrefix: "edit-mcp" }),
 						oauthFlow.pending && h(OauthPendingCard, { pending: oauthFlow.pending, onCancel: oauthFlow.cancel }),
+						authDialog.transport === "http" && h("div", { className: "cpm-mcp-row cpm-mcp-row-top" },
+							h("div", { className: "cpm-mcp-label" }, "Headers"),
+							h("div", { className: "cpm-mcp-control" },
+								h(KeyValueEditor, {
+									kind: "header",
+									rows: authDialog.headersList,
+									bearer: authDialog.bearer,
+									onChange: (rows) => updateAuthDialog({ headersList: rows }),
+									onToggleSecret: (rows) => setAuthDialog((prev) => prev ? { ...prev, headersList: rows } : null),
+								}),
+							),
+						),
 					),
 
 					h("div", { className: "cpm-mcp-footer" },

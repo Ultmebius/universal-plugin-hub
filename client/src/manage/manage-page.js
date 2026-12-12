@@ -650,7 +650,7 @@
 			const headerEntries = Object.entries(existingHeaders)
 				.filter(([k]) => !token || k.toLowerCase() !== "authorization")
 				.filter(([_, v]) => typeof v === "string" && !hasUnresolvedVarPlaceholder(v) && v.trim().length > 0)
-				.map(([k, v], i) => makeKvRow("header", `h_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 7)}`, (k === "Authorization" || k === "authorization") ? "" : k, v != null ? String(v) : ""));
+				.map(([k, v], i) => makeKvRow("header", `h_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 7)}`, k, v));
 
 			const existingEnv = (connObj && typeof connObj === "object" && connObj.env) ? connObj.env : {};
 			const envEntries = Object.entries(existingEnv)
@@ -1120,20 +1120,6 @@
 					}, h(IconClose, { size: 14 })),
 
 					h("div", { className: "cpm-mcp-body" },
-						authDialog.transport === "http" && h("div", { className: "cpm-mcp-row cpm-mcp-row-top" },
-							h("div", { className: "cpm-mcp-label" }, "Headers"),
-							h("div", { className: "cpm-mcp-control" },
-								h(KeyValueEditor, {
-									kind: "header",
-									rows: authDialog.headersList,
-									keyPlaceholder: "Authorization",
-									valuePlaceholder: "Bearer ...",
-									onChange: (rows) => updateAuthDialog({ headersList: rows }),
-									onToggleSecret: (rows) => setAuthDialog((prev) => prev ? { ...prev, headersList: rows } : null),
-								}),
-							),
-						),
-
 						h("div", { className: "cpm-mcp-row" },
 							h("div", { className: "cpm-mcp-label" }, "Transport"),
 							h("div", { className: "cpm-mcp-control" },
@@ -1175,7 +1161,6 @@
 						),
 
 						authDialog.transport === "stdio" && h(McpArguments, { value: authDialog.args, error: getArgsJsonError(authDialog.args), onChange: updateAuthDialog }),
-						authDialog.transport === "stdio" && h(McpWorkingDirectory, { value: authDialog.cwd, onChange: updateAuthDialog }),
 
 						authDialog.transport === "stdio" && h("div", { className: "cpm-mcp-row cpm-mcp-row-top" },
 							h("div", { className: "cpm-mcp-label" }, "Environment variables"),
@@ -1183,16 +1168,27 @@
 								h(KeyValueEditor, {
 									kind: "env",
 									rows: authDialog.envList,
-									keyPlaceholder: "KEY_NAME",
-									valuePlaceholder: "Value",
 									onChange: (rows) => updateAuthDialog({ envList: rows }),
 									onToggleSecret: (rows) => setAuthDialog((prev) => prev ? { ...prev, envList: rows } : null),
 								}),
 							),
 						),
+						authDialog.transport === "stdio" && h(McpWorkingDirectory, { value: authDialog.cwd, onChange: updateAuthDialog }),
 
 						authDialog.transport === "http" && h(McpAuthFields, { form: authDialog, onChange: updateAuthDialog, idPrefix: "edit-mcp" }),
 						oauthFlow.pending && h(OauthPendingCard, { pending: oauthFlow.pending, onCancel: oauthFlow.cancel }),
+						authDialog.transport === "http" && h("div", { className: "cpm-mcp-row cpm-mcp-row-top" },
+							h("div", { className: "cpm-mcp-label" }, "Headers"),
+							h("div", { className: "cpm-mcp-control" },
+								h(KeyValueEditor, {
+									kind: "header",
+									rows: authDialog.headersList,
+									bearer: authDialog.bearer,
+									onChange: (rows) => updateAuthDialog({ headersList: rows }),
+									onToggleSecret: (rows) => setAuthDialog((prev) => prev ? { ...prev, headersList: rows } : null),
+								}),
+							),
+						),
 					),
 
 					h("div", { className: "cpm-mcp-footer" },

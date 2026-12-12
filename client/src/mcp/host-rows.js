@@ -1,5 +1,5 @@
 	function useDshConnectors(ctx, showToast) {
-		const [{ rows, canImport }, setSnapshot] = useState({ rows: [], canImport: false });
+		const [rows, setRows] = useState([]);
 		const [busy, setBusy] = useState(new Set());
 		const pending = useRef(new Set());
 		const bridge = useRef(null);
@@ -10,7 +10,7 @@
 		useEffect(() => {
 			if (!ctx?.inject) return;
 			const controller = new AbortController();
-			const live = connectDsh(ctx, (rows, canImport) => setSnapshot({ rows, canImport }), () => api("/dsh-servers", { signal: controller.signal }),
+			const live = connectDsh(ctx, setRows, () => api("/dsh-servers", { signal: controller.signal }),
 				async (id, enabled, revision) => {
 					try {
 						const value = await api("/dsh-servers/toggle", {
@@ -64,8 +64,7 @@
 					(confirmation.displayTarget || "本地命令") + "，不经过沙箱。请只启用你信任的服务。",
 				confirmLabel: "确认启用", onConfirm: () => toggle(confirmation, true), onCancel: cancel,
 			}));
-		const getImportService = useCallback(() => bridge.current?.getImportService?.(), []);
-		return { rows, busy, toggle, dialog, getImportService, canImport,
+		return { rows, busy, toggle, dialog,
 			openSettings: row => bridge.current?.openSettings(row) };
 	}
 

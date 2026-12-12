@@ -54,7 +54,7 @@ Plugin cards show descriptions and installation states, with source tabs, search
 
 **MCP management**: The **Servers** list includes both DSH-native and Hub-managed servers. They keep independent settings. Edit a DSH server in DSH's Connectors page; edit a Hub server in Hub, where you can also switch individual tools on or off. Installed official connectors and plugin-provided servers are shown in separate sections.
 
-Hub's local (stdio) form accepts a working directory; leave it empty to use the existing default. The remote form accepts Bearer authentication or advanced OAuth. On DSH 0.3 profiles that enable the native Connectors service, use its Codex/Claude Code import from Hub to create **DSH-owned** servers. Import does not migrate existing Hub servers or copy credentials, headers, or environment variables. [DSH Connectors documentation](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-alpha.1/packages/experimental/client-ui-connectors/README.md).
+Hub supports an optional working directory for local (stdio) servers and Bearer authentication or advanced OAuth for remote servers. To import MCP servers from Codex or Claude Code, use the Connectors page in DSH 0.3. DSH manages the imported servers and Hub displays them in the server list. [DSH Connectors documentation](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-alpha.1/packages/experimental/client-ui-connectors/README.md).
 
 ![MCP servers, connectors, and tool management](assets/MCP.png)
 

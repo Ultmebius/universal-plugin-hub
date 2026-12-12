@@ -1,21 +1,28 @@
-	// Hub remains the owner of Hub rows. These controls translate to the existing
-	// Hub wire format; DSH-owned imports use the host's separate Remote below.
+	// Hub-owned servers store Bearer credentials in the Authorization header.
 	function mcpBearerHeader(headers) {
 		const entry = Object.entries(headers || {}).find(([key]) => key.toLowerCase() === "authorization");
 		const value = String(entry?.[1] ?? "").trim();
 		return /^Bearer\s+\S+$/i.test(value) && !hasUnresolvedVarPlaceholder(value) ? value : "";
 	}
 
-	function mcpBearerProblem(form) {
-		if (form.transport !== "http" || !form.bearer) return "";
-		if (form.headersList.some(item => item.value.trim() && (!item.key.trim() || item.key.trim().toLowerCase() === "authorization"))) {
-			return "Bearer 已生成 Authorization，请移除重复的请求头";
-		}
+	function mcpHeaderConflict(item) {
+		if (!item.value.trim()) return "";
+		const name = item.key.trim().toLowerCase();
+		if (!name) return "请填写请求头名称，令牌请填在 Bearer Token 中";
+		return name === "authorization" ? "Bearer Token 会自动添加 Authorization，请移除此行" : "";
+	}
+
+	function mcpBearerTokenProblem(form) {
 		if (!form.bearerToken.trim()) {
-			return form.savedBearerUrl && form.savedBearerUrl === form.url.trim() ? "" : "请输入 Bearer Token，修改 URL 后需重新输入";
+			return form.savedBearerUrl && form.savedBearerUrl === form.url.trim() ? "" : "请输入 Bearer Token";
 		}
 		const value = form.bearerToken.trim().replace(/^Bearer\s+/i, "");
 		return !value || /\s/.test(value) || /^Bearer$/i.test(value) ? "请输入有效的 Bearer Token" : "";
+	}
+
+	function mcpBearerProblem(form) {
+		return form.transport === "http" && form.bearer &&
+			(form.headersList.some(mcpHeaderConflict) || !!mcpBearerTokenProblem(form));
 	}
 
 	function mcpBearerPayload(form, pluginOwned) {
@@ -28,7 +35,9 @@
 	}
 
 	function McpAuthFields({ form, onChange, idPrefix }) {
-		const issue = mcpBearerProblem(form);
+		const issue = form.bearer && form.bearerToken.trim() && mcpBearerTokenProblem(form);
+		const placeholder = !form.savedBearerUrl ? "例如 sk-abc123，无需加 Bearer 前缀"
+			: form.savedBearerUrl === form.url.trim() ? "已保存，留空保持不变" : "URL 已更改，请重新输入令牌，无需加 Bearer 前缀";
 		return h(React.Fragment, null,
 			h("div", { className: "cpm-mcp-row" },
 				h("div", { className: "cpm-mcp-label" }, "Authentication"),
@@ -45,6 +54,9 @@
 							bearer: value === "bearer",
 							bearerToken: "",
 							oauth: value === "bearer" ? "none" : value,
+								// Only collapse on entry. A newly added blank row must stay editable.
+								...(value === "bearer" && !form.headersList.some(row => row.key.trim() || row.value.trim())
+									? { headersList: [] } : {}),
 						}),
 					}),
 				),
@@ -55,10 +67,10 @@
 					h("input", {
 						className: "cpm-mcp-input", type: "password", autoComplete: "off", spellCheck: false,
 						id: idPrefix + "-bearer", "aria-label": "Bearer Token", value: form.bearerToken,
-						placeholder: form.savedBearerUrl === form.url.trim() && form.savedBearerUrl ? "已保存，留空保持不变" : "只需填写令牌",
+						placeholder, "aria-invalid": !!issue,
 						onChange: (event) => onChange({ bearerToken: event.target.value }),
 					}),
-					issue && h("small", { role: "status", style: { color: "var(--cpm-muted)" } }, issue),
+					issue && h("small", { role: "alert", className: "cpm-mcp-inline-error" }, issue),
 				),
 			),
 			h(OauthFields, { form, onChange, idPrefix }),
@@ -86,17 +98,19 @@
 		const canShowRows = Array.isArray(args) && args.every(arg => typeof arg === "string" && !/[\r\n]/.test(arg));
 		const [asJson, setAsJson] = useState(() => !canShowRows);
 		const json = asJson || !canShowRows;
+		const firstEmpty = json ? -1 : args.indexOf("");
 		const write = (items) => onChange({ args: JSON.stringify(items) });
 		return h("div", { className: "cpm-mcp-row" },
 			h("div", { className: "cpm-mcp-label" }, "Arguments"),
 			h("div", { className: "cpm-mcp-control" },
 				json ? h("input", {
 					className: "cpm-mcp-input" + (error ? " is-invalid" : ""), "aria-label": "参数 JSON",
-					placeholder: '["arg1", "arg2"]', value,
+					placeholder: '["-y", "my server"]', value,
 					onChange: (e) => onChange({ args: e.target.value }),
 				}) : args.map((arg, index) => h("div", { key: index, className: "cpm-mcp-list-item" },
 					h("input", {
 						className: "cpm-mcp-input", value: arg, "aria-label": "参数 " + (index + 1),
+						placeholder: index === firstEmpty ? "每行一个参数，含空格也不用加引号" : "参数 " + (index + 1),
 						onChange: (e) => write(args.map((old, i) => i === index ? e.target.value : old)),
 					}),
 					h("button", {
