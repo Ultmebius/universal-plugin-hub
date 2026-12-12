@@ -202,7 +202,7 @@
 			const url = owner === "user-mcp"
 				? `/mcps/${encodeURIComponent(connectorName)}/tools`
 				: `/plugins/${encodeURIComponent(owner)}/connectors/${encodeURIComponent(connectorName)}/tools`;
-			const res = await api(url + (forceFresh ? "?fresh=1" : ""));
+			const res = await api(url + (forceFresh ? "?fresh=1" : ""), options?.signal ? { signal: options.signal } : undefined);
 			if (isStaleReq()) {
 				return { ok: false, stale: false, superseded: true, error: null, tools: [], disabledTools: [] };
 			}

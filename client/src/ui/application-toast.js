@@ -1,3 +1,10 @@
+	function formatHubError(err) {
+		if (!err) return "操作失败";
+		let msg = String(err.message || err).replace(/^Error:\s*/i, "").trim();
+		if (msg.length > 50) msg = msg.slice(0, 48) + "…";
+		return msg;
+	}
+
 	// A persisted change and a live one are different outcomes. The write answers
 	// `scheduled` with a token because applying it can restart this plugin, so
 	// the real result is read back from /apply-status instead of being assumed.
