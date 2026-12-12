@@ -1,4 +1,4 @@
-import { resolveOptionalService, type DshContext } from './services.js'
+import { resolveHostService, type DshContext } from './services.js'
 
 interface ApplicationStatus {
   application: 'idle' | 'pending' | 'applied' | 'restart-required' | 'failed'
@@ -75,7 +75,7 @@ export function createProfileApplicator(ctx: DshContext) {
       try {
         // Resolve inside the try: a throwing service lookup must become a
         // reported failure, not a rejection that strands the status.
-        const hmr = resolveOptionalService(ctx?.root, 'hmr') || resolveOptionalService(ctx, 'hmr')
+        const hmr = resolveHostService(ctx, 'hmr')
         if (!hmr || typeof hmr.reconcileProfile !== 'function') {
           return { application: 'restart-required', restartReason: 'no-hmr', token: pending.token }
         }

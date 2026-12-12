@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import semver from 'semver'
 import { findDshMainNodeModules } from './lsp.js'
-import { resolveOptionalService } from './services.js'
+import { resolveHostService, resolveOptionalService } from './services.js'
 
 // Scope objects are opaque; constructing one with a second copy of the
 // package would leave agent-scoped switches disconnected from the host.
@@ -16,10 +16,11 @@ export function loadHostScope() {
 export function resolveRuntimeDshVersion(ctx, hostCtx, fallbackURL) {
   const pluginPackages =
     resolveOptionalService(hostCtx, 'pluginPackages') ||
-    resolveOptionalService(ctx?.root, 'pluginPackages') ||
-    resolveOptionalService(ctx, 'pluginPackages')
+    resolveHostService(ctx, 'pluginPackages')
   if (pluginPackages && typeof pluginPackages.packageOf === 'function') {
-    const anchor = hostCtx?.profileContext?.installAnchor || hostCtx?.profileContext?.patchPath
+    const profile = resolveOptionalService(hostCtx, 'profileContext')
+      ?? (hostCtx && Object.getOwnPropertyDescriptor(hostCtx, 'profileContext')?.value)
+    const anchor = profile?.installAnchor || profile?.patchPath
     const parentURL = anchor ? pathToFileURL(anchor).href : fallbackURL
     for (const pkgName of ['@deepseek-ai/dsh-app-boot', '@deepseek-ai/dsh-session', '@deepseek-ai/dsh']) {
       try {
