@@ -335,8 +335,9 @@ test('DSH Hub import formats', async (t) => {
     })
     await t.test('upload dialog routes dropped local paths and Git URLs, then returns to upload', async () => {
       const client = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
-      const start = client.indexOf('function AddSourceDialog(')
-      const end = client.indexOf('function AddMcpDialog(', start)
+      // Load the exact source fragment. Adjacent compiled fragments are not part
+      // of this component and can change as dialogs gain helper modules.
+      const sourceDialog = readFileSync(new URL('../client/src/dialogs/add-source.js', import.meta.url), 'utf8')
       const state = []
       const requests = []
       let cursor = 0
@@ -355,7 +356,7 @@ test('DSH Hub import formats', async (t) => {
       }
       const dismissStart = client.indexOf('function backdropDismissProps(')
       const dismissEnd = client.indexOf('// ────────────────────────────── Modern Install Dialog', dismissStart)
-      const Dialog = vm.runInNewContext(client.slice(dismissStart, dismissEnd) + `\n(${client.slice(start, end)}\n)`, context)
+      const Dialog = vm.runInNewContext(client.slice(dismissStart, dismissEnd) + `\n${sourceDialog}\nAddSourceDialog`, context)
       const props = { initialPhase: 'upload', onCancel() {}, onAdded() {}, showToast(title, detail) { throw new Error(`${title}: ${detail}`) } }
       const render = () => { cursor = 0; return Dialog(props) }
       const all = (node) => typeof node === 'object' ? [node, ...node.children.flatMap(all)] : []
