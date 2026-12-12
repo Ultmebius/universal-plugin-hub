@@ -1,7 +1,7 @@
 /**
  * Run from a clean development checkout with the release dependencies.
- * Keep the warm-route wall-time gate away from the I/O-heavy parallel tests.
- * Neither stage may fail: no test retries, source rewrites or relaxed budget.
+ * Keep the wall-time gates away from the I/O-heavy parallel tests.
+ * Every stage must pass: no test retries, source rewrites or relaxed budget.
  */
 import { spawnSync } from 'node:child_process'
 import { readdirSync } from 'node:fs'
@@ -11,7 +11,11 @@ import { fileURLToPath } from 'node:url'
 const dir = dirname(fileURLToPath(import.meta.url))
 const all = readdirSync(dir).filter(file => file.endsWith('.test.mjs')).sort()
 const icons = 'icon-performance.test.mjs'
-if (!all.includes(icons) || all.length < 2) throw new Error('Expected the release test suite and the icon benchmark')
+const locking = 'plugin-lifecycle-locking.test.mjs'
+const isolatedFiles = [icons, ...(process.platform === 'win32' ? [locking] : [])]
+if (!isolatedFiles.every(file => all.includes(file)) || all.length <= isolatedFiles.length) {
+  throw new Error('Expected the release test suite and the wall-time gates')
+}
 
 function run(files, isolated) {
   const args = ['--test', ...files.map(file => join(dir, file))]
@@ -27,5 +31,9 @@ function run(files, isolated) {
 
 console.log('Release stage 1: isolated icon tests (500 ms wall-time gate)')
 run([icons], true)
-console.log('Release stage 2: all remaining tests')
-run(all.filter(file => file !== icons), false)
+if (isolatedFiles.includes(locking)) {
+  console.log('Release stage 2: isolated Windows lifecycle tests (150 ms lock fast-fail gate)')
+  run([locking], false)
+}
+console.log('Release stage 3: all remaining tests')
+run(all.filter(file => !isolatedFiles.includes(file)), false)
