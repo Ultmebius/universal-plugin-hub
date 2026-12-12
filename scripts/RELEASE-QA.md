@@ -15,7 +15,7 @@ npm pack
 
 The runner invokes **every** test file once. Stage 1 runs the icon suite on its own,
 including the original 500 ms wall-clock budget for 200 warm requests. Avoid other
-heavy jobs on the same machine for this stage. Stage 2 runs all remaining suites.
+heavy jobs on the same machine during the timing checks. On Windows, stage 2 isolates the lifecycle suite with the existing 150 ms active-lock fast-fail gate. Stage 3 runs all remaining suites.
 Record both summaries and require exit 0. Ordinary parallel runs also check that
 each of the 200 responses reuses the same bytes, that the LRU does not grow, that
 sibling previews are not materialized, and that the CPU budget is met. A parallel
