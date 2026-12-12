@@ -11,21 +11,20 @@ import { syncAllInstalledSkillsToDsh, toolCallIconGroups, migrateLegacyHookBridg
 import { installProfilePackages, hasHostPackagesInstalled, findDshMainNodeModules, resolveHostPackageRoot, LSP_HOST_PACKAGES } from './host/lsp.js'
 import { attachPluginHooksRuntime } from './hooks.js'
 import { createSkillsManager } from './skills.js'
-import { sweepTrash, resolveOptionalService } from './store.js'
+import { sweepTrash } from './store.js'
+import { resolveOptionalService, bindHostIntegrations } from './host/services.js'
+import { loadHostScope, resolveRuntimeDshVersion } from './host/runtime.js'
 import { restoreUploadedSkills } from './skill-uploads.js'
 import { removeDuplicateLocalMarketTabs } from './local.js'
-import { createProfileApplicator } from './runtime.js'
+import { createProfileApplicator } from './host/hmr.js'
 import {
   attachAtPluginsAgentHook,
   attachAtPluginsSessionTitleHook,
   atPluginsBootPayload,
   invalidateAtPluginsCache,
 } from './at-plugins.js'
-import { createRequire } from 'node:module'
 import { realpathSync } from 'node:fs'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
-import semver from 'semver'
 
 export const name = 'universal-plugin-hub'
 
@@ -49,35 +48,14 @@ export function apply(ctx) {
     return run
   }
 
-  function resolveRuntimeDshVersion(hostCtx) {
-    const pluginPackages =
-      resolveOptionalService(hostCtx, 'pluginPackages') ||
-      resolveOptionalService(ctx?.root, 'pluginPackages') ||
-      resolveOptionalService(ctx, 'pluginPackages')
-    if (pluginPackages && typeof pluginPackages.packageOf === 'function') {
-      const anchor = hostCtx?.profileContext?.installAnchor || hostCtx?.profileContext?.patchPath
-      const parentURL = anchor ? pathToFileURL(anchor).href : import.meta.url
-      for (const pkgName of ['@deepseek-ai/dsh-app-boot', '@deepseek-ai/dsh-session', '@deepseek-ai/dsh']) {
-        try {
-          const pkg = pluginPackages.packageOf(pkgName, parentURL)
-          if (typeof pkg?.version === 'string' && semver.valid(pkg.version.trim())) {
-            return pkg.version.trim()
-          }
-        } catch {}
-      }
-    }
-    ctx.logger?.debug?.('[universal-plugin-hub] unable to resolve live DSH version from pluginPackages; falling back to local install metadata')
-    return undefined
-  }
-
   async function ensureHostPackages(packages) {
     const list = Array.from(new Set((packages || []).filter((n) => typeof n === 'string' && n.trim())))
-    const dshVersion = liveDshVersion ?? resolveRuntimeDshVersion(profileHostCtx || ctx)
+    const dshVersion = liveDshVersion ?? resolveRuntimeDshVersion(ctx, profileHostCtx || ctx, import.meta.url)
     if (list.length === 0 || hasHostPackagesInstalled(list, undefined, dshVersion)) {
       return { ok: true, installed: [] }
     }
     return enqueueProvisioning(async () => {
-      const currentDshVersion = liveDshVersion ?? resolveRuntimeDshVersion(profileHostCtx || ctx)
+      const currentDshVersion = liveDshVersion ?? resolveRuntimeDshVersion(ctx, profileHostCtx || ctx, import.meta.url)
       const missing = list.filter((name) => !hasHostPackagesInstalled([name], undefined, currentDshVersion))
       if (missing.length === 0) return { ok: true, installed: [] }
       try {
@@ -100,7 +78,7 @@ export function apply(ctx) {
     profileHostCtx = hostCtx
     const name = hostCtx.profileContext?.name
     if (typeof name === 'string' && name.trim()) process.env.DSH_PROFILE = name.trim()
-    liveDshVersion = resolveRuntimeDshVersion(hostCtx)
+    liveDshVersion = resolveRuntimeDshVersion(ctx, hostCtx, import.meta.url)
     const startupLspIds = readCordisPatch()
       .flatMap(block => Array.isArray(block?.insert) ? block.insert : [])
       .filter(entry => typeof entry?.id === 'string' && entry.disabled !== true && LSP_HOST_PACKAGES.includes(entry.name))
@@ -173,32 +151,9 @@ export function apply(ctx) {
   // Exposed only so a test can await the detached provisioning.
   apply.provisioned = () => provisioned
   const skills = createSkillsManager()
-  ctx.inject(['skills'], (hostCtx) => {
-    hostCtx.effect(() => skills.attach(hostCtx.skills, () => {
-      hostCtx.emit('plugin-manager/changed')
-    }), 'universal-plugin-hub: skills provider')
-  })
-  ctx.inject(['skills', 'agents'], (hostCtx) => {
-    // Borrow DSH's own scope module so its opaque scope identity is shared.
-    // A profile that cannot resolve it only loses the *scoped* half of the
-    // skill switches; throwing here would take the whole plugin down with it,
-    // so degrade to the global provider and say so once.
-    let createScope = null
-    try {
-      const main = findDshMainNodeModules()
-      if (!main) throw new Error('无法定位 DSH 原生 node_modules')
-      createScope = createRequire(join(main, '.universal-plugin-hub-resolve.cjs'))('@deepseek-ai/dsh-scope').createScope
-    } catch (err) {
-      ctx.logger?.warn?.(`[universal-plugin-hub] scoped skill switches unavailable: ${err.message}`)
-    }
-    hostCtx.effect(() => skills.attachAgents(hostCtx, createScope), 'universal-plugin-hub: scoped skill switches')
-  })
-  ctx.inject(['agents'], (hostCtx) => {
-    hostCtx.effect(() => attachAtPluginsAgentHook(hostCtx), 'universal-plugin-hub: @ plugins routing')
-    hostCtx.effect(() => attachPluginHooksRuntime(hostCtx), 'universal-plugin-hub: native plugin hooks')
-  })
-  ctx.inject(['sessions'], (hostCtx) => {
-    hostCtx.effect(() => attachAtPluginsSessionTitleHook(hostCtx), 'universal-plugin-hub: @ plugins session title')
+  bindHostIntegrations(ctx, {
+    skills, loadScope: loadHostScope, attachAtPluginsAgentHook,
+    attachPluginHooksRuntime, attachAtPluginsSessionTitleHook,
   })
   ctx.inject(['webServer'], (hostCtx) => {
     hostCtx.effect(() => {

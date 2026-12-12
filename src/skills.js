@@ -1,9 +1,10 @@
+import { resolveOptionalService } from './host/services.js'
 import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync, watch } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { load as parseYaml } from 'js-yaml'
-import { readState, writeState, dshSkillsDir, installedDir, resolveOptionalService } from './store.js'
+import { readState, writeState, dshSkillsDir, installedDir } from './store.js'
 import { isUploadedSkillTarget, uploadedSkillRecord } from './skill-uploads.js'
 import { formatDisplayName } from './parser.js'
 

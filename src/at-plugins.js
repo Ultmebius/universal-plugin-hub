@@ -7,11 +7,12 @@
  * and icons, and injects a compact Codex-style capability notice on `agent/pre-step`
  * so the model selectively loads only relevant skills via the native `skill` tool.
  */
+import { resolveOptionalService } from './host/services.js'
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { basename, dirname, isAbsolute, join } from 'node:path'
-import { dshHome, dshSkillsDir, installedDir, isSameOrInsidePath, readState, resolveOptionalService, statePath, stateRevision } from './store.js'
+import { dshHome, dshSkillsDir, installedDir, isSameOrInsidePath, readState, statePath, stateRevision } from './store.js'
 import {
   formatDisplayName,
   listAgents,
