@@ -213,7 +213,7 @@
 				const url = owner === "user-mcp"
 					? `/mcps/${encodeURIComponent(connectorName)}/tools/toggle`
 					: `/plugins/${encodeURIComponent(owner)}/connectors/${encodeURIComponent(connectorName)}/tools/toggle`;
-				const res = await api(url, { method: "POST", body: JSON.stringify({ toolName, enabled: willBeEnabled }) });
+				const res = await api(url, { method: "POST", json: { toolName, enabled: willBeEnabled } });
 				if (res && Array.isArray(res.disabledTools)) {
 					saveMcpToolsCache(key, { tools: currTools, disabledTools: res.disabledTools });
 					setGlobalToolData((prev) => ({ ...prev, [key]: { ...(prev[key] || {}), disabledTools: res.disabledTools } }));
@@ -249,7 +249,7 @@
 						? "/mcps/toggle"
 						: `/plugins/${encodeURIComponent(owner)}/connectors/${encodeURIComponent(name)}/toggle`;
 					const payload = canEdit ? { name, enabled: nextEnabled } : { enabled: nextEnabled };
-					const res = await api(url, { method: "POST", body: JSON.stringify(payload) });
+					const res = await api(url, { method: "POST", json: payload });
 					if (res && res.ok === false) {
 						setOptimisticMcp(prev => { const n = { ...prev }; delete n[key]; return n; });
 						if (res.authExpired) {

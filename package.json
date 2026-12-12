@@ -50,7 +50,7 @@
   "scripts": {
     "build:client": "node scripts/build-client.mjs",
     "check:client": "node scripts/build-client.mjs --check",
-    "check:types": "tsc --noEmit --strict --skipLibCheck --target es2022 --module none client/src/mcp/dsh.ts",
+    "check:types": "tsc --noEmit --strict --skipLibCheck --target es2022 --module none --allowJs --checkJs client/src/mcp/dsh.ts client/src/api-contract.ts client/src/api.js scripts/api-contract.types.ts",
     "build:ecosystems": "node scripts/build-ecosystems.mjs",
     "check:ecosystems": "node scripts/build-ecosystems.mjs --check",
     "check:types:host": "tsc --noEmit --strict --skipLibCheck --target es2022 --module node16 src/ecosystems/plugin.ts src/host/lsp.d.ts src/host/services.ts src/host/hmr.ts",

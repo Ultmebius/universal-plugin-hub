@@ -57,6 +57,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 
 	// @include ui/theme.js
 
+	// @include api-contract.ts
 	// @include api.js
 
 	// @include market/search.js
