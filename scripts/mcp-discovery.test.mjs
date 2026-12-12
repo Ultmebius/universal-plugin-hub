@@ -57,10 +57,11 @@ test('both UI loaders keep cached counts during navigation and show progress for
     const key = name === 'loadGlobalTools' ? 'p::c' : 'c'
     let state = {}, fail = false
     const requests = [], cache = { 'p::c': { tools: [{ name: 'previous' }], disabledTools: ['previous'] } }
-    const context = { record: { name: 'p' }, GLOBAL_MCP_TOOLS_CACHE: cache, useCallback: fn => fn,
+    const context = { readsRef: { current: new AbortController() }, record: { name: 'p' }, GLOBAL_MCP_TOOLS_CACHE: cache, useCallback: fn => fn,
       setGlobalToolData: fn => { state = fn(state) }, setConnectorToolsData: fn => { state = fn(state) },
       saveMcpToolsCache: (key, value) => { cache[key] = value },
-      api: async url => {
+      api: async (url, options) => {
+        if (name === 'loadGlobalTools') assert.equal(options.signal, context.readsRef.current.signal)
         requests.push(url)
         if (fail) throw new Error('Network reset')
         return { ok: true, tools: [{ name: 'previous' }], disabledTools: [] }
