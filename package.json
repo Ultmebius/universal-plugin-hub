@@ -53,7 +53,7 @@
     "check:types": "tsc --noEmit --strict --skipLibCheck --target es2022 --module none client/src/mcp/dsh.ts",
     "build:ecosystems": "node scripts/build-ecosystems.mjs",
     "check:ecosystems": "node scripts/build-ecosystems.mjs --check",
-    "check:types:host": "tsc --noEmit --strict --skipLibCheck --target es2022 --module node16 src/ecosystems/plugin.ts src/host/lsp.d.ts",
+    "check:types:host": "tsc --noEmit --strict --skipLibCheck --target es2022 --module node16 src/ecosystems/plugin.ts src/host/lsp.d.ts src/host/services.ts src/host/hmr.ts",
     "prepack": "node scripts/build-client.mjs --check && node scripts/build-ecosystems.mjs --check"
   },
   "dsh": {

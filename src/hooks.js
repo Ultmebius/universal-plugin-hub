@@ -6,13 +6,14 @@
  * with hot-reload cache invalidation, unconfined `ctx.shell` / Git Bash / exec-form `args`,
  * and full Claude Code v2.1+ event/field fidelity.
  */
+import { resolveOptionalService } from './host/services.js'
 import { spawn as nodeSpawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
-import { compiledHooksPath, dshHome, installedDir, pluginDataDir, readState, resolveOptionalService, statePath, stateRevision } from './store.js'
+import { compiledHooksPath, dshHome, installedDir, pluginDataDir, readState, statePath, stateRevision } from './store.js'
 import { canonicalizeHookEventName, compileResolvedHooks, readPluginManifest } from './parser.js'
 import { findDshMainNodeModules } from './host/lsp.js'
 
