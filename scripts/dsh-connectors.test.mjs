@@ -106,6 +106,191 @@ function fixture() {
 }
 const settle=()=>new Promise(resolve=>setImmediate(resolve))
 const demo={available:true,revision:'rev-1',servers:[{id:'row',name:'docs',state:'off',raw:{transport:'stdio',command:'node'}}]}
+test('expressions, mixed templates, absent serverName and inherited switches are read-only, including a fresh direct request', async () => {
+  const {fallbackServers,toggleFallbackServer}=await import('../src/host/connectors.js')
+  const base={serverName:'example',transport:'streamable-http',url:'https://example.org/'}
+  const variants=[
+    {headers:{phase:{__jsExpr:'2 + 2'}}},
+    {custom:[null,{nested:[{__jsExpr:'nested'}]}]},
+    {headers:{test:'${credential:EXAMPLE}-${unsafe}'}},
+    {serverName:undefined},
+    {transport:'stdio',command:''},
+    {headers:{Authorization:'Bearer ${credential:EXAMPLE}'}},
+  ]
+  const config=variants.map((extra,i)=>({inserted:true,entry:{id:'entry'+i,disabled:true,
+    options:{id:'id'+i,name:'@deepseek-ai/dsh-mcp-manager/server',config:{...base,...extra}}}}))
+  const calls=[]
+  const ctx={get:k=>({pluginManager:{setPluginEnabled:async(...args)=>{calls.push(args);return {application:'applied'}}},
+    configEditor:{configuration:()=>config}})[k]}
+  const before=fallbackServers(ctx)
+  assert.deepEqual(before.servers.map(r=>!!r.writable),[false,false,false,false,false,true])
+  assert.doesNotMatch(JSON.stringify(before),/EXAMPLE|phase|__jsExpr|nested/)
+  for(const row of before.servers.slice(0,-1)){
+    await assert.rejects(toggleFallbackServer(ctx,{id:row.id,enabled:true,revision:before.revision}),/不支持/)
+  }
+  assert.equal(calls.length,0)
+  const safe=before.servers.at(-1)
+  await toggleFallbackServer(ctx,{id:safe.id,enabled:true,revision:before.revision})
+  assert.deepEqual(calls,[['entry5',true]])
+  config.at(-1).entry.options.config.headers={phase:{__jsExpr:'2 + 2'}}
+  await assert.rejects(toggleFallbackServer(ctx,{id:safe.id,enabled:true,revision:before.revision}),/变更/)
+  assert.equal(calls.length,1)
+})
+test('native OAuth accounts use their key, retain only display state and distinguish missing, expired and pending grants', async () => {
+  const f=fixture()
+  const ui={}
+  vm.runInNewContext(read('client/src/mcp/host-rows.js'),ui)
+  const server={id:'test',name:'docs',state:'on',raw:{transport:'streamable-http',url:'https://h/a?PRIVATE',oauth:{clientId:'PRIVATE'}}}
+  const emit=(row)=>f.streams.connectors.emit({...demo,servers:[row]})
+  const status=(reason,phase)=>f.streams.mcpManager.emit([{name:'docs',configured:true,status:{state:'waiting-authorization',reason,lastError:'PRIVATE'},
+    authorization:{phase,authorizationUrl:'PRIVATE'}}])
+  const account=phase=>f.streams.connectorAccounts.emit({accounts:[{key:'mcp:other',display:{phase:'connected'}},
+    {key:'mcp:docs',display:{phase},operation:{authorizationUrl:'PRIVATE'}}]})
+  const current=()=>f.last().find(r=>r.entryId==='test')
+  try {
+    emit(server)
+    status('missing','waiting-browser')
+    account('connecting')
+    await settle()
+    assert.equal(current().authState,'connecting')
+    assert.equal(ui.dshStatus(current()),'登录中')
+    assert.equal(current().authKind,'oauth')
+    for (const [reason,text] of [['expired',/过期/],['rejected',/拒绝/],['scope',/权限/],['binding',/重新登录/],['missing',/需要登录/]]) {
+      status(reason,'failed')
+      account('disconnected')
+      await settle()
+      assert.match(ui.dshStatus(current()),text)
+    }
+    account('connected')
+    f.streams.mcpManager.emit([{name:'docs',configured:true,status:{state:'connected',toolCount:7}}])
+    await settle()
+    assert.equal(current().authState,'connected')
+    assert.match(ui.dshStatus(current()),/7 个工具/)
+    emit({...server,raw:{...server.raw,oauth:undefined,headers:{Authorization:'Bearer PRIVATE'}}})
+    await settle()
+    assert.equal(current().authKind,'token')
+    assert.equal(current().authState,undefined)
+    emit({...server,state:'off'})
+    await settle()
+    assert.equal(current().authState,undefined)
+    assert.equal(ui.dshStatus(current()),'已停用')
+    assert.doesNotMatch(JSON.stringify(f.states),/PRIVATE/)
+  } finally { f.live.dispose() }
+})
+test('native switch distinguishes saved-for-restart, higher layer override, capability absence and opaque failures',async()=>{
+  const f=fixture()
+  try {
+    f.streams.connectors.emit(demo)
+    await settle()
+    const row=f.last()[1]
+    const reject=message=>{f.remote.connectors.setServerEnabled=async()=>({ok:false,error:{code:'connectors/refused',message}})}
+    reject('the switch is saved and takes effect after DSH restarts')
+    assert.equal(await f.live.toggle(row,true),'restart-required')
+    assert.equal(f.last()[1].enabled,false)
+    reject('custom MCP servers need the profile configuration editor, the plugin manager, credentials, and the MCP manager')
+    await assert.rejects(f.live.toggle(row,true),/缺少|不可用/)
+    reject('PRIVATE')
+    await assert.rejects(f.live.toggle(row,true),err=>!err.message.includes('PRIVATE')&&/未能/.test(err.message))
+    reject('a home patch or command-line overlay decides whether this server is on')
+    await assert.rejects(f.live.toggle(row,true),/全局配置|上层配置/)
+    assert.equal(f.last()[1].canToggle,false)
+    assert.equal(f.last()[1].readOnly,'overridden')
+    f.streams.connectors.emit({...demo,revision:'updated'})
+    await settle()
+    assert.equal(f.last()[1].canToggle,true)
+    f.remote.pluginManager.setBundleEnabled=async()=>({ok:true,value:{application:'overridden'}})
+    await assert.rejects(f.live.toggle(f.last()[0],true),/全局配置|上层配置/)
+    assert.equal(f.last()[0].canToggle,false)
+    f.remote.pluginManager.listBundles=async()=>({ok:true,value:[{name:'@deepseek-ai/dsh-notion',installed:true,enabled:true,readOnlyReason:'unaddressable'}]})
+    await f.live.refresh()
+    assert.equal(f.last()[0].canToggle,false)
+  } finally { f.live.dispose() }
+})
+test('native import capability requires an available server stream and leaves with its owning service',async()=>{
+  const f=fixture()
+  assert.equal(f.live.getImportService(),undefined)
+  f.remote.connectors.scanImports=()=>{throw new Error('must not scan by itself')}
+  f.streams.connectors.emit(demo)
+  await settle()
+  assert.equal(f.live.getImportService(),undefined)
+  f.remote.connectors.importServers=()=>{throw new Error('must not import by itself')}
+  assert.equal(f.live.getImportService(),f.remote.connectors)
+  f.streams.connectors.emit({available:false})
+  await settle()
+  assert.equal(f.live.getImportService(),undefined)
+  f.streams.connectors.emit(demo)
+  await settle()
+  f.live.dispose()
+  assert.equal(f.live.getImportService(),undefined)
+})
+test('an explicit native probe never runs on refresh or on unconfirmed local commands and aborts with its owner',async()=>{
+  const f=fixture()
+  const calls=[]
+  f.remote.mcpManager.probe=async(name,signal)=>{
+    calls.push([name,signal])
+    return {ok:true,value:{ok:true,toolNames:['private-tool'],truncated:false,closeConfirmed:true}}
+  }
+  f.streams.connectors.emit({...demo,servers:[{...demo.servers[0],state:'on'}]})
+  f.streams.mcpManager.emit([{name:'docs',configured:true,status:{state:'connected',toolCount:1}}])
+  await settle()
+  await f.live.refresh()
+  const row=f.last().find(r=>r.entryId)
+  await assert.rejects(f.live.probe(row),/无法测试/)
+  assert.equal(calls.length,0)
+  const result=await f.live.probe(row,true)
+  assert.equal(result.toolCount,1)
+  assert.equal(result.truncated,false)
+  assert.doesNotMatch(JSON.stringify(result),/private-tool/)
+  assert.equal(calls[0][0],'docs')
+  f.remote.mcpManager.probe=(_,signal)=>new Promise(resolve=>{
+    signal.addEventListener('abort',()=>resolve({ok:false,error:{message:'PRIVATE'}}),{once:true})
+  })
+  const pending=f.live.probe(row,true)
+  f.live.dispose()
+  await assert.rejects(pending,err=>!err.message.includes('PRIVATE')&&/未完成/.test(err.message))
+})
+test('thrown native timeouts trigger a readback and cannot publish secrets or authorize an older fallback row',async()=>{
+  const f=fixture()
+  try {
+    f.streams.connectors.emit(demo)
+    await settle()
+    const original=f.last()[1]
+    f.remote.connectors.setServerEnabled=async()=>{throw new Error('timeout: PRIVATE')}
+    await assert.rejects(f.live.toggle(original,true),err=>/确认/.test(err.message)&&!err.message.includes('PRIVATE'))
+    assert.equal(f.streams.connectors.restarted,true)
+    f.setFallback({...demo,servers:[{...demo.servers[0],writable:true}]})
+    f.streams.connectors.emit({available:false})
+    await settle()
+    const fallback=f.last()[1]
+    assert.equal(fallback.fallbackWritable,true)
+    await assert.rejects(f.live.toggle(original,true),/变更/)
+    f.streams.connectors.emit(demo)
+    await settle()
+    await assert.rejects(f.live.toggle(fallback,true),/变更/)
+    assert.deepEqual(f.calls,[])
+  } finally {f.live.dispose()}
+})
+test('two queued 0.3 fallback writes use host id and enable bit only; the next writer re-reads newer edits',async()=>{
+  const {fallbackServers,toggleFallbackServer}=await import('../src/host/connectors.js')
+  const config={serverName:'docs',transport:'streamable-http',url:'https://example.org/old'}
+  const entry={id:'opaque',disabled:true,options:{id:'public',name:'@deepseek-ai/dsh-mcp-manager/server',config}}
+  const calls=[]
+  const services={configEditor:{configuration:()=>[{entry,inserted:true}]},
+    pluginManager:{setPluginEnabled:async(...args)=>{
+      calls.push(args)
+      config.url='https://example.org/new'
+      return {application:'restart-required'}
+    }}}
+  const ctx={get:k=>services[k]}
+  const before=fallbackServers(ctx)
+  const request={id:'public',enabled:true,revision:before.revision}
+  const first=toggleFallbackServer(ctx,request)
+  const second=toggleFallbackServer(ctx,request)
+  assert.equal((await first).application,'restart-required')
+  await assert.rejects(second,/变更/)
+  assert.deepEqual(calls,[['opaque',true]])
+  assert.equal(config.url,'https://example.org/new')
+})
 test('native watches follow edits, toggles and deletes, release all scopes',async()=>{
   const f=fixture()
   await settle()

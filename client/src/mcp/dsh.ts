@@ -6,12 +6,13 @@ const dshPackages: Record<string, string> = {
   '@deepseek-ai/dsh-linear': 'Linear',
 }
 
-type DshBundle = { name: string, installed: boolean, enabled: boolean, error?: unknown, rows?: { entryId?: string }[] }
-type DshAccount = { packageName?: string, display: { phase: string } }
-type DshStatus = { name: string, configured: boolean, status: { state: string, toolCount?: number } }
+type DshBundle = { name: string, installed: boolean, enabled: boolean, readOnlyReason?:string, error?: unknown, rows?: { entryId?: string }[] }
+type DshAuth = 'oauth' | 'token' | 'headers' | 'none'
+type DshAccount = { key?: string, packageName?: string, display: { phase: string, failure?: unknown } }
+type DshStatus = { name: string, configured: boolean, status: { state: string, toolCount?: number, reason?: string }, authorization?: { phase?: string } }
 type DshServer = {
-  id: string, name: string, state: 'on' | 'off' | 'failed', writable?: boolean, legacy?: boolean,
-  raw?: { transport?: string, url?: string, command?: string }
+  id: string, name: string, state: 'on' | 'off' | 'failed', writable?: boolean, legacy?: boolean, inherited?: boolean,
+  raw?: { transport?: string, url?: string, command?: string, authKind?: DshAuth, oauth?: unknown, headers?: Record<string,unknown> }
 }
 type DshList = { available: boolean, servers: DshServer[], revision: string }
 type DshSnapshot = {
@@ -22,22 +23,52 @@ type DshRow = {
   key: string, source: 'dsh-official' | 'dsh-custom', name: string,
   enabled: boolean, canToggle: boolean, canOpenSettings?: boolean, entryId?: string, packageName?: string,
   revision?: string, transport?: string, displayTarget?: string, fallbackWritable?: boolean,
-  connectionState: string, authState?: string, toolCount?: number
+  connectionState: string, authState?: string, authKind?: DshAuth, authReason?: string, toolCount?: number,
+  readOnly?: 'unknown' | 'unavailable' | 'inherited' | 'overridden', legacy?:boolean
+}
+
+function dshAuthKind(raw:NonNullable<DshServer['raw']>):DshAuth {
+  if (raw.oauth != null) return 'oauth'
+  const headers = Object.entries(raw.headers || {})
+  if (headers.some(([k,v]) => k.toLowerCase()==='authorization' && typeof v==='string' && /^Bearer\s/i.test(v))) return 'token'
+  if (headers.length) return 'headers'
+  // Only propagate the classification from a pre-sanitized fallback or stream.
+  return raw.authKind==='oauth' || raw.authKind==='token' || raw.authKind==='headers' ? raw.authKind : 'none'
 }
 
 // Strip secrets immediately. A URL can contain a token in any of its path,
 // query, credentials or fragment. No raw configuration enters React state.
-function dshServerSummary({ id, name, state, raw, writable, legacy }: DshServer): DshServer {
+function dshServerSummary({ id, name, state, raw, writable, legacy, inherited }: DshServer): DshServer {
   let safe: DshServer['raw']
   if (raw?.transport === 'stdio' && typeof raw.command === 'string') {
     safe = { transport: 'stdio', command: raw.command.split(/[\\/]/).pop()?.split(/\s/)[0] }
   } else if (raw?.transport === 'streamable-http' && typeof raw.url === 'string') {
     try {
       const url = new URL(raw.url)
-      if (/^https?:$/.test(url.protocol)) safe = { transport: 'streamable-http', url: url.origin }
+      if (/^https?:$/.test(url.protocol)) safe = { transport: 'streamable-http', url: url.origin, authKind: dshAuthKind(raw) }
     } catch { /* malformed rows stay visible */ }
   }
-  return { id, name, state, raw: safe, writable: writable === true, legacy: legacy === true }
+  return { id, name, state, raw: safe, writable: writable === true, legacy: legacy === true, inherited: inherited === true }
+}
+
+function dshCustomAuth(server:DshServer, current?:DshStatus, account?:DshAccount):Pick<DshRow,'authState'|'authReason'> {
+  if (server.state !== 'on') return {}
+  const live = current?.status
+  const waiting = live?.state === 'waiting-authorization'
+  const oauth = server.raw?.authKind === 'oauth'
+  // Only an active OAuth row has a connector.account. An account is not
+  // evidence that its row still uses OAuth after the configuration changed.
+  if (!oauth && !(waiting && !server.raw)) return {}
+  const phase = account?.display.phase
+  if (phase === 'connecting' || (!phase && ['starting','waiting-browser','exchanging','committing'].includes(current?.authorization?.phase ?? ''))) {
+    return {authState:'connecting'}
+  }
+  if (phase === 'checking' || phase === 'unavailable') return {authState:phase}
+  if (waiting || phase === 'disconnected') {
+    const reason = waiting && ['expired','binding','rejected','scope','missing'].includes(live.reason ?? '') ? live.reason : undefined
+    return {authState:'disconnected', authReason:reason || (account?.display.failure ? 'failed' : undefined)}
+  }
+  return phase === 'connected' ? {authState:'connected'} : {}
 }
 
 function dshRows(snapshot: DshSnapshot): DshRow[] {
@@ -50,21 +81,26 @@ function dshRows(snapshot: DshSnapshot): DshRow[] {
     const account = snapshot.accounts.find(a => a.packageName === bundle.name)
     rows.push({
       source: 'dsh-official', key: 'dsh-official:' + bundle.name, packageName: bundle.name,
-      name: dshPackages[bundle.name], enabled, canToggle: true,
+      name: dshPackages[bundle.name], enabled, canToggle: !bundle.readOnlyReason,
       connectionState: !enabled ? 'disabled' : bundle.error ? 'failed' : 'enabled',
       authState: enabled ? account?.display.phase : undefined,
     })
   }
-  const states = new Map(snapshot.statuses.filter(s => s.configured).map(s => [s.name, s.status]))
+  const states = new Map(snapshot.statuses.filter(s => s.configured).map(s => [s.name, s]))
+  const accounts = new Map(snapshot.accounts.filter(a => a.key && !a.packageName).map(a => [a.key,a]))
   for (const server of snapshot.servers) {
     if (owned.has(server.id)) continue
-    const { id, name, state, raw, writable } = dshServerSummary(server)
-    const live = state === 'on' ? states.get(name) : undefined
+    const safe = dshServerSummary(server)
+    const { id, name, state, raw, writable, legacy } = safe
+    const current = state === 'on' ? states.get(name) : undefined
+    const live = current?.status
     rows.push({
       source: 'dsh-custom', key: 'dsh-custom:' + id, name, entryId: id, revision: snapshot.revision,
       enabled: state !== 'off', canToggle: !!raw && !!snapshot.revision, fallbackWritable: writable,
       connectionState: state === 'off' ? 'disabled' : state === 'failed' ? 'failed' : live?.state ?? 'enabled',
-      authState: live?.state === 'waiting-authorization' ? 'disconnected' : undefined,
+      legacy, authKind: raw?.authKind,
+      ...dshCustomAuth(safe, current, legacy ? undefined : accounts.get('mcp:'+name)),
+      readOnly: !raw ? 'unknown' : safe.inherited ? 'inherited' : undefined,
       transport: raw && (raw.transport === 'stdio' ? 'stdio' : 'http'),
       displayTarget: raw?.url ?? raw?.command,
       toolCount: live?.state === 'connected' ? live.toolCount : undefined,
@@ -96,8 +132,13 @@ function groupMcpRows<T extends { name:string, transport?:string }, P extends { 
   }
 }
 
-type DshReply<T> = { ok:true, value:T } | { ok:false, error?:{code?:string} }
+type DshReply<T> = { ok:true, value:T } | { ok:false, error?:{code?:string, message?:string} }
 type DshChange = Promise<DshReply<{application?:string} | undefined>>
+type DshImportPick = {id:string, digest:string}
+type DshImportItem = DshImportPick & {name:string, project?:string, command?:string, disabled:boolean, blocked?:{kind:string}}
+type DshImportSource = {kind:'claude-code'|'codex',path:string} & ({state:'missing'}|{state:'unreadable',reason:string}|{state:'read',servers:DshImportItem[]})
+type DshImportResult = {id:string, status:'imported'|'skipped'|'failed', message?:string}
+type DshProbe = {ok:true,toolNames:string[],truncated:boolean,closeConfirmed:boolean,cleanupError?:string}|{ok:false}
 type DshStream<T> = AsyncIterable<{value:T, accept():void}> & { dispose():Promise<void>, restart():void }
 type DshRemote = {
   pluginManager: {
@@ -107,8 +148,10 @@ type DshRemote = {
   connectors: {
     watchServers(s:AbortSignal):unknown
     setServerEnabled(id:string, enabled:boolean, revision:string):DshChange
+    scanImports?():Promise<DshReply<DshImportSource[]>>
+    importServers?(picks:DshImportPick[]):Promise<DshReply<DshImportResult[]>>
   }
-  mcpManager: { watch(s:AbortSignal):unknown }
+  mcpManager: { watch(s:AbortSignal):unknown, probe?(name:string,signal:AbortSignal):Promise<DshReply<DshProbe>> }
   connectorAccounts: { watch(s:AbortSignal):unknown }
   $on(event:string,fn:()=>void):()=>void
   $stream<T>(opts:{name:string,open:(s:AbortSignal)=>unknown,ended:()=>Error}):DshStream<T>
@@ -121,13 +164,31 @@ type DshContext = {
   effect(fn:()=>()=>void, label:string):void
 }
 
+// DSH 0.3 uses connectors/refused both for non-writes and for saved
+// switches that need a restart. Match only the host's fixed diagnostics.
+// Never forward arbitrary native errors, which may contain credentials.
+function dshSwitchError(kind:string) {
+  const message = kind==='changed' ? '配置已变更，请刷新后重试'
+    : kind==='overridden' ? '此开关由 DSH 上层配置控制，请检查全局配置或命令行参数'
+    : kind==='unavailable' ? 'DSH 缺少管理此服务所需的能力，请检查连接器设置'
+    : kind==='unconfirmed' ? '暂时无法确认开关结果，请以 DSH 刷新后的状态为准'
+    : kind==='cancelled' ? 'DSH 已取消本次操作'
+    : 'DSH 未能切换此服务，请检查连接器设置'
+  return Object.assign(new Error(message),{dshSwitch:kind})
+}
+
 // Optional remotes arrive and leave independently during reload. The stream
 // consumer acknowledges only after the new snapshot has replaced the old one.
-function connectDsh(ctx:DshContext, publish:(rows:DshRow[])=>void, fallback:()=>Promise<DshList>,
+function connectDsh(ctx:DshContext, publish:(rows:DshRow[], canImport:boolean)=>void, fallback:()=>Promise<DshList>,
     writeFallback?:(id:string, enabled:boolean, revision:string)=>DshChange) {
   const state:DshSnapshot = { bundles:[], servers:[], statuses:[], accounts:[], revision:'' }
   const disposers:(()=>void)[] = []
   let manager:DshRemote['pluginManager'] | undefined
+  let mcp:DshRemote['mcpManager'] | undefined
+  const probes=new Map<string,AbortController>()
+  // Some overlays are only observable after the native host refuses a switch.
+  // Keep that exact state read-only until the owner changes or reconnects.
+  const overridden=new Map<string,Pick<DshRow,'revision'|'enabled'|'fallbackWritable'>>()
   let navigation:DshContext['pluginNavigation']
   let edit:DshRemote['connectors'] | undefined
   let serverStream:DshStream<DshList> | undefined
@@ -144,6 +205,7 @@ function connectDsh(ctx:DshContext, publish:(rows:DshRow[])=>void, fallback:()=>
     const retained=useNative ? dshRows({...fallbackView,bundles:[],servers:localFallback.servers.filter(row=>row.legacy)})
       .filter(row=>!nativeKeys.has(row.key)) : []
     current=[...base,...retained]
+    for (const key of overridden.keys()) if (!current.some(row=>row.key===key)) overridden.delete(key)
     for (const row of current) {
       if (row.packageName) {
         row.canToggle &&= !!manager?.setBundleEnabled
@@ -154,8 +216,14 @@ function connectDsh(ctx:DshContext, publish:(rows:DshRow[])=>void, fallback:()=>
       } else {
         row.canToggle &&= !!(row.fallbackWritable && writeFallback)
       }
+      row.readOnly = row.canToggle ? undefined : row.readOnly ?? 'unavailable'
+      const locked=overridden.get(row.key)
+      if (locked && locked.revision===row.revision && locked.enabled===row.enabled && locked.fallbackWritable===row.fallbackWritable) {
+        row.canToggle=false
+        row.readOnly='overridden'
+      } else if (locked) overridden.delete(row.key)
     }
-    publish(current)
+    publish(current, !!getImportService())
   }
   function receive(list:DshList) {
     state.servers=list.available ? list.servers.map(dshServerSummary) : []
@@ -175,10 +243,9 @@ function connectDsh(ctx:DshContext, publish:(rows:DshRow[])=>void, fallback:()=>
       if (seq===readId) { localFallback={...localFallback,revision:''}; notify() }
     }
   }
-  async function refresh() {
+  async function readBundles() {
     if (stopped || !manager) return
     const seq=++generation
-    void readServers()
     try {
       const service=manager
       let result
@@ -193,6 +260,9 @@ function connectDsh(ctx:DshContext, publish:(rows:DshRow[])=>void, fallback:()=>
     }
     notify()
   }
+  async function refresh() {
+    await Promise.all([readServers(),readBundles()])
+  }
   function bind(name:string, start:(scope:DshContext)=>()=>void) {
     const fiber=ctx.inject(['remote.'+name, 'remote'],scope=>{
       if (!stopped) scope.effect(()=>start(scope),'universal-plugin-hub: '+name)
@@ -205,6 +275,7 @@ function connectDsh(ctx:DshContext, publish:(rows:DshRow[])=>void, fallback:()=>
     void refresh()
     return ()=>{ off(); manager=undefined; generation++; readId++; state.bundles=[]; notify() }
   })
+  if (!manager) void readServers()
   function follow<T>(name:string,open:(r:DshRemote,s:AbortSignal)=>unknown,accept:(value:T)=>void,
       attach:(r:DshRemote,stream:DshStream<T>)=>void,clear:()=>void) {
     bind(name,scope=>{
@@ -251,7 +322,13 @@ function connectDsh(ctx:DshContext, publish:(rows:DshRow[])=>void, fallback:()=>
   },(r,stream)=>{ connectorRemote=r.connectors; serverStream=stream },
     ()=>{ connectorRemote=undefined; edit=undefined; serverStream=undefined; state.revision=''; notify(); void readServers() })
   follow<DshStatus[]>('mcpManager',(r,s)=>r.mcpManager.watch(s),list=>{
-    state.statuses=list.map(({name,configured,status})=>({name,configured,status:{state:status.state,toolCount:status.toolCount}}))
+    state.statuses=list.map(({name,configured,status,authorization})=>({
+      name,configured,
+      status:{state:status.state,toolCount:status.toolCount,
+        reason:status.state==='waiting-authorization' && ['missing','expired','binding','rejected','scope'].includes(status.reason ?? '') ? status.reason : undefined},
+      authorization:authorization && ['starting','waiting-browser','exchanging','committing'].includes(authorization.phase ?? '')
+        ? {phase:authorization.phase} : undefined,
+    }))
     notify()
     // A Settings mutation on old DSH updates the manager stream, not the
     // plugin-manager event. Coalesce refreshes without polling in the background.
@@ -259,9 +336,17 @@ function connectDsh(ctx:DshContext, publish:(rows:DshRow[])=>void, fallback:()=>
       pendingRead=undefined
       void readServers()
     },80)
-  },()=>{},()=>{ state.statuses=[]; notify() })
+  },r=>{mcp=r.mcpManager},()=>{
+    mcp=undefined
+    for (const probe of probes.values()) probe.abort()
+    probes.clear()
+    state.statuses=[]
+    notify()
+  })
   follow<{accounts:DshAccount[]}>('connectorAccounts',(r,s)=>r.connectorAccounts.watch(s),list=>{
-    state.accounts=list.accounts.map(({packageName,display})=>({packageName,display:{phase:display.phase}}))
+    state.accounts=list.accounts
+      .filter(a=>['checking','connecting','connected','disconnected','unavailable'].includes(a.display?.phase))
+      .map(({key,packageName,display})=>({key,packageName,display:{phase:display.phase,failure:!!display.failure}}))
     notify()
   },()=>{},()=>{ state.accounts=[]; notify() })
   const navigationFiber=ctx.inject(['pluginNavigation'], scope=>{
@@ -272,32 +357,89 @@ function connectDsh(ctx:DshContext, publish:(rows:DshRow[])=>void, fallback:()=>
     },'universal-plugin-hub: connector settings')
   })
   disposers.push(()=>navigationFiber?.dispose?.())
-  disposers.push(ctx.on('connection/reset',refresh))
+  disposers.push(ctx.on('connection/reset',()=>{ overridden.clear(); void refresh() }))
 
   async function toggle(row:DshRow, enabled:boolean) {
     const live=current.find(x=>x.key===row.key)
-    const changed=()=>new Error('配置已变更，请刷新后重试')
-    if (stopped || !live?.canToggle || live.enabled!==row.enabled || live.revision!==row.revision) throw changed()
+    const changed=()=>dshSwitchError('changed')
+    if (stopped || !live?.canToggle || live.enabled!==row.enabled || live.revision!==row.revision
+      || live.entryId!==row.entryId || live.fallbackWritable!==row.fallbackWritable || live.transport!==row.transport) throw changed()
+    const locked=()=>{
+      overridden.set(live.key,{revision:live.revision,enabled:live.enabled,fallbackWritable:live.fallbackWritable})
+      notify()
+      return dshSwitchError('overridden')
+    }
     let result:Awaited<DshChange>
-    if (live.packageName && manager) {
-      result=await manager.setBundleEnabled(live.packageName,enabled)
-    } else if (live.entryId && live.fallbackWritable && live.revision && writeFallback) {
-      result=await writeFallback(live.entryId,enabled,live.revision)
-    } else if (live.entryId && edit && live.revision) {
-      result=await edit.setServerEnabled(live.entryId,enabled,live.revision)
-    } else throw changed()
+    try {
+      if (live.packageName && manager) {
+        result=await manager.setBundleEnabled(live.packageName,enabled)
+      } else if (live.entryId && live.fallbackWritable && live.revision && writeFallback) {
+        result=await writeFallback(live.entryId,enabled,live.revision)
+      } else if (live.entryId && edit && live.revision) {
+        result=await edit.setServerEnabled(live.entryId,enabled,live.revision)
+      } else throw changed()
+    } catch {
+      // A lost response is not evidence that the operation failed. Reconcile
+      // against the service, never replay the write or echo raw diagnostics.
+      if (!stopped) {
+        serverStream?.restart()
+        void refresh()
+      }
+      throw dshSwitchError('unconfirmed')
+    }
     if (!result.ok) {
-      serverStream?.restart()
-      void refresh()
-      if (result.error?.code==='connectors/conflict') throw changed()
-      throw new Error('DSH 未能切换此服务，请检查连接器设置')
+      if (!stopped) {
+        serverStream?.restart()
+        void refresh()
+      }
+      const {code,message}=result.error ?? {}
+      if (code==='connectors/conflict') throw changed()
+      if (code==='connectors/refused') {
+        if (message==='the switch is saved and takes effect after DSH restarts') return 'restart-required'
+        if (message==='a home patch or command-line overlay decides whether this server is on') throw locked()
+        if (message==='custom MCP servers need the profile configuration editor, the plugin manager, credentials, and the MCP manager') throw dshSwitchError('unavailable')
+        if (message==='the server row is gone') throw changed()
+      }
+      if (code==='fallback/overridden') throw locked()
+      if (code==='fallback/unavailable') throw dshSwitchError('unavailable')
+      if (code==='fallback/unconfirmed') throw dshSwitchError('unconfirmed')
+      throw dshSwitchError('failed')
     }
     const application=result.value?.application
     if (live.packageName || !edit || live.fallbackWritable) await refresh()
-    if (application && application!=='applied' && application!=='restart-required') throw changed()
+    if (application==='overridden') throw locked()
+    if (application && application!=='applied' && application!=='restart-required') throw dshSwitchError(application)
     return application
   }
-  return {toggle, refresh, openSettings(row:DshRow) {
+  // Import belongs to DSH. This accessor neither scans the user's files nor
+  // imports anything. A detached service or a missing capability is not usable.
+  function getImportService() {
+    return !stopped && typeof edit?.scanImports==='function' && typeof edit.importServers==='function' ? edit : undefined
+  }
+  // Never probe on mount/refresh. A DSH probe uses an independent temporary
+  // connection; even explicit callers must confirm local commands first.
+  async function probe(row:DshRow, confirmedLocal=false) {
+    const service=mcp
+    const fresh=()=>!stopped && service===mcp && current.some(x=>x.key===row.key && x.source==='dsh-custom'
+      && x.revision===row.revision && x.name===row.name && x.transport===row.transport && !!x.transport && x.enabled
+      && x.fallbackWritable===row.fallbackWritable && x.connectionState!=='failed' && x.connectionState!=='disabled')
+      && state.statuses.some(s=>s.configured && s.name===row.name)
+    if (!fresh() || !service?.probe || (row.transport==='stdio' && !confirmedLocal)) throw new Error('无法测试此 DSH 服务')
+    const controller=new AbortController()
+    probes.get(row.key)?.abort()
+    probes.set(row.key,controller)
+    try {
+      const answer=await service.probe(row.name,controller.signal)
+      if (!fresh() || controller.signal.aborted) throw new Error()
+      if (!answer.ok || !answer.value.ok || !answer.value.closeConfirmed || answer.value.cleanupError!==undefined) throw new Error()
+      return {toolCount:answer.value.toolNames.length,truncated:answer.value.truncated}
+    } catch {
+      throw new Error('DSH 未完成连接测试，请在原生设置中确认')
+    } finally {
+      if (probes.get(row.key)===controller) probes.delete(row.key)
+    }
+  }
+  return {toggle, refresh, getImportService, probe, openSettings(row:DshRow) {
     if (stopped || !row.packageName || !current.some(x=>x.key===row.key && x.canOpenSettings)) return
     if (navigation?.openBundle) navigation.openBundle(row.packageName)
     else navigation?.openList?.()

@@ -9,24 +9,33 @@ const serverPackage = managerPackage + '/server'
 const revisionKey = randomBytes(32)
 const writes = new WeakMap()
 
-function plain(value) {
+// The loader represents a !!js node as a map with __jsExpr. As with DSH's
+// holdsExpression(), a node anywhere in the config makes the *entire* row
+// read-only. Recheck on every write, even when a caller knows its revision.
+function plain(value, depth = 0) {
+  if (depth > 64) return false
   if (value == null || typeof value === 'number' || typeof value === 'boolean') return true
-  if (typeof value === 'string') return !value.includes('${') || value.includes('${credential:')
-  if (Array.isArray(value)) return value.every(plain)
+  if (typeof value === 'string') return !value.replace(/\$\{credential:[A-Za-z_][A-Za-z0-9_]*\}/g, '').includes('${')
+  if (Array.isArray(value)) return value.every(item => plain(item, depth + 1))
   if (typeof value !== 'object') return false
   const proto = Object.getPrototypeOf(value)
-  return (proto === null || proto === Object.prototype) && Object.values(value).every(plain)
+  return (proto === null || proto === Object.prototype) && !Object.hasOwn(value, '__jsExpr')
+    && Object.values(value).every(item => plain(item, depth + 1))
 }
 
 function safeEndpoint(config) {
   if (!config || !plain(config)) return
-  if (config.transport === 'stdio' && typeof config.command === 'string') {
-    return { transport: 'stdio', command: basename(config.command) }
+  if (config.transport === 'stdio' && typeof config.command === 'string' && config.command.trim() && !config.command.includes('${')) {
+    return { transport: 'stdio', command: basename(config.command.trim()).split(/\s/, 1)[0] }
   }
-  if (config.transport === 'streamable-http') {
+  if (config.transport === 'streamable-http' && typeof config.url === 'string') {
     try {
       const url = new URL(config.url)
-      if (['http:', 'https:'].includes(url.protocol)) return { transport: config.transport, url: url.origin }
+      if (!['http:', 'https:'].includes(url.protocol) || url.origin.includes('${')) return
+      const headers = Object.entries(config.headers ?? {})
+      const bearer = headers.some(([key, value]) => key.toLowerCase() === 'authorization' && typeof value === 'string' && /^Bearer\s/i.test(value))
+      const authKind = config.oauth != null ? 'oauth' : bearer ? 'token' : headers.length ? 'headers' : 'none'
+      return { transport: config.transport, url: url.origin, authKind }
     } catch { /* unrecognized rows stay visible without a switch */ }
   }
 }
@@ -59,10 +68,11 @@ function readFallback(ctx) {
     let state
     try { state = entry.disabled ? 'off' : entry.fiber?.state === 2 ? 'on' : 'failed' }
     catch { state = 'failed' }
-    const name = typeof config?.serverName === 'string' ? config.serverName : id
-    const raw = safeEndpoint(config)
+    const named = typeof config?.serverName === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(config.serverName)
+    const name = named ? config.serverName : id
+    const raw = named && plain(entry.options.disabled) ? safeEndpoint(config) : undefined
     if (digest) digest.update(JSON.stringify([id, entry.id, !!inserted, state, raw && config]))
-    add({ id, name, state, raw }, canWriteRows && inserted && raw && entry.id != null
+    add({ id, name, state, raw, inherited: !inserted }, canWriteRows && inserted && raw && entry.id != null
       ? { kind: 'row', entryId: entry.id } : null)
   }
   // 0.2.2 stores native servers inside the manager's volatile Settings map,
@@ -122,6 +132,7 @@ export function toggleFallbackServer(ctx, input) {
       return { application: 'applied' }
     }
     const result = await current.manager.setPluginEnabled(target.entryId, enabled)
+    if (result?.application === 'overridden') throw refused('unsupported', '此开关由 DSH 上层配置控制')
     if (result?.application !== 'applied' && result?.application !== 'restart-required') {
       throw refused('unsupported', 'DSH 未能切换此服务，请检查连接器设置')
     }
