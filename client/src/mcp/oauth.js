@@ -23,11 +23,22 @@
 
 	function OauthFields({ form, onChange, idPrefix }) {
 		if (form.transport === "stdio" || (form.oauth !== "custom" && form.oauth !== "auto_register")) return null;
+		// Chromium exposes one spin button for both halves. Leave all stepping to the browser.
+		const trackStepper = ({ currentTarget, clientY }) => {
+			const { top, height } = currentTarget.getBoundingClientRect();
+			const half = clientY < top + height / 2 ? "up" : "down";
+			if (currentTarget.dataset.stepHover !== half) currentTarget.dataset.stepHover = half;
+		};
 		const input = (label, key, placeholder, type = "text") => h("div", { className: "cpm-mcp-row" },
 			h("label", { className: "cpm-mcp-label", htmlFor: `${idPrefix}-${key}` }, label),
 			h("div", { className: "cpm-mcp-control" }, h("input", {
 				id: `${idPrefix}-${key}`, className: "cpm-mcp-input", type,
 				value: form[key] || "", placeholder, autoComplete: "off",
+				...(key === "oauthCallbackPort" ? {
+					onPointerEnter: trackStepper,
+					onPointerMove: trackStepper,
+					onPointerLeave: (event) => { delete event.currentTarget.dataset.stepHover; },
+				} : {}),
 				onChange: (event) => onChange({ [key]: event.target.value }),
 			})),
 		);

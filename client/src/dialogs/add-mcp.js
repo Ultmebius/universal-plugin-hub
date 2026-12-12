@@ -16,6 +16,8 @@
 			command: initial.command || "",
 			cwd: initial.cwd,
 			bearer: hasBearer, bearerToken: "", savedBearerUrl: hasBearer ? initial.url?.trim() : "",
+			savedBearerMask: hasBearer ? mcpBearerMask(savedBearer, initial.bearerSize) : "",
+			savedBearerName: !owner && hasBearer ? initial.name : undefined,
 			pluginBearer: owner ? savedBearer : "",
 			args: Array.isArray(initial.args) ? JSON.stringify(initial.args) : (initial.args || ""),
 			headersList: Object.entries(initial.headers || {})
@@ -25,7 +27,7 @@
 			envList: Object.entries(initial.env || {})
 				.filter(([, v]) => !hasUnresolvedVarPlaceholder(String(v ?? "")))
 				.map(([k, v], i) => makeKvRow("env", `ei_${i}`, k, String(v))),
-		} : { name: "", transport: "stdio", cwd: "", bearer: false, bearerToken: "", savedBearerUrl: "", url: "", oauth: "none", oauthClientId: "", oauthClientSecret: "", oauthHasClientSecret: false, oauthCallbackPort: "", oauthScope: "", command: "", args: "", headersList: [], envList: [] });
+		} : { name: "", transport: "http", cwd: "", bearer: false, bearerToken: "", savedBearerUrl: "", url: "", oauth: "none", oauthClientId: "", oauthClientSecret: "", oauthHasClientSecret: false, oauthCallbackPort: "", oauthScope: "", command: "", args: "", headersList: [], envList: [] });
 		const [oauthBaseline, setOauthBaseline] = useState(() => initial ? {
 			name: initial.name || "",
 			url: initial.url || "",
@@ -323,20 +325,16 @@
 							}),
 						),
 					),
-					form.transport === "http" && h(McpAuthFields, { form, onChange: upd, idPrefix: "add-mcp" }),
-					oauthFlow.pending && h(OauthPendingCard, { pending: oauthFlow.pending, onCancel: oauthFlow.cancel }),
-					form.transport === "http" && h("div", { className: "cpm-mcp-row cpm-mcp-row-top" },
-						h("div", { className: "cpm-mcp-label" }, "Headers"),
-						h("div", { className: "cpm-mcp-control" },
-							h(KeyValueEditor, {
-								kind: "header",
-								rows: form.headersList,
-								bearer: form.bearer,
-								onChange: (rows) => upd({ headersList: rows }),
-								onToggleSecret: (rows) => setForm((prev) => ({ ...prev, headersList: rows })),
-							}),
-						),
+					form.transport === "http" && h(McpAuthFields, { form, onChange: upd, idPrefix: "add-mcp" },
+						h(KeyValueEditor, {
+							kind: "header",
+							rows: form.headersList,
+							bearer: form.bearer,
+							onChange: (rows) => upd({ headersList: rows }),
+							onToggleSecret: (rows) => setForm((prev) => ({ ...prev, headersList: rows })),
+						}),
 					),
+					oauthFlow.pending && h(OauthPendingCard, { pending: oauthFlow.pending, onCancel: oauthFlow.cancel }),
 					form.transport === "stdio" && h("div", { className: "cpm-mcp-row" },
 						h("div", { className: "cpm-mcp-label" }, "Command"),
 						h("div", { className: "cpm-mcp-control" },

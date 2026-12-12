@@ -215,20 +215,31 @@ function bearerOf(headers) {
 }
 
 function maskUserBearer(row) {
-  if ((row.oauth && row.oauth !== 'none') || !bearerOf(row.headers)) return row
+  if (row.oauth && row.oauth !== 'none') return row
+  const bearer = bearerOf(row.headers)
+  if (!bearer) return row
+  // Expose only a coarse size class, never the stored token or its exact length.
+  const bearerSize = Math.min(4, Math.ceil(bearer.replace(/^Bearer\s+/i, '').length / 16))
   const headers = Object.fromEntries(Object.entries(row.headers).filter(([key]) => key.toLowerCase() !== 'authorization'))
-  return { ...row, headers, hasBearer: true }
+  return { ...row, headers, hasBearer: true, bearerSize }
+}
+
+function savedUserBearer(name, url, saved) {
+  if (!name || !url) return null
+  const entry = getConnectorEntry('user-mcp', name)?.config
+  const previous = saved || readState().userMcps?.find(item => item.name === name)
+  if (!previous || url !== String(previous.url || '').trim() || (entry && entry.url !== url)) return null
+  if ((previous.oauth && previous.oauth !== 'none') || (entry?.oauth && entry.oauth !== 'none')) return null
+  return bearerOf(entry?.headers || previous.headers)
 }
 
 function retainUserBearer(body, name, saved) {
   if (!body.keepBearer) return body
-  const entry = getConnectorEntry('user-mcp', name)?.config
-  const previous = saved || readState().userMcps?.find(item => item.name === name)
-  const bearer = bearerOf(entry?.headers || previous?.headers)
-  const url = String(body.url || '').trim()
-  if (!previous || !bearer || body.transport !== 'http' || body.oauth !== 'none' || !url
-    || url !== String(previous.url || '').trim() || (entry && entry.url !== url)
-    || Object.keys(body.headers || {}).some(key => key.trim().toLowerCase() === 'authorization')) {
+  if (body.transport !== 'http' || body.oauth !== 'none') {
+    throw new Error('当前连接或认证方式不支持沿用 Bearer Token，请检查配置')
+  }
+  const bearer = savedUserBearer(name, String(body.url || '').trim(), saved)
+  if (!bearer || Object.keys(body.headers || {}).some(key => key.trim().toLowerCase() === 'authorization')) {
     throw new Error('已保存的令牌不可用于此配置，请重新输入 Bearer Token')
   }
   return { ...body, headers: { ...body.headers, Authorization: bearer } }
@@ -851,6 +862,18 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
         })
       const masked = req.headers?.['x-uph-mask-bearer'] === '1'
       return sendJson(res, 200, { ok: true, mcps: masked ? mcps.map(maskUserBearer) : mcps })
+    }
+    if (method === 'POST' && path === '/mcps/reveal-bearer') {
+      // A plaintext preview requires a browser origin, unlike ordinary CLI requests.
+      const site = req.headers['sec-fetch-site']
+      if (!req.headers.origin || (site && site !== 'same-origin')) {
+        return sendJson(res, 403, { ok: false, error: '需要同源请求才能查看令牌' })
+      }
+      requireSameOrigin(req)
+      const { name, url: address } = await readJsonBody(req)
+      const bearer = typeof name === 'string' && typeof address === 'string' && savedUserBearer(name, address.trim())
+      if (!bearer) return sendJson(res, 404, { ok: false, error: '未找到匹配的已保存令牌' })
+      return sendJson(res, 200, { ok: true, token: bearer.replace(/^Bearer\s+/i, '') })
     }
     if (path === '/mcps/oauth-status') {
       requireSameOrigin(req)

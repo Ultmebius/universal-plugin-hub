@@ -94,6 +94,20 @@
 		return { ...row, isSecret: !row.isSecret, userToggledSecret: true };
 	}
 
+	function McpValueInput({ input, toggleable, hidden, onToggle, subject = "值", pending }) {
+		const action = pending ? "取消显示" : (hidden ? "显示" : "隐藏");
+		return h("div", { className: "cpm-mcp-pw-wrap" },
+			h("input", {
+				className: "cpm-mcp-input", ...input,
+				type: toggleable && hidden ? "password" : "text",
+			}),
+			toggleable && h("button", {
+				type: "button", className: "cpm-mcp-pw-btn",
+				"aria-label": action + subject, "aria-busy": pending, onClick: onToggle,
+			}, h(pending ? IconClose : (hidden ? IconEye : IconEyeOff), { size: 14 })),
+		);
+	}
+
 	function KeyValueEditor({ kind, rows, bearer, onChange, onToggleSecret }) {
 		const idPrefix = kind === "header" ? "h" : "e";
 		const label = kind === "header" ? "请求头" : "环境变量";
@@ -113,11 +127,9 @@
 						onChange(updated);
 					},
 				}),
-				h("div", { className: "cpm-mcp-pw-wrap" },
-					h("input", {
-						type: (item.secretToggleable && item.isSecret) ? "password" : "text",
-						className: "cpm-mcp-input",
-						style: item.secretToggleable ? { paddingRight: 32 } : undefined,
+				h(McpValueInput, {
+					toggleable: item.secretToggleable, hidden: item.isSecret,
+					input: {
 						"aria-label": label + "值 " + (idx + 1),
 						placeholder: label + "值",
 						value: item.value,
@@ -126,18 +138,13 @@
 							updated[idx] = updateKvRow(kind, updated[idx], { value: e.target.value });
 							onChange(updated);
 						},
-					}),
-					item.secretToggleable && h("button", {
-						type: "button",
-						className: "cpm-mcp-pw-btn",
-						"aria-label": item.isSecret ? "显示值" : "隐藏值",
-						onClick: () => {
-							const updated = [...rows];
-							updated[idx] = toggleKvSecret(updated[idx]);
-							onToggleSecret(updated);
-						},
-					}, item.isSecret ? h(IconEye, { size: 14 }) : h(IconEyeOff, { size: 14 })),
-				),
+					},
+					onToggle: () => {
+						const updated = [...rows];
+						updated[idx] = toggleKvSecret(updated[idx]);
+						onToggleSecret(updated);
+					},
+				}),
 				h("button", {
 					type: "button",
 					className: "cpm-mcp-del-btn",
@@ -150,7 +157,7 @@
 				type: "button",
 				className: "cpm-mcp-add-btn",
 				onClick: () => onChange([...rows, makeKvRow(kind, `${idPrefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`, "", "")]),
-			}, "添加" + label),
+			}, h(IconPlus, { size: 15 }), "添加" + label),
 		);
 	}
 

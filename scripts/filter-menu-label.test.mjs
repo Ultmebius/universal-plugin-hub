@@ -296,13 +296,18 @@ test('topbar dropdowns stay mutually exclusive, dismiss on Escape or tab switch,
     await act(async () => { addMcpItem.props.onClick() })
     await flush()
 
-    const selectTrigger = renderer.root.find((n) => n.type === 'button' && String(n.props?.className || '').includes('cpm-select-trigger'))
-    assert.equal(selectTrigger.props['aria-expanded'], false)
-    await act(async () => { selectTrigger.props.onClick() })
-    assert.equal(renderer.root.findAll((n) => String(n.props?.className || '').includes('cpm-select-menu')).length, 1)
-    assert.equal(renderer.root.find((n) => n.type === 'button' && String(n.props?.className || '').includes('cpm-select-trigger')).props['aria-expanded'], true)
-    await dispatchDoc('keydown', { key: 'Escape' })
-    assert.equal(renderer.root.findAll((n) => String(n.props?.className || '').includes('cpm-select-menu')).length, 0, 'Escape dismisses CustomSelect menu')
+    const triggers = renderer.root.findAll((n) => n.type === 'button' && String(n.props?.className || '').includes('cpm-select-trigger'))
+    assert.deepEqual(triggers.map(textOf), ['Streamable HTTP', 'None'])
+    const selectMenus = () => renderer.root.findAll((n) => String(n.props?.className || '').includes('cpm-select-menu'))
+    for (const trigger of triggers) {
+      assert.equal(trigger.props['aria-expanded'], false)
+      await act(async () => { trigger.props.onClick() })
+      assert.equal(selectMenus().length, 1)
+      assert.equal(trigger.props['aria-expanded'], true)
+      await dispatchDoc('keydown', { key: 'Escape' })
+      assert.equal(selectMenus().length, 0, 'Escape dismisses CustomSelect menu')
+      assert.equal(trigger.props['aria-expanded'], false)
+    }
   } finally {
     if (renderer) {
       await act(async () => { renderer.unmount() })

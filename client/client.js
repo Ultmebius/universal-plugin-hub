@@ -113,6 +113,20 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		return { ...row, isSecret: !row.isSecret, userToggledSecret: true };
 	}
 
+	function McpValueInput({ input, toggleable, hidden, onToggle, subject = "值", pending }) {
+		const action = pending ? "取消显示" : (hidden ? "显示" : "隐藏");
+		return h("div", { className: "cpm-mcp-pw-wrap" },
+			h("input", {
+				className: "cpm-mcp-input", ...input,
+				type: toggleable && hidden ? "password" : "text",
+			}),
+			toggleable && h("button", {
+				type: "button", className: "cpm-mcp-pw-btn",
+				"aria-label": action + subject, "aria-busy": pending, onClick: onToggle,
+			}, h(pending ? IconClose : (hidden ? IconEye : IconEyeOff), { size: 14 })),
+		);
+	}
+
 	function KeyValueEditor({ kind, rows, bearer, onChange, onToggleSecret }) {
 		const idPrefix = kind === "header" ? "h" : "e";
 		const label = kind === "header" ? "请求头" : "环境变量";
@@ -132,11 +146,9 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 						onChange(updated);
 					},
 				}),
-				h("div", { className: "cpm-mcp-pw-wrap" },
-					h("input", {
-						type: (item.secretToggleable && item.isSecret) ? "password" : "text",
-						className: "cpm-mcp-input",
-						style: item.secretToggleable ? { paddingRight: 32 } : undefined,
+				h(McpValueInput, {
+					toggleable: item.secretToggleable, hidden: item.isSecret,
+					input: {
 						"aria-label": label + "值 " + (idx + 1),
 						placeholder: label + "值",
 						value: item.value,
@@ -145,18 +157,13 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 							updated[idx] = updateKvRow(kind, updated[idx], { value: e.target.value });
 							onChange(updated);
 						},
-					}),
-					item.secretToggleable && h("button", {
-						type: "button",
-						className: "cpm-mcp-pw-btn",
-						"aria-label": item.isSecret ? "显示值" : "隐藏值",
-						onClick: () => {
-							const updated = [...rows];
-							updated[idx] = toggleKvSecret(updated[idx]);
-							onToggleSecret(updated);
-						},
-					}, item.isSecret ? h(IconEye, { size: 14 }) : h(IconEyeOff, { size: 14 })),
-				),
+					},
+					onToggle: () => {
+						const updated = [...rows];
+						updated[idx] = toggleKvSecret(updated[idx]);
+						onToggleSecret(updated);
+					},
+				}),
 				h("button", {
 					type: "button",
 					className: "cpm-mcp-del-btn",
@@ -169,7 +176,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 				type: "button",
 				className: "cpm-mcp-add-btn",
 				onClick: () => onChange([...rows, makeKvRow(kind, `${idPrefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`, "", "")]),
-			}, "添加" + label),
+			}, h(IconPlus, { size: 15 }), "添加" + label),
 		);
 	}
 
@@ -378,11 +385,22 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 
 	function OauthFields({ form, onChange, idPrefix }) {
 		if (form.transport === "stdio" || (form.oauth !== "custom" && form.oauth !== "auto_register")) return null;
+		// Chromium exposes one spin button for both halves. Leave all stepping to the browser.
+		const trackStepper = ({ currentTarget, clientY }) => {
+			const { top, height } = currentTarget.getBoundingClientRect();
+			const half = clientY < top + height / 2 ? "up" : "down";
+			if (currentTarget.dataset.stepHover !== half) currentTarget.dataset.stepHover = half;
+		};
 		const input = (label, key, placeholder, type = "text") => h("div", { className: "cpm-mcp-row" },
 			h("label", { className: "cpm-mcp-label", htmlFor: `${idPrefix}-${key}` }, label),
 			h("div", { className: "cpm-mcp-control" }, h("input", {
 				id: `${idPrefix}-${key}`, className: "cpm-mcp-input", type,
 				value: form[key] || "", placeholder, autoComplete: "off",
+				...(key === "oauthCallbackPort" ? {
+					onPointerEnter: trackStepper,
+					onPointerMove: trackStepper,
+					onPointerLeave: (event) => { delete event.currentTarget.dataset.stepHover; },
+				} : {}),
 				onChange: (event) => onChange({ [key]: event.target.value }),
 			})),
 		);
@@ -3556,6 +3574,34 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	color: var(--cpm-muted);
 	opacity: 1;
 }
+.cpm-mcp-input.is-retained::placeholder {
+	color: var(--cpm-text);
+	letter-spacing: 2px;
+}
+@container (max-width: 300px) {
+	.cpm-mcp-input.is-retained::placeholder { letter-spacing: normal; }
+}
+.cpm-mcp-input.is-retained:focus {
+	caret-color: transparent;
+}
+/* Mask the native spinner's paint only. Both 15px-wide hit targets stay intact. */
+@supports (mask: linear-gradient(black, black) center / contain no-repeat) {
+	.cpm-mcp-input[type="number"]::-webkit-inner-spin-button {
+		-webkit-appearance: none;
+		width: 15px;
+		height: 17px;
+		margin: 0;
+		cursor: pointer;
+		background: var(--cpm-muted);
+		mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 15 17'%3E%3Cpath d='M5 6.5 7.5 4 10 6.5 M5 10.5 7.5 13 10 10.5' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E") center / contain no-repeat;
+	}
+	.cpm-mcp-input[data-step-hover="up"]::-webkit-inner-spin-button:hover {
+		background: linear-gradient(var(--cpm-text) 50%, var(--cpm-muted) 50%);
+	}
+	.cpm-mcp-input[data-step-hover="down"]::-webkit-inner-spin-button:hover {
+		background: linear-gradient(var(--cpm-muted) 50%, var(--cpm-text) 50%);
+	}
+}
 .cpm-mcp-input:focus {
 	border-color: #2563eb;
 	box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.2);
@@ -3642,6 +3688,9 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	display: flex;
 	align-items: center;
 }
+.cpm-mcp-pw-wrap:has(> .cpm-mcp-pw-btn) > .cpm-mcp-input {
+	padding-right: 32px;
+}
 .cpm-mcp-pw-btn {
 	position: absolute;
 	right: 6px;
@@ -3677,28 +3726,51 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	background: rgba(239, 68, 68, 0.1);
 }
 .cpm-mcp-add-btn {
+	box-sizing: border-box;
 	display: inline-flex;
 	align-items: center;
 	gap: 6px;
-	background: transparent;
-	border: 1px dashed rgba(0, 0, 0, 0.16);
+	background: var(--cpm-btn-secondary-bg);
+	border: 1px solid var(--cpm-border);
 	border-radius: 8px;
-	height: 30px;
-	padding: 0 12px;
-	color: var(--cpm-text);
+	min-height: 32px;
+	padding: 4px 8px;
+	color: var(--cpm-btn-secondary-text);
+	font-family: inherit;
 	font-size: 13px;
 	font-weight: 500;
 	cursor: pointer;
 	width: 100%;
 	justify-content: center;
-	transition: background-color 0.15s ease, border-color 0.15s ease;
+	transition: background-color 0.15s ease;
 }
-.cpm-dark .cpm-mcp-add-btn {
-	border: 1px dashed rgba(255, 255, 255, 0.18);
+.cpm-mcp-arg-actions {
+	display: grid;
+	grid-auto-flow: column;
+	grid-auto-columns: minmax(0, 1fr);
 }
-.cpm-mcp-add-btn:hover {
-	background: var(--cpm-tab-hover);
-	border-color: var(--cpm-accent);
+.cpm-mcp-arg-actions .cpm-mcp-add-btn:not(:last-child) {
+	border-start-end-radius: 0;
+	border-end-end-radius: 0;
+	border-inline-end: 0;
+}
+.cpm-mcp-arg-actions .cpm-mcp-add-btn:not(:first-child) {
+	border-start-start-radius: 0;
+	border-end-start-radius: 0;
+}
+.cpm-mcp-add-btn:enabled:hover {
+	background: var(--cpm-btn-secondary-hover);
+}
+.cpm-mcp-add-btn:enabled:active {
+	background: color-mix(in srgb, currentColor 16%, transparent);
+}
+.cpm-mcp-add-btn:focus-visible {
+	outline: 2px solid var(--cpm-accent);
+	outline-offset: -2px;
+}
+.cpm-mcp-add-btn:disabled {
+	color: var(--cpm-muted);
+	cursor: not-allowed;
 }
 
 /* Inline browser sign-in progress, shown inside the connector dialog body. */
@@ -3773,6 +3845,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	color: #60a5fa;
 }
 @media (prefers-reduced-motion: reduce) {
+	.cpm-mcp-add-btn { transition: none; }
 	.cpm-oauth-pending { animation: none; }
 	.cpm-tab.is-shifting, .cpm-tab-drag-overlay { transition: none !important; }
 	/* The spring is decoration; the state change is the message. A user who
@@ -13672,9 +13745,20 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 		return name === "authorization" ? "Bearer Token 会自动添加 Authorization，请移除此行" : "";
 	}
 
+	function mcpBearerMask(header, size) {
+		// Plugin and legacy rows have a header instead of the Hub's size class.
+		if (header) size = Math.min(4, Math.ceil(header.replace(/^Bearer\s+/i, "").length / 16));
+		const bucket = Number.isInteger(size) && size >= 1 && size <= 4 ? size : 2;
+		return "•".repeat(16 + (bucket - 1) * 6);
+	}
+
+	function canReuseMcpBearer(form) {
+		return !!form.savedBearerUrl && form.savedBearerUrl === form.url.trim();
+	}
+
 	function mcpBearerTokenProblem(form) {
 		if (!form.bearerToken.trim()) {
-			return form.savedBearerUrl && form.savedBearerUrl === form.url.trim() ? "" : "请输入 Bearer Token";
+			return canReuseMcpBearer(form) ? "" : "请输入 Bearer Token";
 		}
 		const value = form.bearerToken.trim().replace(/^Bearer\s+/i, "");
 		return !value || /\s/.test(value) || /^Bearer$/i.test(value) ? "请输入有效的 Bearer Token" : "";
@@ -13694,10 +13778,69 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 		return { keepBearer: true };
 	}
 
-	function McpAuthFields({ form, onChange, idPrefix }) {
-		const issue = form.bearer && form.bearerToken.trim() && mcpBearerTokenProblem(form);
-		const placeholder = !form.savedBearerUrl ? "例如 sk-abc123，无需加 Bearer 前缀"
-			: form.savedBearerUrl === form.url.trim() ? "已保存，留空保持不变" : "URL 已更改，请重新输入令牌，无需加 Bearer 前缀";
+	function McpBearerInput({ form, onChange, idPrefix }) {
+		// A preview belongs to this input, never to the editable draft sent on save.
+		const [preview, setPreview] = useState(null);
+		const request = useRef(null);
+		const cancelRead = useCallback(() => {
+			request.current?.abort();
+			request.current = null;
+		}, []);
+		useEffect(() => cancelRead, [cancelRead]);
+		const issue = form.bearerToken.trim() && mcpBearerTokenProblem(form);
+		const sameUrl = canReuseMcpBearer(form);
+		const retained = sameUrl && !form.bearerToken;
+		const savedHint = retained && !preview?.shown ? "令牌已保存，留空保持不变，输入新令牌可替换" : undefined;
+		// Keep the mask out of the editable value and the submitted Authorization header.
+		let placeholder = "例如 sk-abc123，无需加 Bearer 前缀";
+		if (retained) placeholder = form.savedBearerMask || mcpBearerMask();
+		else if (form.savedBearerUrl && !sameUrl) placeholder = "URL 已更改，请重新输入令牌，无需加 Bearer 前缀";
+		const toggle = async () => {
+			if (request.current || preview?.shown) {
+				cancelRead();
+				setPreview(null);
+				return;
+			}
+			if (!retained) return setPreview({ shown: true });
+			const controller = new AbortController();
+			request.current = controller;
+			setPreview({ pending: true });
+			try {
+				const token = form.pluginBearer
+					? form.pluginBearer.replace(/^Bearer\s+/i, "")
+					: (await api("/mcps/reveal-bearer", {
+						method: "POST", signal: controller.signal,
+						json: { name: form.savedBearerName, url: form.savedBearerUrl },
+					})).token;
+				if (!token) throw new Error();
+				if (request.current === controller) setPreview({ shown: true, token });
+			} catch {
+				if (request.current === controller) setPreview({ failed: true });
+			} finally {
+				if (request.current === controller) request.current = null;
+			}
+		};
+		return h("div", { className: "cpm-mcp-control" },
+			h(McpValueInput, {
+				toggleable: true, hidden: !preview?.shown, onToggle: toggle, subject: "令牌", pending: !!preview?.pending,
+				input: {
+					className: "cpm-mcp-input" + (savedHint ? " is-retained" : ""), autoComplete: "off", spellCheck: false,
+					id: idPrefix + "-bearer", "aria-label": "Bearer Token", value: preview?.token ?? form.bearerToken,
+					placeholder, title: savedHint, "aria-description": savedHint, "aria-invalid": !!issue,
+					onChange: (event) => {
+						cancelRead();
+						const bearerToken = event.target.value;
+						setPreview(preview?.shown && bearerToken ? { shown: true } : null);
+						onChange({ bearerToken });
+					},
+				},
+			}),
+			issue && h("small", { role: "alert", className: "cpm-mcp-inline-error" }, issue),
+			preview?.failed && h("small", { role: "alert", className: "cpm-mcp-inline-error" }, "无法显示已保存的令牌，请重试"),
+		);
+	}
+
+	function McpAuthFields({ form, onChange, idPrefix, children: headerEditor }) {
 		return h(React.Fragment, null,
 			h("div", { className: "cpm-mcp-row" },
 				h("div", { className: "cpm-mcp-label" }, "Authentication"),
@@ -13723,15 +13866,11 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			),
 			form.bearer && h("div", { className: "cpm-mcp-row" },
 				h("label", { className: "cpm-mcp-label", htmlFor: idPrefix + "-bearer" }, "Bearer Token"),
-				h("div", { className: "cpm-mcp-control" },
-					h("input", {
-						className: "cpm-mcp-input", type: "password", autoComplete: "off", spellCheck: false,
-						id: idPrefix + "-bearer", "aria-label": "Bearer Token", value: form.bearerToken,
-						placeholder, "aria-invalid": !!issue,
-						onChange: (event) => onChange({ bearerToken: event.target.value }),
-					}),
-					issue && h("small", { role: "alert", className: "cpm-mcp-inline-error" }, issue),
-				),
+				h(McpBearerInput, { key: canReuseMcpBearer(form) ? "saved" : "new", form, onChange, idPrefix }),
+			),
+			h("div", { className: "cpm-mcp-row cpm-mcp-row-top" },
+				h("div", { className: "cpm-mcp-label" }, "Headers"),
+				h("div", { className: "cpm-mcp-control" }, headerEditor),
 			),
 			h(OauthFields, { form, onChange, idPrefix }),
 		);
@@ -13779,12 +13918,19 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 					}, h(IconClose, { size: 13 })),
 				)),
 				error && h("small", { role: "alert", style: { color: "#dc2626" } }, error),
-				h("div", { style: { display: "flex", gap: 8 } },
-					!json && h("button", { type: "button", className: "cpm-mcp-add-btn", onClick: () => write([...args, ""]) }, "添加参数"),
+				h("div", { className: "cpm-mcp-arg-actions", role: "group", "aria-label": "参数操作" },
+					!json && h("button", { type: "button", className: "cpm-mcp-add-btn", onClick: () => write([...args, ""]) },
+						h(IconPlus, { size: 15 }), "添加参数"),
 					h("button", {
 						type: "button", className: "cpm-mcp-add-btn", disabled: json && !canShowRows,
 						onClick: () => setAsJson(!json),
-					}, json ? "逐项编辑" : "JSON"),
+					},
+						h("svg", { width: 15, height: 15, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor",
+							strokeWidth: 1.5, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true },
+							h("path", { d: json
+								? "M2 4h.5M6 4h8M2 8h.5M6 8h8M2 12h.5M6 12h8"
+								: "M6 2C2 2 6 8 2 8C6 8 2 14 6 14M10 2C14 2 10 8 14 8C10 8 14 14 10 14" })),
+						json ? "逐项编辑" : "JSON"),
 				),
 			),
 		);
@@ -13830,6 +13976,8 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			command: initial.command || "",
 			cwd: initial.cwd,
 			bearer: hasBearer, bearerToken: "", savedBearerUrl: hasBearer ? initial.url?.trim() : "",
+			savedBearerMask: hasBearer ? mcpBearerMask(savedBearer, initial.bearerSize) : "",
+			savedBearerName: !owner && hasBearer ? initial.name : undefined,
 			pluginBearer: owner ? savedBearer : "",
 			args: Array.isArray(initial.args) ? JSON.stringify(initial.args) : (initial.args || ""),
 			headersList: Object.entries(initial.headers || {})
@@ -13839,7 +13987,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			envList: Object.entries(initial.env || {})
 				.filter(([, v]) => !hasUnresolvedVarPlaceholder(String(v ?? "")))
 				.map(([k, v], i) => makeKvRow("env", `ei_${i}`, k, String(v))),
-		} : { name: "", transport: "stdio", cwd: "", bearer: false, bearerToken: "", savedBearerUrl: "", url: "", oauth: "none", oauthClientId: "", oauthClientSecret: "", oauthHasClientSecret: false, oauthCallbackPort: "", oauthScope: "", command: "", args: "", headersList: [], envList: [] });
+		} : { name: "", transport: "http", cwd: "", bearer: false, bearerToken: "", savedBearerUrl: "", url: "", oauth: "none", oauthClientId: "", oauthClientSecret: "", oauthHasClientSecret: false, oauthCallbackPort: "", oauthScope: "", command: "", args: "", headersList: [], envList: [] });
 		const [oauthBaseline, setOauthBaseline] = useState(() => initial ? {
 			name: initial.name || "",
 			url: initial.url || "",
@@ -14137,20 +14285,16 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 							}),
 						),
 					),
-					form.transport === "http" && h(McpAuthFields, { form, onChange: upd, idPrefix: "add-mcp" }),
-					oauthFlow.pending && h(OauthPendingCard, { pending: oauthFlow.pending, onCancel: oauthFlow.cancel }),
-					form.transport === "http" && h("div", { className: "cpm-mcp-row cpm-mcp-row-top" },
-						h("div", { className: "cpm-mcp-label" }, "Headers"),
-						h("div", { className: "cpm-mcp-control" },
-							h(KeyValueEditor, {
-								kind: "header",
-								rows: form.headersList,
-								bearer: form.bearer,
-								onChange: (rows) => upd({ headersList: rows }),
-								onToggleSecret: (rows) => setForm((prev) => ({ ...prev, headersList: rows })),
-							}),
-						),
+					form.transport === "http" && h(McpAuthFields, { form, onChange: upd, idPrefix: "add-mcp" },
+						h(KeyValueEditor, {
+							kind: "header",
+							rows: form.headersList,
+							bearer: form.bearer,
+							onChange: (rows) => upd({ headersList: rows }),
+							onToggleSecret: (rows) => setForm((prev) => ({ ...prev, headersList: rows })),
+						}),
 					),
+					oauthFlow.pending && h(OauthPendingCard, { pending: oauthFlow.pending, onCancel: oauthFlow.cancel }),
 					form.transport === "stdio" && h("div", { className: "cpm-mcp-row" },
 						h("div", { className: "cpm-mcp-label" }, "Command"),
 						h("div", { className: "cpm-mcp-control" },
@@ -15845,6 +15989,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 				command: (connObj && connObj.command) || "",
 				cwd: connObj?.cwd,
 				bearer: !!token, pluginBearer: token || "", bearerToken: "", savedBearerUrl: token ? initUrl.trim() : "",
+				savedBearerMask: token ? mcpBearerMask(token) : "",
 				headersList: headerEntries,
 				args: rawArgs,
 				envList: envEntries,
@@ -16334,20 +16479,16 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 						),
 						authDialog.transport === "stdio" && h(McpWorkingDirectory, { value: authDialog.cwd, onChange: updateAuthDialog }),
 
-						authDialog.transport === "http" && h(McpAuthFields, { form: authDialog, onChange: updateAuthDialog, idPrefix: "edit-mcp" }),
-						oauthFlow.pending && h(OauthPendingCard, { pending: oauthFlow.pending, onCancel: oauthFlow.cancel }),
-						authDialog.transport === "http" && h("div", { className: "cpm-mcp-row cpm-mcp-row-top" },
-							h("div", { className: "cpm-mcp-label" }, "Headers"),
-							h("div", { className: "cpm-mcp-control" },
-								h(KeyValueEditor, {
-									kind: "header",
-									rows: authDialog.headersList,
-									bearer: authDialog.bearer,
-									onChange: (rows) => updateAuthDialog({ headersList: rows }),
-									onToggleSecret: (rows) => setAuthDialog((prev) => prev ? { ...prev, headersList: rows } : null),
-								}),
-							),
+						authDialog.transport === "http" && h(McpAuthFields, { form: authDialog, onChange: updateAuthDialog, idPrefix: "edit-mcp" },
+							h(KeyValueEditor, {
+								kind: "header",
+								rows: authDialog.headersList,
+								bearer: authDialog.bearer,
+								onChange: (rows) => updateAuthDialog({ headersList: rows }),
+								onToggleSecret: (rows) => setAuthDialog((prev) => prev ? { ...prev, headersList: rows } : null),
+							}),
 						),
+						oauthFlow.pending && h(OauthPendingCard, { pending: oauthFlow.pending, onCancel: oauthFlow.cancel }),
 					),
 
 					h("div", { className: "cpm-mcp-footer" },

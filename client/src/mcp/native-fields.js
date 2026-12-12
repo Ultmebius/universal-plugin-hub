@@ -12,9 +12,20 @@
 		return name === "authorization" ? "Bearer Token 会自动添加 Authorization，请移除此行" : "";
 	}
 
+	function mcpBearerMask(header, size) {
+		// Plugin and legacy rows have a header instead of the Hub's size class.
+		if (header) size = Math.min(4, Math.ceil(header.replace(/^Bearer\s+/i, "").length / 16));
+		const bucket = Number.isInteger(size) && size >= 1 && size <= 4 ? size : 2;
+		return "•".repeat(16 + (bucket - 1) * 6);
+	}
+
+	function canReuseMcpBearer(form) {
+		return !!form.savedBearerUrl && form.savedBearerUrl === form.url.trim();
+	}
+
 	function mcpBearerTokenProblem(form) {
 		if (!form.bearerToken.trim()) {
-			return form.savedBearerUrl && form.savedBearerUrl === form.url.trim() ? "" : "请输入 Bearer Token";
+			return canReuseMcpBearer(form) ? "" : "请输入 Bearer Token";
 		}
 		const value = form.bearerToken.trim().replace(/^Bearer\s+/i, "");
 		return !value || /\s/.test(value) || /^Bearer$/i.test(value) ? "请输入有效的 Bearer Token" : "";
@@ -34,10 +45,69 @@
 		return { keepBearer: true };
 	}
 
-	function McpAuthFields({ form, onChange, idPrefix }) {
-		const issue = form.bearer && form.bearerToken.trim() && mcpBearerTokenProblem(form);
-		const placeholder = !form.savedBearerUrl ? "例如 sk-abc123，无需加 Bearer 前缀"
-			: form.savedBearerUrl === form.url.trim() ? "已保存，留空保持不变" : "URL 已更改，请重新输入令牌，无需加 Bearer 前缀";
+	function McpBearerInput({ form, onChange, idPrefix }) {
+		// A preview belongs to this input, never to the editable draft sent on save.
+		const [preview, setPreview] = useState(null);
+		const request = useRef(null);
+		const cancelRead = useCallback(() => {
+			request.current?.abort();
+			request.current = null;
+		}, []);
+		useEffect(() => cancelRead, [cancelRead]);
+		const issue = form.bearerToken.trim() && mcpBearerTokenProblem(form);
+		const sameUrl = canReuseMcpBearer(form);
+		const retained = sameUrl && !form.bearerToken;
+		const savedHint = retained && !preview?.shown ? "令牌已保存，留空保持不变，输入新令牌可替换" : undefined;
+		// Keep the mask out of the editable value and the submitted Authorization header.
+		let placeholder = "例如 sk-abc123，无需加 Bearer 前缀";
+		if (retained) placeholder = form.savedBearerMask || mcpBearerMask();
+		else if (form.savedBearerUrl && !sameUrl) placeholder = "URL 已更改，请重新输入令牌，无需加 Bearer 前缀";
+		const toggle = async () => {
+			if (request.current || preview?.shown) {
+				cancelRead();
+				setPreview(null);
+				return;
+			}
+			if (!retained) return setPreview({ shown: true });
+			const controller = new AbortController();
+			request.current = controller;
+			setPreview({ pending: true });
+			try {
+				const token = form.pluginBearer
+					? form.pluginBearer.replace(/^Bearer\s+/i, "")
+					: (await api("/mcps/reveal-bearer", {
+						method: "POST", signal: controller.signal,
+						json: { name: form.savedBearerName, url: form.savedBearerUrl },
+					})).token;
+				if (!token) throw new Error();
+				if (request.current === controller) setPreview({ shown: true, token });
+			} catch {
+				if (request.current === controller) setPreview({ failed: true });
+			} finally {
+				if (request.current === controller) request.current = null;
+			}
+		};
+		return h("div", { className: "cpm-mcp-control" },
+			h(McpValueInput, {
+				toggleable: true, hidden: !preview?.shown, onToggle: toggle, subject: "令牌", pending: !!preview?.pending,
+				input: {
+					className: "cpm-mcp-input" + (savedHint ? " is-retained" : ""), autoComplete: "off", spellCheck: false,
+					id: idPrefix + "-bearer", "aria-label": "Bearer Token", value: preview?.token ?? form.bearerToken,
+					placeholder, title: savedHint, "aria-description": savedHint, "aria-invalid": !!issue,
+					onChange: (event) => {
+						cancelRead();
+						const bearerToken = event.target.value;
+						setPreview(preview?.shown && bearerToken ? { shown: true } : null);
+						onChange({ bearerToken });
+					},
+				},
+			}),
+			issue && h("small", { role: "alert", className: "cpm-mcp-inline-error" }, issue),
+			preview?.failed && h("small", { role: "alert", className: "cpm-mcp-inline-error" }, "无法显示已保存的令牌，请重试"),
+		);
+	}
+
+	function McpAuthFields({ form, onChange, idPrefix, children: headerEditor }) {
 		return h(React.Fragment, null,
 			h("div", { className: "cpm-mcp-row" },
 				h("div", { className: "cpm-mcp-label" }, "Authentication"),
@@ -63,15 +133,11 @@
 			),
 			form.bearer && h("div", { className: "cpm-mcp-row" },
 				h("label", { className: "cpm-mcp-label", htmlFor: idPrefix + "-bearer" }, "Bearer Token"),
-				h("div", { className: "cpm-mcp-control" },
-					h("input", {
-						className: "cpm-mcp-input", type: "password", autoComplete: "off", spellCheck: false,
-						id: idPrefix + "-bearer", "aria-label": "Bearer Token", value: form.bearerToken,
-						placeholder, "aria-invalid": !!issue,
-						onChange: (event) => onChange({ bearerToken: event.target.value }),
-					}),
-					issue && h("small", { role: "alert", className: "cpm-mcp-inline-error" }, issue),
-				),
+				h(McpBearerInput, { key: canReuseMcpBearer(form) ? "saved" : "new", form, onChange, idPrefix }),
+			),
+			h("div", { className: "cpm-mcp-row cpm-mcp-row-top" },
+				h("div", { className: "cpm-mcp-label" }, "Headers"),
+				h("div", { className: "cpm-mcp-control" }, headerEditor),
 			),
 			h(OauthFields, { form, onChange, idPrefix }),
 		);
@@ -119,12 +185,19 @@
 					}, h(IconClose, { size: 13 })),
 				)),
 				error && h("small", { role: "alert", style: { color: "#dc2626" } }, error),
-				h("div", { style: { display: "flex", gap: 8 } },
-					!json && h("button", { type: "button", className: "cpm-mcp-add-btn", onClick: () => write([...args, ""]) }, "添加参数"),
+				h("div", { className: "cpm-mcp-arg-actions", role: "group", "aria-label": "参数操作" },
+					!json && h("button", { type: "button", className: "cpm-mcp-add-btn", onClick: () => write([...args, ""]) },
+						h(IconPlus, { size: 15 }), "添加参数"),
 					h("button", {
 						type: "button", className: "cpm-mcp-add-btn", disabled: json && !canShowRows,
 						onClick: () => setAsJson(!json),
-					}, json ? "逐项编辑" : "JSON"),
+					},
+						h("svg", { width: 15, height: 15, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor",
+							strokeWidth: 1.5, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true },
+							h("path", { d: json
+								? "M2 4h.5M6 4h8M2 8h.5M6 8h8M2 12h.5M6 12h8"
+								: "M6 2C2 2 6 8 2 8C6 8 2 14 6 14M10 2C14 2 10 8 14 8C10 8 14 14 10 14" })),
+						json ? "逐项编辑" : "JSON"),
 				),
 			),
 		);

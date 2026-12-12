@@ -36,6 +36,7 @@ interface HubRequestMap {
   '/sources': { name: string; url: string }
   '/sources/ensure': { url: string }
   '/mcps/oauth-status': { sessionId: string }
+  '/mcps/reveal-bearer': { name: string; url: string }
   '/mcps': HubMcpConfig
   '/mcps/update': HubMcpConfig
   '/mcps/verify': HubMcpConfig
@@ -70,7 +71,7 @@ interface HubReads {
   '/dsh-servers': DshList
   '/at-plugins': { plugins: HubCatalogPlugin[] }
   '/tool-call-icons': { groups: unknown[] }
-  '/mcps': { mcps: (Omit<HubMcpConfig, 'oauthClientSecret' | 'keepBearer'> & { enabled: boolean; authExpired?: boolean; hasBearer?: boolean; oauthHasClientSecret?: boolean })[] }
+  '/mcps': { mcps: (Omit<HubMcpConfig, 'oauthClientSecret' | 'keepBearer'> & { enabled: boolean; authExpired?: boolean; hasBearer?: boolean; bearerSize?: 1 | 2 | 3 | 4; oauthHasClientSecret?: boolean })[] }
   '/skills': { skills: HubSkill[] }
   '/skills/detail': { skill: HubSkill & { uploaded: boolean } }
   '/market': { plugins: HubCatalogPlugin[]; artworkPreview?: unknown }
@@ -88,6 +89,7 @@ interface HubWrites {
   '/sources': { source: HubSource; plugins: HubCatalogPlugin[]; pluginCount: number }
   '/market/refresh': HubReads['/market']
   '/mcps/oauth-status': { cancelled: boolean }
+  '/mcps/reveal-bearer': { token: string }
 }
 type HubData<P extends string, M extends HubMethod> =
   M extends 'GET'
