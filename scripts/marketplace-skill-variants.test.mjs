@@ -307,6 +307,37 @@ test('an unrelated plugin can still toggle while a shared skill directory is bus
   })
 })
 
+test('concurrent installs from separate markets reserve generated and custom skill names before either mirror is written', async () => {
+  const sources = ['project-a', 'project-b']
+  const before = readState()
+  writeState({ ...before, sources: [...before.sources, ...sources.map(id => ({ id, name: id, url: 'offline' }))] })
+  const shared = ['shared-command', 'shared-custom', 'shared-top']
+  try {
+    for (const name of sources) {
+      const checkout = sourceCacheDir(name)
+      write(join(checkout, '.claude-plugin/marketplace.json'), { plugins: [{ name, source: './' }] })
+      write(join(checkout, '.claude-plugin/plugin.json'), { name, skills: ['./custom'] })
+      write(join(checkout, 'commands/shared-command.md'), name)
+      write(join(checkout, 'custom/shared-custom/SKILL.md'), name)
+      write(join(checkout, 'shared-top/SKILL.md'), name)
+    }
+    const results = await Promise.allSettled(sources.map(name => installPlugin({ sourceId: name, pluginName: name })))
+    for (const result of results) assert.equal(result.status, 'fulfilled', result.reason?.message)
+    const state = readState()
+    const [first, second] = state.plugins.filter(p => sources.includes(p.name)).map(p => p.name)
+    const provider = skill => fs.readFileSync(join(dshSkillsDir(), skill, 'SKILL.md'), 'utf8').trim().split('\n').at(-1)
+    for (const skill of shared) {
+      assert.equal(state.sharedSkillOwners?.[skill], first, skill)
+      assert.equal(provider(skill), first)
+    }
+    await uninstallPlugin(first)
+    for (const skill of shared) assert.equal(provider(skill), second)
+  } finally {
+    for (const name of sources) if (readState().plugins.some(p => p.name === name)) await uninstallPlugin(name)
+    writeState(before)
+  }
+})
+
 test('legacy agent cleanup never removes a different provider and deduplicates a real hub folder', async () => {
   for (const owned of [[], ['first-agents']]) {
     await withSkillProviders({ first: owned, second: ['first-agents'] }, async () => {

@@ -13,7 +13,7 @@ import { readdir, mkdir, copyFile, stat, realpath } from 'node:fs/promises'
 import { join, basename, dirname, isAbsolute, relative, resolve } from 'node:path'
 import { load as parseYaml } from 'js-yaml'
 import { sourceCacheDir, installedDir, pluginDataDir, isSameOrInsidePath } from './store.js'
-import { safeSegment, pluginPath, sourceRepositoryDir, snapshotSourceRepository, normalizeRemotePluginSource, remoteCheckoutDir } from './market.js'
+import { safeSegment, pluginPath, sourceRepositoryDir, snapshotSourceRepository, normalizeRemotePluginSource, remoteCheckoutDir, matchesRemoteCheckout } from './market.js'
 import { parseAgentDefinition } from './agents-map.js'
 import { buildPluginIcons, supportsRemoteIconManifest, touchLru, setLru } from './icons.js'
 
@@ -943,7 +943,7 @@ export function pluginContentDir(sourceId, pluginName, source, preferInstalled =
           || sourceRepositoryDir(remoteCheckoutDir(remoteSrc.url, remoteSrc.ref), pinned)
       }
       const dir = remoteSrc.path ? pluginPath(checkout, remoteSrc.path) : checkout
-      return existsSync(dir) ? dir : null
+      return existsSync(dir) && matchesRemoteCheckout(checkout, remoteSrc.url, remoteSrc.ref) ? dir : null
     }
   }
 
@@ -2091,8 +2091,8 @@ export function describePlugin(dir, {
 }
 
 /** Full detail view for one plugin (installed copy or cache). */
-export function pluginDetail(sourceId, pluginName, source, rowFallback) {
-  const dir = pluginContentDir(sourceId, pluginName, source)
+export function pluginDetail(sourceId, pluginName, source, rowFallback, { preferInstalled = true } = {}) {
+  const dir = pluginContentDir(sourceId, pluginName, source, preferInstalled)
   if (!dir) return null
   // Installed variants carry their own manifest and projection. A catalog
   // refresh alone must not change what an already installed copy advertises.

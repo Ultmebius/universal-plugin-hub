@@ -14,8 +14,9 @@ const mirrorKey = name => process.platform === 'win32' ? name.toLowerCase() : na
 // The existing plugin lock protects one record. Two plugins can also write
 // the same native directory. Reserve their folder names together, before any
 // await, and hold them until the matching state change has been committed.
-export async function withSkillMirrorLock(pluginName, run, checkout) {
+export async function withSkillMirrorLock(pluginName, run, checkout, projected = []) {
   const names = new Set([mirrorKey(`${pluginName}-agents`)])
+  for (const name of projected) names.add(mirrorKey(name))
   for (const root of [installedDir(pluginName), checkout]) {
     if (!root || !existsSync(join(root, 'skills'))) continue
     for (const entry of readdirSync(join(root, 'skills'), { withFileTypes: true })) {

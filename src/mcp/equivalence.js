@@ -11,21 +11,29 @@ import {
 } from './definitions.js'
 import { MCP_ACTIVATIONS } from './tools-state.js'
 
+// Group keys are valid only within this Hub process. Never persist them.
 const secret = randomBytes(32)
 const resolved = value => typeof value === 'string' && !hasUnresolvedVarPlaceholder(value)
 
-function sortedFields(fields = {}) {
+function sortedFields(fields = {}, headers = false) {
   if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return null
-  const keys = Object.keys(fields).sort()
-  if (!keys.every(key => resolved(key) && resolved(fields[key]))) return null
-  return keys.map(key => [key, fields[key]])
+  const values = new Map()
+  for (const [key, value] of Object.entries(fields)) {
+    if (!resolved(key) || !resolved(value)) return null
+    // HTTP field names are case-insensitive. Repeated names can have
+    // order-dependent values, so do not suppress either service in that case.
+    const name = headers ? key.toLowerCase() : key
+    if (values.has(name)) return null
+    values.set(name, value)
+  }
+  return [...values.keys()].sort().map(key => [key, values.get(key)])
 }
 
 export function connectorGroupKey(definition) {
   const { name, command, url, args = [], cwd = '', disabledTools = [], oauth } = definition
   if (!name || (oauth && oauth !== 'none') || definition.credentialKey || definition.authExpired) return null
   const transport = definition.declaredTransport || definition.transport || definition.type
-  const headers = sortedFields(definition.headers)
+  const headers = sortedFields(definition.headers, true)
   const env = sortedFields(definition.env)
   if (!headers || !env || !Array.isArray(disabledTools) || !disabledTools.every(resolved)) return null
   if (!Array.isArray(args) || !args.every(resolved) || !resolved(cwd)) return null
@@ -51,7 +59,7 @@ export function pluginConnectorGroupKey(owner, connector, entry, saved, activati
   if (remoteConfigFromEntry(config) || (!entry && !activating && saved?.savedOAuthRemoteConfig)) return null
   const transport = connectorTransport(config.transport || config.type, config.url, config.command)
   if (!activating && transport === 'http' && saved?.verifiedRemoteConfig === null) return null
-  const definition = entry || activating ? config
+  const definition = (entry || activating) ? config
     : resolveConnectorTemplate({ ...config, transport }, target, pluginDataDir(owner))
   if (transport === 'stdio') {
     // The runtime adds per-owner directories. They are only incidental when

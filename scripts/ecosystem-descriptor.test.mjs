@@ -32,7 +32,7 @@ test('one Claude/Codex descriptor keeps command, auth and agent internals out of
   write(join(dir, '.claude-plugin', 'plugin.json'), {
     name: 'vendor-name', version: 'v2.7.0', author: { name: 'Alice' },
     commands: { build: { content: '---\ndescription: Build it\n---\nInternal command body' } },
-    mcpServers: { api: { url: 'https://example.test', oauth: 'custom', oauthScope: 'read', oauthClientSecret: 'private-value' } },
+    mcpServers: { api: { url: 'https://example.test', oauth: 'custom', oauthScope: 'read', oauthClientId: 'fixture-client', oauthClientSecret: 'private-value' } },
     hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo example' }] }] },
     lspServers: { sample: { command: 'example', settings: { mode: 'sample' } } },
   })
@@ -65,16 +65,15 @@ test('one Claude/Codex descriptor keeps command, auth and agent internals out of
   assert.deepEqual(plugin.ownership.lspServers, ['sample'])
   assert.deepEqual(plugin.lspServers[0].configuration, { mode: 'sample' })
   assert.match(plugin.agents[0].instructions, /Private instructions/)
-  assert.equal(plugin.authentication.get('api').oauth, 'custom')
-  assert.equal(plugin.connectors[0].url, 'https://example.test')
-  assert.equal(plugin.authentication.get('api').oauthScope, 'read')
+  assert.deepEqual(plugin.authentication.get('api'), { oauth: 'custom', oauthScope: 'read', headers: [], env: [] })
+  assert.equal(plugin.connectors.find(c => c.name === 'api').url, 'https://example.test')
   assert.doesNotMatch(JSON.stringify([...plugin.authentication]), /private-value/)
   assert.deepEqual(plugin.connectors, parser.listConnectors(dir))
   const detail = parser.pluginDetail(sourceId, 'alias', './', rowFallback)
   assert.deepEqual(detail.skills, plugin.skills)
   assert.deepEqual(detail.prompts, plugin.prompts)
   assert.deepEqual(detail.icons, plugin.icons)
-  assert.equal(detail.connectors[0].displayUrl, 'https://example.test')
+  assert.equal(detail.connectors.find(c => c.name === 'api').displayUrl, 'https://example.test')
   assert.doesNotMatch(JSON.stringify(detail), /private-value|Private instructions|Internal command body|ownership|dataDir|authentication/)
 })
 

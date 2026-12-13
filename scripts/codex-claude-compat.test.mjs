@@ -105,6 +105,37 @@ async function apiCall(method, path, body) {
   return res
 }
 
+test('a marketplace preview never borrows the installed copy or MCP settings from a different source', async () => {
+  const before = store.readState()
+  const name = 'cross-market-preview'
+  const other = 'preview-market'
+  const folder = store.sourceCacheDir(other)
+  const content = (label) => ({
+    name, description: label, mcpServers: { search: { url: 'https://' + label + '.invalid/mcp' } },
+  })
+  write(join(store.installedDir(name), '.claude-plugin/plugin.json'), content('installed'))
+  write(join(folder, '.claude-plugin/marketplace.json'), { plugins: [{ name, source: './' }] })
+  write(join(folder, '.claude-plugin/plugin.json'), content('preview'))
+  write(join(folder, 'skills/preview/SKILL.md'), 'A different plugin')
+  store.writeState({ ...before, plugins: [...before.plugins, { name, sourceId: 'original-market', enabled: true }] })
+  try {
+    const { status, body } = await apiCall('GET', '/plugins/' + other + '/' + name)
+    assert.equal(status, 200)
+    assert.equal(body.plugin.detail.description, 'preview')
+    assert.deepEqual(body.plugin.detail.skills.map(s => s.name), ['preview'])
+    assert.equal(body.plugin.detail.connectors[0].displayUrl, 'https://preview.invalid/mcp')
+    assert.doesNotMatch(JSON.stringify(body.plugin.detail), /installed\.invalid/)
+    const original = await apiCall('GET', '/plugins/original-market/' + name)
+    assert.equal(original.body.plugin.detail.description, 'installed')
+    const missing = await apiCall('GET', '/plugins/unknown-market/' + name)
+    assert.equal(missing.body.plugin.detail, null)
+  } finally {
+    store.writeState(before)
+    rmSync(store.installedDir(name), { recursive: true, force: true })
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
 function norm(p) {
   return String(p || '').replace(/\\/g, '/')
 }

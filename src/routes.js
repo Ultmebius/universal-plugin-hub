@@ -1119,7 +1119,16 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
       const pluginName = safeSegment(rawPlugin, 'plugin name')
       const names = new Set([pluginName])
       let [row] = readMarketplace(sourceId, names)
-      let detail = pluginDetail(sourceId, pluginName, row ? row.source : undefined, row)
+      // The installed directory is keyed by name alone. Only an explicit match
+      // may supply files, saved settings or active status to a market preview.
+      // The legacy /plugins/:name route still resolves the installed copy.
+      let installed
+      const readDetail = () => {
+        const record = installedPluginDetail(pluginName)
+        installed = slash < 0 || record?.sourceId === sourceId ? record : null
+        return pluginDetail(sourceId, pluginName, row?.source, row, { preferInstalled: !!installed })
+      }
+      let detail = readDetail()
       // An external plugin may not have been installed or previewed before.
       // Fetch its content for the preview, then enrich the sparse marketplace row.
       if (!detail && row?.source && typeof row.source === 'object') {
@@ -1129,22 +1138,11 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
         invalidateAtPluginsCache()
         markMarketplaceArtworkChanged(sourceId)
         row = readMarketplace(sourceId, names)[0] || row
-        detail = pluginDetail(sourceId, pluginName, row.source, row)
+        detail = readDetail()
       }
-      // One pass over the installed tree per request: `installedDetails()` re-reads
-      // every connector, skill and LSP entry for every plugin, so it must not run
-      // twice in the same handler.
-      let installed = null
-      const findInstalled = () => {
-        if (!installed) installed = installedDetails().find((p) => p.name === pluginName)
-        return installed
-      }
-      if (!detail) {
-        const inst = findInstalled()
-        if (inst) {
-          detail = inst
-          if (!row) row = inst
-        }
+      if (!detail && installed) {
+        detail = installed
+        if (!row) row = installed
       }
       if (detail && Array.isArray(detail.connectors)) {
         // `pluginDetail` reads the marketplace copy, which knows nothing about
@@ -1152,7 +1150,7 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
         // URL they edited). Take the installed row's entry whenever one exists,
         // so opening a connector's settings reflects the saved configuration
         // instead of silently reverting it to `None` and the manifest URL.
-        const installedConnectors = new Map(((findInstalled()?.connectors) || []).map((c) => [c.name, c]))
+        const installedConnectors = new Map((installed?.connectors || []).map((c) => [c.name, c]))
         if (installed?.sourceId === sourceId) {
           for (const connector of installedConnectors.values()) {
             if (connector.registryOnly && connector.configured && !detail.connectors.some(c => c.name === connector.name)) {
@@ -1164,13 +1162,13 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
           ...c,
           ...(installedConnectors.get(c.name) || {}),
           name: c.name,
-          connected: isConnectorActive(pluginName, c.name),
+          connected: !!installed && isConnectorActive(pluginName, c.name),
         }))
       }
       if (detail && Array.isArray(detail.lspServers)) {
         detail.lspServers = detail.lspServers.map((s) => ({
           ...s,
-          active: isLspActive(pluginName, s.name),
+          active: !!installed && isLspActive(pluginName, s.name),
         }))
       }
       return sendJson(res, 200, {

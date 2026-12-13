@@ -152,7 +152,22 @@ test('direct Git URLs work for catalog preview, install and update', async () =>
   assert.equal((await updatePlugin(name)).plugin.version, '2.0.0')
 })
 
-test('a legacy detached pin cannot supply an unpinned install', async () => {
+test('a string Git URL pointing back at the marketplace reuses its own checkout', async () => {
+  const ext = repo('self-direct')
+  const name = 'self-direct'
+  plugin(ext.dir, name, '1.0.0')
+  write(join(ext.dir, '.claude-plugin/marketplace.json'), { plugins: [{ name, source: ext.url }] })
+  ext.commit()
+  const id = 'self-direct-market'
+  const cache = await market.ensureSourceCloned(id, ext.url)
+  const [row] = parser.readMarketplace(id)
+  assert.equal(row.version, '1.0.0')
+  assert.equal(parser.resolveMarketplacePluginDir(id, name), cache)
+  assert.equal((await market.materializePlugin(id, name, row.source)).dir, cache)
+  assert.equal(fs.existsSync(market.remoteCheckoutDir(ext.url)), false)
+})
+
+test('a legacy detached pin cannot supply an unpinned preview or install', async () => {
   const ext = repo('old-detached')
   const name = 'old-detached'
   plugin(ext.dir, name, '1.0.0')
@@ -162,8 +177,12 @@ test('a legacy detached pin cannot supply an unpinned install', async () => {
   const cache = market.remoteCheckoutDir(ext.url)
   git(root, 'clone', '--quiet', ext.url, cache)
   git(cache, 'checkout', '--quiet', '--detach', old)
-  const { dir } = await market.materializePlugin('detached', name, { source: 'url', url: ext.url })
+  const source = { source: 'url', url: ext.url }
+  assert.equal(parser.pluginDetail('detached', name, source), null)
+  assert.equal(parser.pluginDetail('detached', name, { ...source, sha: old }).version, '1.0.0')
+  const { dir } = await market.materializePlugin('detached', name, source)
   assert.equal(version(dir), '2.0.0')
+  assert.equal(parser.pluginDetail('detached', name, source).version, '2.0.0')
 })
 
 test('an update cannot pull a different market left at the same cache path', async () => {

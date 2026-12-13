@@ -23,7 +23,7 @@ import {
   unregisterPluginLsp, registerPluginLsp, isLspActive, getLspServerId,
 } from './host/lsp-registration.js'
 import { syncPluginSkillsToDsh, removePluginSkillsFromDsh, updateSkillOwners, withSkillMirrorLock } from './host/skill-mirror.js'
-import { projectPluginSkills, repairLegacySkillFolders } from './install/skill-projection.js'
+import { projectedSkillNames, projectPluginSkills, repairLegacySkillFolders } from './install/skill-projection.js'
 import { removeManagedDirAsync, replaceManagedDirAsync, stagePluginUpdate, stageOrphanedMirrors, withFileRollback } from './install/files.js'
 import { isUploadedSkillTarget } from './skill-uploads.js'
 import {
@@ -351,7 +351,8 @@ async function installMarketplacePluginFromSourceLocked({ sourceId, pluginName, 
 }
 
 function installFromCheckout(options) {
-  return withSkillMirrorLock(options.pluginName, () => installFromCheckoutLocked(options), options.dir)
+  const projected = projectedSkillNames(options.dir, options.pluginName, options.row)
+  return withSkillMirrorLock(options.pluginName, () => installFromCheckoutLocked(options), options.dir, projected)
 }
 
 async function installFromCheckoutLocked({ sourceId, pluginName, row, dir, installed, initialEnabled }) {

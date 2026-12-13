@@ -1,4 +1,4 @@
-import test, { after } from 'node:test'
+import test, { after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { execFileSync } from 'node:child_process'
@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 const home = mkdtempSync(join(tmpdir(), 'hub-equivalence-'))
 const previous = process.env.DSH_HOME
 process.env.DSH_HOME = home
+beforeEach(() => { process.env.DSH_HOME = mkdtempSync(join(home, 'case-')) })
 after(() => {
   if (previous == null) delete process.env.DSH_HOME
   else process.env.DSH_HOME = previous
@@ -69,6 +70,10 @@ test('only equivalent resolved services share a process-local opaque group', () 
   assert.notEqual(group('two'), id)
   setToolDisabled('two', 'search', 'edit', false)
   assert.equal(group('two'), id)
+  plugin('header-case', { url, headers: { 'x-project': 'example', 'X-REGION': 'abc' } })
+  assert.equal(group('header-case'), id)
+  plugin('ambiguous-headers', { url, headers: { 'X-Project': 'one', 'x-project': 'two' } })
+  assert.ok(!group('ambiguous-headers'))
 })
 
 test('stdio compares actual command, arguments, cwd and expanded environment', () => {
@@ -89,6 +94,8 @@ test('stdio compares actual command, arguments, cwd and expanded environment', (
   plugin('scoped-one', scoped)
   plugin('scoped-two', scoped)
   assert.notEqual(group('scoped-one'), group('scoped-two'))
+  for (const owner of ['root-a', 'root-b']) plugin(owner, { ...config, args: ['${PLUGIN_ROOT}'] })
+  assert.notEqual(group('root-a'), group('root-b'))
   for (const [name, diff] of Object.entries({
     runtime: { args: ['-e', 'read(process.env.PLUGIN_DATA)'] },
     override: { env: { PLUGIN_ROOT: '${PLUGIN_ROOT}' } },
@@ -179,6 +186,18 @@ test('concurrent installs start once, explicit switches survive plugin off/on an
   assert.ok(!JSON.stringify(readMcpToolsState()).includes(group(active)))
   await uninstallPlugin(active)
   assert.equal(getConnectorEntry(idle, 'search'), null)
+})
+
+test('case-only differences in HTTP field names do not start a second connection', async t => {
+  const { config, calls } = await fixture(t)
+  for (const [name, field, value] of [['one', 'X-Project', 'a'], ['two', 'x-project', 'a'], ['three', 'X-Project', 'b']]) {
+    const service = { ...config, headers: { [field]: value } }
+    const record = plugin(name, service)
+    warmInstalledConnectorTools(name, [{ name: 'search', ...service }], record)
+  }
+  await settled()
+  assert.equal(calls.starts, 2)
+  assert.deepEqual(['one', 'two', 'three'].map(name => row(name).connected), [true, false, true])
 })
 
 test('failed automatic probes release the group and a pending manual enable takes precedence', async t => {

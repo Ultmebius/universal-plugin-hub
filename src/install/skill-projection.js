@@ -2,7 +2,7 @@
 // installed plugin's skill tree. Does not register or mutate host services.
 import { existsSync, copyFileSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
-import { copyDir, copyDirAsync, describePlugin, expandPluginVars, isDotRelativePath, resolvePluginSpecPath } from '../parser.js'
+import { copyDir, copyDirAsync, describePlugin, expandPluginVars, isDotRelativePath, readPluginManifest, resolvePluginSpecPath } from '../parser.js'
 import { parseAgentDefinition, compileSubagentsHubSkill } from '../agents-map.js'
 
 function ensureSkillFrontmatter(content, skillName, description) {
@@ -108,6 +108,28 @@ function restrictInstalledSkills(target, skillsDir, paths) {
       rmSync(path)
     }
   }
+}
+
+// Reserve projections that do not exist in checkout/skills yet. The lock also
+// covers the existing installed folders, so updates can change their scope.
+export function projectedSkillNames(dir, pluginName, row) {
+  const plugin = describePlugin(dir, { pluginName, rowFallback: row, manifest: readPluginManifest(dir, false) })
+  const names = new Set([pluginName])
+  for (const command of plugin.commands) names.add(command.name)
+  for (const agent of plugin.agents) {
+    if (!agent.name) continue
+    names.add(agent.name)
+    names.add(`${pluginName}-${agent.name}`)
+    names.add(`${pluginName}-subagent`)
+  }
+  const declared = plugin.manifest?.skills
+  if (declared && !/^(?:\.\/)?skills\/?$/.test(String(declared))) {
+    for (const skill of plugin.skills) names.add(skill.name)
+  }
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory() && existsSync(join(dir, entry.name, 'SKILL.md'))) names.add(entry.name)
+  }
+  return names
 }
 
 export async function projectPluginSkills(plugin, target, pluginName, displayName, selectedPaths = null) {

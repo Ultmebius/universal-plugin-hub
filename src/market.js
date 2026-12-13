@@ -94,6 +94,7 @@ export function sourceRepositoryDir(cache, source, knownOrigin) {
     if (!origin || !repoKey(resolved.url) || repoKey(origin) !== repoKey(resolved.url)) return null
     const head = readFileSync(join(cache, '.git', 'HEAD'), 'utf8').trim()
     // Reuse only the requested revision; another branch is a different plugin snapshot.
+    if (!resolved.ref && !resolved.sha && !head.startsWith('ref: ')) return null
     if (resolved.ref && head !== `ref: refs/heads/${resolved.ref}` && head !== resolved.ref) return null
     if (resolved.sha) {
       const commit = head.startsWith('ref: ') ? readFileSync(join(cache, '.git', head.slice(5)), 'utf8').trim() : head
@@ -189,18 +190,22 @@ async function checkoutCommit(dir, sha, timeoutMs) {
   }
 }
 
+// A default-branch cache can be detached by an older Hub install. Preview
+// and installation must agree on whether it represents the requested source.
+export function matchesRemoteCheckout(dir, url, branch) {
+  if (readCheckoutOrigin(dir) !== url) return false
+  const head = join(dir, '.git', 'HEAD')
+  if (!existsSync(head)) return false
+  const revision = readFileSync(head, 'utf8').trim()
+  if (!revision.startsWith('ref: ')) return Boolean(branch) // --branch also supports tags
+  return !branch || revision === `ref: refs/heads/${branch}`
+}
+
 async function cloneRepoToCache(dir, url, { branch, sha, timeoutMs, sparsePath } = {}) {
   const hadCheckout = hasSourceCheckout(dir)
-  if (hadCheckout && readCheckoutOrigin(dir) === url) {
-    // Older versions detached the default-branch cache when a plugin pinned a SHA.
-    // Rebuild it rather than silently using the previous plugin's revision.
-    if (sha) {
-      if (sourceRepositoryDir(dir, { source: 'url', url, sha })) return false
-    } else {
-      const head = join(dir, '.git', 'HEAD')
-      if (branch || !existsSync(head) || readFileSync(head, 'utf8').startsWith('ref: ')) return false
-    }
-  }
+  if (hadCheckout && (sha
+    ? readCheckoutOrigin(dir) === url && sourceRepositoryDir(dir, { source: 'url', url, sha }, url)
+    : matchesRemoteCheckout(dir, url, branch))) return false
 
   if (!hadCheckout) removeManagedDir(dir, { allowTrash: true })
   const parent = dirname(dir)
