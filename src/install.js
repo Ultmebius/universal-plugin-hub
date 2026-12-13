@@ -446,7 +446,7 @@ async function materializeAndRegisterPlugin({ sourceId, pluginName, row, dir, ta
     sourceId,
     name: pluginName,
     displayName: row.displayName || pluginName,
-    ...(variant ? { skillVariant: true, shortDescription: row.shortDescription, scopedSkills: Boolean(variant.paths) } : {}),
+    ...(variant ? { skillVariant: true, scopedSkills: Boolean(variant.paths) } : {}),
     description: row.description || '',
     author: row.author ?? null,
     enabled: initialEnabled,
@@ -884,13 +884,13 @@ function buildInstalledPluginDetail(rec, shared = {}) {
     lspServers,
     version: targetManifest?.version ?? rec.version ?? null,
   } : { skills: [], agents: [], prompts: [], connectors: [], hooks: [], lspServers: [], version: rec.version ?? null }
-  const shortDescription = rec.shortDescription || (installed ? readPluginShortDescription(target) : '') || marketRow?.shortDescription || ''
+  const shortDescription = (!rec.skillVariant && rec.shortDescription) || (installed ? readPluginShortDescription(target) : '') || marketRow?.shortDescription || ''
   return {
     ...rec,
     ...detail,
     displayName: rec.displayName || targetManifest?.displayName || marketRow?.displayName || formatDisplayName(rec.name),
     description: rec.description || targetManifest?.description || marketRow?.description || '',
-    ...(shortDescription ? { shortDescription } : {}),
+    ...(shortDescription || rec.skillVariant ? { shortDescription } : {}),
     author: identity.author,
     // Identity fields the icon chain reads. The detail page already merges
     // these from the marketplace row before rendering, which is why the same

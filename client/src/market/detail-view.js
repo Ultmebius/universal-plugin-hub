@@ -138,9 +138,6 @@
 		const serverEnabled = (pluginRecord?.enabled !== false && plugin?.enabled !== false);
 		const isEnabled = optimisticEnabled !== null ? optimisticEnabled : serverEnabled;
 		const author = plugin.detail?.author || plugin.author;
-		const scope = plugin.skillVariant && (plugin.detail?.shortDescription ||
-			(installed && pluginRecord?.sourceId === plugin.sourceId && pluginRecord?.skillVariant && pluginRecord.shortDescription) ||
-			plugin.shortDescription);
 		const skills = plugin.skillVariant && !installed
 			? (plugin.detail?.skills || [])
 			: (plugin.detail && Array.isArray(plugin.detail.skills) && plugin.detail.skills.length > 0)
@@ -282,7 +279,7 @@
 						}),
 					],
 				),
-				(author || scope) && h("div", { className: "cpm-by" }, [author && `by ${author}`, scope].filter(Boolean).join(" · ")),
+				author && h("div", { className: "cpm-by" }, `by ${author}`),
 				plugin.homepage && h("button", {
 					className: "cpm-link",
 					onClick: () => window.open(plugin.homepage, "_blank"),

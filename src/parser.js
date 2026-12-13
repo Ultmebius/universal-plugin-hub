@@ -731,17 +731,11 @@ function validSkillPaths(dir, paths) {
   return {paths:[...valid], missing}
 }
 
-function resolveSkillVariant(row, siblings, dir, manifest) {
+function resolveSkillVariant(row, siblings, dir) {
   if (!dir || !siblings || siblings.length < 2 || !existsSync(dir) ||
       !siblings.some(other => other.name !== row.name) || !siblings.some(declaredPaths)) return null
   const declared = declaredPaths(row)
-  const {paths, missing} = declared ? validSkillPaths(dir, declared) : {paths:null, missing:0}
-  const label = paths === null ? '完整版'
-    : /\blegacy\b/i.test(row.description || '') && /\bcore\b/i.test(row.description || '')
-      ? '旧版核心包' : row.displayName || formatDisplayName(row.name)
-  const effective = mergeManifestWithRow(manifest, row)
-  const count = listSkills(dir, effective, undefined, paths).length
-  return { label, paths, count, missing }
+  return declared ? validSkillPaths(dir, declared) : {paths:null, missing:0}
 }
 
 export function parseMarketplaceFromDisk(sourceId, cache, names, options = {}) {
@@ -787,11 +781,10 @@ export function parseMarketplaceFromDisk(sourceId, cache, names, options = {}) {
               displayName: r.displayName || r.interface?.displayName || manifest?.displayName,
               description: r.description || r.interface?.shortDescription || manifest?.description,
             }, sourceId, dir, { ...options, pluginRootMeta })
-            const variant = row && resolveSkillVariant(r, groups.get(dir), dir, manifest)
+            const variant = row && resolveSkillVariant(r, groups.get(dir), dir)
             if (variant) {
               row[SKILL_VARIANT] = variant
               row.skillVariant = true
-              row.shortDescription = variant.label + ' · ' + variant.count + ' 个技能'
               if (variant.missing) row.description += '\n\n' + variant.missing + ' 个技能路径无效，已忽略。'
             }
             return row
@@ -2012,7 +2005,6 @@ export function pluginDetail(sourceId, pluginName, source, rowFallback) {
   const { name, displayName, description, author, version, icons, skills, prompts, hooks, lspServers } = plugin
   return {
     name, displayName, description, author, version, icons, skills,
-    ...(variant ? { shortDescription: variant.label + ' · ' + skills.length + ' 个技能' } : {}),
     agents: plugin.agents.map((a) => ({
       file: a.file,
       name: a.name,

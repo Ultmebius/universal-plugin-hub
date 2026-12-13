@@ -540,7 +540,7 @@ test('market variants retain their own scope from each card to detail and instal
     name: i ? 'core-skills' : 'hyperframes', sourceId: 'anthropic',
     id: 'anthropic/' + (i ? 'core-skills' : 'hyperframes'),
     displayName:'HyperFrames by HeyGen', author:'HeyGen', skillVariant:true,
-    shortDescription: i ? '旧版核心包 · 6 个技能' : '完整版 · 9 个技能',
+    shortDescription: 'Write HTML, render video',
     description: i ? 'Legacy core-only installation' : 'Recommended: all published skills',
     detail:{ skills:Array.from({length:count},(_,n)=>({command:'/demo-'+n})) },
   }))
@@ -549,15 +549,16 @@ test('market variants retain their own scope from each card to detail and instal
     const renderer=await hub.render()
     const find=cls=>renderer.root.findAll(n=>n.props?.className===cls)
     const click=async node=>{await act(async()=>{node.props.onClick({stopPropagation(){}})});await hub.flush()}
-    for (const row of [rows[1],rows[0],rows[1]]) {
-      const card=find('cpm-card').find(n=>textOf(n).includes(row.shortDescription))
-      assert.ok(card,row.shortDescription)
+    for (const index of [1,0,1]) {
+      const row=rows[index]
+      const card=find('cpm-card')[index]
+      assert.equal(textOf(find('cpm-card-desc')[index]),row.shortDescription)
       await click(card)
-      assert.ok(textOf(find('cpm-by')).includes(row.shortDescription), 'detail '+row.name)
+      assert.equal(textOf(find('cpm-by')),'by HeyGen')
       assert.ok(textOf(find('cpm-desc')).includes(row.description))
       assert.equal(find('cpm-pill').filter(n=>textOf(n).startsWith('/demo-')).length,row.detail.skills.length)
       await click(find('cpm-title-row')[0].findAllByType('button').find(b=>textOf(b)==='Install'))
-      assert.ok(textOf(find('cpm-install-dialog-sub')).includes(row.shortDescription),'confirm '+row.name)
+      assert.equal(textOf(find('cpm-install-dialog-sub')),'by HeyGen')
       await click(hub.getButtons().find(b=>textOf(b)==='取消'))
       await click(find('cpm-back')[0])
     }
