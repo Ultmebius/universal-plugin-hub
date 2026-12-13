@@ -805,8 +805,8 @@
 			record.description && h("div", { className: "cpm-section" },
 				h("div", { className: "cpm-section-title" }, "Description"),
 				h("div", { className: "cpm-desc", style: { marginTop: 6 } }, h(SmartMarkdown, { text: record.description })),
-				record.connectorWarning && h("p", { className: "cpm-skill-warning", role: "alert" }, record.connectorWarning),
 			),
+			record.connectorWarning && h("p", { className: "cpm-skill-warning", role: "alert" }, record.connectorWarning),
 
 			// Capability Tabs
 			availableTabs.length > 0 && h("div", { className: "cpm-tabs" },

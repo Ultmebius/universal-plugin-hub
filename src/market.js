@@ -7,6 +7,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
+import { setTimeout as delay } from 'node:timers/promises'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve, relative, isAbsolute } from 'node:path'
 import { sourceCacheDir, removeManagedDir, safeRmDir, readState, normalizeGitRepoUrl } from './store.js'
@@ -195,10 +196,21 @@ async function checkoutCommit(dir, sha, timeoutMs) {
 export function matchesRemoteCheckout(dir, url, branch) {
   if (readCheckoutOrigin(dir) !== url) return false
   const head = join(dir, '.git', 'HEAD')
-  if (!existsSync(head)) return false
+  const marker = join(dir, '.git', 'uph-clone-complete')
+  // Preserve completed legacy previews with no ref metadata. They cannot
+  // establish an explicit branch, tag or SHA.
+  if (!existsSync(head)) return !branch && existsSync(marker)
   const revision = readFileSync(head, 'utf8').trim()
-  if (!revision.startsWith('ref: ')) return Boolean(branch) // --branch also supports tags
-  return !branch || revision === `ref: refs/heads/${branch}`
+  if (revision.startsWith('ref: ')) return !branch || revision === `ref: refs/heads/${branch}`
+  // A clone of a tag is legitimately detached. Do not trust a stale pin
+  // simply because the caller also supplied a ref.
+  if (!branch || !/^[0-9a-f]{40,64}$/i.test(revision)) return false
+  if (existsSync(marker) && readFileSync(marker, 'utf8') === JSON.stringify([branch, revision])) return true
+  const packed = join(dir, '.git', 'packed-refs')
+  if (!existsSync(packed)) return false
+  const refs = readFileSync(packed, 'utf8').split(/\r?\n/)
+  const index = refs.findIndex(line => line.endsWith(` refs/tags/${branch}`))
+  return index >= 0 && (refs[index].startsWith(revision + ' ') || refs[index + 1] === '^' + revision)
 }
 
 async function cloneRepoToCache(dir, url, { branch, sha, timeoutMs, sparsePath } = {}) {
@@ -237,7 +249,9 @@ async function cloneRepoToCache(dir, url, { branch, sha, timeoutMs, sparsePath }
     }
     if (sha) await checkoutCommit(staging, sha, timeoutMs)
     // Empty repositories can be cloned successfully without an index.
-    writeFileSync(join(staging, '.git', 'uph-clone-complete'), '')
+    const head = branch && !sha ? readFileSync(join(staging, '.git', 'HEAD'), 'utf8').trim() : ''
+    const tag = head && !head.startsWith('ref: ') ? JSON.stringify([branch, head]) : ''
+    writeFileSync(join(staging, '.git', 'uph-clone-complete'), tag)
     // The slug can collide with an abandoned preview from another repository.
     // Keep that checkout until the requested clone has completed successfully.
     const previous = hadCheckout && join(parent, '.previous-' + randomUUID())
@@ -245,7 +259,20 @@ async function cloneRepoToCache(dir, url, { branch, sha, timeoutMs, sparsePath }
     try {
       renameSync(staging, dir)
     } catch (error) {
-      if (hadCheckout) renameSync(previous, dir)
+      if (hadCheckout) {
+        const retries = [40, 120, 300]
+        for (let attempt = 0; ; attempt++) {
+          try {
+            renameSync(previous, dir)
+            break
+          } catch (restoreError) {
+            if (attempt >= retries.length || !['EACCES', 'EPERM', 'EBUSY'].includes(restoreError.code)) {
+              throw new AggregateError([error, restoreError], `市场缓存恢复失败，原副本保留在 ${previous}`)
+            }
+            await delay(retries[attempt])
+          }
+        }
+      }
       throw error
     }
     if (hadCheckout) {
@@ -279,9 +306,13 @@ export async function ensureSourceCloned(sourceId, url, { onCloned } = {}) {
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
     return dir
   }
-  if (hasSourceCheckout(dir) && readCheckoutOrigin(dir) === url) return dir
-
   return withGitLock(`src:${sourceId}`, async () => {
+    // An abandoned preview may be replaced, but an existing source owns
+    // its checkout. Recheck after waiting on another clone of the same ID.
+    const owner = readState().sources.find(source => source.id === sourceId)
+    if (owner?.url && owner.url !== url && normalizeGitRepoUrl(owner.url) !== normalizeGitRepoUrl(url)) {
+      throw new Error('插件源地址与已添加的市场不一致，请刷新市场后重试。')
+    }
     if (await cloneRepoToCache(dir, url, { timeoutMs: 120_000 })) onCloned?.()
     return dir
   })

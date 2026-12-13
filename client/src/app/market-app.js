@@ -19,7 +19,8 @@
 
 		const setView = useCallback((v) => {
 			SESSION_STORE.view = v;
-			if (v.type !== "mcp" && v.returnView?.type !== "mcp") {
+			// Global pages and their management dialogs never replace a source's saved view.
+			if (!["mcp", "updates"].includes(v.type) && !["mcp", "updates"].includes(v.returnView?.type)) {
 				const sourceId = v.sourceId || SESSION_STORE.activeSourceId;
 				if (sourceId) SESSION_STORE.sourceViews[sourceId] = v;
 			}
@@ -409,7 +410,7 @@
 			if (!record) return;
 			setView({ type: "manage", sourceId: activeSourceId, pluginName: record.name,
 				initialTab: tab || null, initialConnector: connector || null,
-				returnView: fromView?.type === "mcp" || fromView?.type === "detail" ? fromView : undefined });
+				returnView: ["mcp", "detail", "updates"].includes(fromView?.type) ? fromView : undefined });
 		}, [activeSourceId, setView]);
 
 		return h("div", {
@@ -437,10 +438,10 @@
 				openManage,
 				onInstalled,
 				isDark,
-				query,
-				setQuery,
-				sortBy,
-				setSortBy,
+				query: view.type === "updates" ? view.query : query,
+				setQuery: view.type === "updates" ? query => setView({ ...view, query }) : setQuery,
+				sortBy: view.type === "updates" ? view.sortBy : sortBy,
+				setSortBy: view.type === "updates" ? sortBy => setView({ ...view, sortBy }) : setSortBy,
 				activeSourceId,
 				setActiveSourceId,
 				rows,

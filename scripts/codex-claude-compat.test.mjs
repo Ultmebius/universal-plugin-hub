@@ -136,6 +136,22 @@ test('a marketplace preview never borrows the installed copy or MCP settings fro
   }
 })
 
+test('state exposes invalid connector warnings on installed plugins for the management page', async () => {
+  const before = store.readState()
+  const name = 'connector-with-missing-file'
+  write(join(store.installedDir(name), '.claude-plugin/plugin.json'), { name, mcpServers: './missing.json' })
+  store.writeState({ ...before, plugins: [...before.plugins, { name, sourceId: 'original-market', enabled: true }] })
+  try {
+    const { body } = await apiCall('GET', '/state')
+    const record = body.plugins.find(p => p.name === name)
+    assert.match(record.connectorWarning, /MCP/)
+    assert.deepEqual(record.connectors, [])
+  } finally {
+    store.writeState(before)
+    rmSync(store.installedDir(name), { recursive: true, force: true })
+  }
+})
+
 function norm(p) {
   return String(p || '').replace(/\\/g, '/')
 }

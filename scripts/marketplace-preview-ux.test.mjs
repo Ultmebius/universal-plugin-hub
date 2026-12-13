@@ -313,9 +313,6 @@ test('真实浏览器渲染验证：版本徽标对齐、暗/亮色选择卡无�
   <div class="cpm-root" id="light-root" style="width:1280px;padding:24px;">
     <button class="cpm-icon-btn" aria-label="刷新"></button>
     <div class="cpm-preview-popover cpm-smart-hover" id="light-preview" style="position:relative;">Preview</div>
-    <div class="cpm-menu-pop" id="light-menu-pop" style="position:relative;top:auto;right:auto;">
-      <div class="cpm-menu-item" id="light-menu-item">添加插件市场</div>
-    </div>
     <div class="cpm-custom-select" style="width:180px;position:relative;">
       <div class="cpm-select-menu" id="light-select-menu" style="position:relative;top:auto;">
         <div class="cpm-select-item" id="light-select-item">stdio</div>
@@ -380,9 +377,6 @@ test('真实浏览器渲染验证：版本徽标对齐、暗/亮色选择卡无�
     <button class="cpm-filter">全部插件</button>
     <button class="cpm-sort">默认排序</button>
     <div class="cpm-preview-popover cpm-smart-hover" id="dark-preview" style="position:relative;">Preview</div>
-    <div class="cpm-menu-pop" id="dark-menu-pop" style="position:relative;top:auto;right:auto;">
-      <div class="cpm-menu-item" id="dark-menu-item">添加插件市场</div>
-    </div>
     <div class="cpm-custom-select" style="width:180px;position:relative;">
       <div class="cpm-select-menu" id="dark-select-menu" style="position:relative;top:auto;">
         <div class="cpm-select-item" id="dark-select-item">stdio</div>
@@ -457,10 +451,26 @@ test('真实浏览器渲染验证：版本徽标对齐、暗/亮色选择卡无�
         bg: style.backgroundColor,
         backdrop: style.backdropFilter,
         borderColor: style.borderTopColor,
+        shadow: style.boxShadow,
         radius: style.borderTopLeftRadius,
         cornerShape: style.getPropertyValue('corner-shape'),
       };
     };
+    const topMenus = theme => ['filter', 'sort', 'add'].map(kind => {
+      const anchor = document.createElement('div');
+      anchor.className = 'cpm-top-menu-anchor';
+      const menu = document.createElement('div');
+      menu.className = 'cpm-menu-pop cpm-' + kind + '-menu';
+      const item = document.createElement('button');
+      item.className = 'cpm-menu-item';
+      item.innerHTML = '<svg width="16" height="16"></svg>名称 (A-Z)';
+      menu.append(item);
+      anchor.append(menu);
+      document.getElementById(theme + '-root').append(anchor);
+      const result = { kind, glass: glassProps(menu), width: menu.offsetWidth, item: itemProps(item) };
+      anchor.remove();
+      return result;
+    });
     const itemProps = (el) => {
       const style = getComputedStyle(el);
       return {
@@ -527,14 +537,12 @@ test('真实浏览器渲染验证：版本徽标对齐、暗/亮色选择卡无�
       darkControlBackgrounds,
       lightControlBackground: getComputedStyle(document.querySelector('#light-root .cpm-icon-btn')).backgroundColor,
       lightPreviewGlass: glassProps(document.getElementById('light-preview')),
-      lightMenuGlass: glassProps(document.getElementById('light-menu-pop')),
+      lightMenus: topMenus('light'),
       lightSelectGlass: glassProps(document.getElementById('light-select-menu')),
       darkPreviewGlass: glassProps(document.getElementById('dark-preview')),
-      darkMenuGlass: glassProps(document.getElementById('dark-menu-pop')),
+      darkMenus: topMenus('dark'),
       darkSelectGlass: glassProps(document.getElementById('dark-select-menu')),
-      lightMenuItem: itemProps(document.getElementById('light-menu-item')),
       lightSelectItem: itemProps(document.getElementById('light-select-item')),
-      darkMenuItem: itemProps(document.getElementById('dark-menu-item')),
       darkSelectItem: itemProps(document.getElementById('dark-select-item')),
       badge1: inspectBadgeCircle('badge-1'),
       badge9: inspectBadgeCircle('badge-9'),
@@ -566,14 +574,19 @@ test('真实浏览器渲染验证：版本徽标对齐、暗/亮色选择卡无�
   assert.equal(m.checkedBorderAfter, m.checkedBorderBefore, ':has(> input:checked) 应激活高亮边框色')
   assert.deepEqual(m.darkControlBackgrounds, Array(3).fill('rgb(32, 32, 35)'))
   assert.equal(m.lightControlBackground, 'rgb(255, 255, 255)')
-  assert.deepEqual(m.lightMenuGlass, m.lightPreviewGlass, '浅色顶栏下拉窗应与详情浮窗采用同款毛玻璃与 16px squircle')
+  for (const theme of ['light', 'dark']) {
+    const preview = m[theme + 'PreviewGlass']
+    for (const { kind, glass, width, item } of m[theme + 'Menus']) {
+      assert.deepEqual(glass, { ...preview, radius: '12px', cornerShape: item.cornerShape },
+        `${theme} ${kind} 菜单材质应与插件详情浮窗一致，圆角跟随顶栏控件`)
+      assert.equal(item.radius, '6px')
+      if (kind === 'sort') assert.ok(width < 140, '排序菜单应按内容收紧右侧空白')
+    }
+  }
   assert.deepEqual(m.lightSelectGlass, m.lightPreviewGlass, '浅色表单下拉窗应与详情浮窗采用同款毛玻璃与 16px squircle')
-  assert.deepEqual(m.darkMenuGlass, m.darkPreviewGlass, '深色顶栏下拉窗应与详情浮窗采用同款毛玻璃与 16px squircle')
   assert.deepEqual(m.darkSelectGlass, m.darkPreviewGlass, '深色表单下拉窗应与详情浮窗采用同款毛玻璃与 16px squircle')
   for (const [label, item] of [
-    ['浅色菜单项', m.lightMenuItem],
     ['浅色选择项', m.lightSelectItem],
-    ['深色菜单项', m.darkMenuItem],
     ['深色选择项', m.darkSelectItem],
   ]) {
     assert.equal(item.radius, '11px', `${label}应为 11px 同心内圆角`)

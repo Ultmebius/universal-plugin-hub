@@ -1,6 +1,7 @@
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -92,13 +93,22 @@ test('a failed final rename while replacing a preview keeps the previous valid c
   const id = 'preview-collision'
   const cache = await market.ensureSourceCloned(id, a.url)
   const rename = fs.renameSync
+  let failedPublish = false
+  let restoreAttempts = 0
   const fault = t.mock.method(fs, 'renameSync', (from, to) => {
-    if (basename(from).startsWith('.clone-') && to === cache) throw new Error('publish failed')
+    if (basename(from).startsWith('.clone-') && to === cache) {
+      failedPublish = true
+      throw new Error('publish failed')
+    }
+    if (failedPublish && to === cache && ++restoreAttempts === 1) {
+      throw Object.assign(new Error('restore busy'), { code: 'EBUSY' })
+    }
     return rename(from, to)
   })
   syncBuiltinESMExports()
   try {
     await assert.rejects(market.ensureSourceCloned(id, b.url), /publish failed/)
+    assert.equal(restoreAttempts, 2)
     assert.equal(version(cache), '1.0.0')
     assert.equal(git(cache, 'config', 'remote.origin.url'), a.url)
   } finally {
@@ -140,12 +150,19 @@ test('direct Git URLs work for catalog preview, install and update', async () =>
   const ext = repo('direct')
   const name = 'direct-url'
   plugin(ext.dir, name, '1.0.0')
+  write(join(ext.dir, '.claude-plugin/plugin.json'), { name, version: '1.0.0', icon: './mark.svg' })
+  write(join(ext.dir, 'mark.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="8"/></svg>')
   ext.commit()
   const id = 'direct-market'
   catalog(id, [{ name, source: ext.url }])
   const [row] = parser.readMarketplace(id)
   assert.equal(row.source.url, ext.url)
   assert.equal((await installPlugin({ sourceId: id, pluginName: name })).plugin.version, '1.0.0')
+  const { installedPluginDetail } = await import('../src/install.js')
+  const { listAtPlugins } = await import('../src/at-plugins.js')
+  const icons = installedPluginDetail(name).icons
+  assert.ok(icons.light.some(icon => icon.includes('mark.svg') || icon.startsWith('data:image/')))
+  assert.deepEqual(listAtPlugins().find(p => p.name === name).icons, icons)
   assert.equal(version(parser.resolveMarketplacePluginDir(id, name)), '1.0.0')
   plugin(ext.dir, name, '2.0.0')
   ext.commit()
@@ -185,6 +202,27 @@ test('a legacy detached pin cannot supply an unpinned preview or install', async
   assert.equal(parser.pluginDetail('detached', name, source).version, '2.0.0')
 })
 
+test('an explicit branch rejects a legacy pin but a genuine tag remains reusable offline', async () => {
+  const ext = repo('tag-or-branch')
+  plugin(ext.dir, 'example', '1.0.0')
+  const old = ext.commit()
+  git(ext.dir, 'tag', '-a', 'v1', '-m', 'release')
+  plugin(ext.dir, 'example', '2.0.0')
+  ext.commit()
+  const branch = { source: 'url', url: ext.url, ref: 'main' }
+  const tag = { ...branch, ref: 'v1' }
+  const cache = market.remoteCheckoutDir(ext.url, branch.ref)
+  git(root, 'clone', '--quiet', ext.url, cache)
+  git(cache, 'checkout', '--quiet', '--detach', old)
+  assert.equal(parser.pluginContentDir('by-ref', 'example', branch, false), null)
+  assert.equal(version((await market.materializePlugin('by-ref', 'example', branch)).dir), '2.0.0')
+  const { dir } = await market.materializePlugin('by-ref', 'example', tag)
+  assert.equal(version(dir), '1.0.0')
+  fs.renameSync(ext.dir, ext.dir + '-offline')
+  assert.equal(parser.pluginContentDir('by-ref', 'example', tag, false), dir)
+  assert.equal((await market.materializePlugin('by-ref', 'example', tag)).dir, dir)
+})
+
 test('an update cannot pull a different market left at the same cache path', async () => {
   const id = 'origin-check'
   const name = 'origin-checked'
@@ -198,9 +236,16 @@ test('an update cannot pull a different market left at the same cache path', asy
   store.writeState(state)
   await market.ensureSourceCloned(id, a.url)
   await installPlugin({ sourceId: id, pluginName: name })
-  await market.ensureSourceCloned(id, b.url)
+  await assert.rejects(market.ensureSourceCloned(id, b.url), /地址/)
+  assert.equal(version(store.sourceCacheDir(id)), '1.0.0')
+  // Simulate a wrong checkout left by a previous release, outside the Hub API.
+  fs.renameSync(store.sourceCacheDir(id), join(root, 'original-cache'))
+  git(root, 'clone', '--quiet', b.url, store.sourceCacheDir(id))
+  assert.equal(version(store.sourceCacheDir(id)), '9.0.0')
   assert.equal((await updatePlugin(name)).plugin.version, '1.0.0')
   assert.equal(git(store.sourceCacheDir(id), 'config', 'remote.origin.url'), a.url)
+  assert.equal(version(store.sourceCacheDir(id)), '1.0.0')
+  assert.equal(version(store.installedDir(name)), '1.0.0')
 })
 
 test('pinned versions, unpinned installs and detail previews do not replace one another', async () => {
@@ -403,15 +448,18 @@ test('the update notification does not say disabled skills are running', async (
   assert.doesNotMatch(notices[0].body, /已.*生效/)
 })
 
-test('update and rollback work while the plugin directory is a live process cwd', async () => {
+test('update and rollback work while the plugin directory is another process cwd', async () => {
   const name = 'busy-directory'
   const id = 'in-place'
   const dir = join(catalog(id, [{ name, source: './plugin' }]), 'plugin')
   plugin(dir, name, '1.0.0')
   await installPlugin({ sourceId: id, pluginName: name })
-  const cwd = process.cwd()
-  process.chdir(store.installedDir(name))
+  const holder = spawn(process.execPath, ['-e', "process.stdin.resume(); console.log('ready')"], {
+    cwd: store.installedDir(name), windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'],
+  })
+  const closed = once(holder, 'close')
   try {
+    await Promise.race([once(holder.stdout, 'data'), closed.then(() => assert.fail('cwd holder exited early'))])
     plugin(dir, name, '2.0.0')
     await updatePlugin(name)
     assert.equal(version(store.installedDir(name)), '2.0.0')
@@ -420,8 +468,10 @@ test('update and rollback work while the plugin directory is a live process cwd'
     write(join(dir, '.claude-plugin', 'plugin.json'), { name, version: '3.0.0' })
     await assert.rejects(updatePlugin(name))
     assert.equal(version(store.installedDir(name)), '2.0.0')
+    assert.equal(store.readState().plugins.find(p => p.name === name).version, '2.0.0')
     assert.match(fs.readFileSync(join(store.dshSkillsDir(), name, 'SKILL.md'), 'utf8'), /2\.0\.0/)
   } finally {
-    process.chdir(cwd)
+    holder.stdin.end()
+    await closed
   }
 })

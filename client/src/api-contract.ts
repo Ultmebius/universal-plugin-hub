@@ -42,6 +42,7 @@ interface HubRequestMap {
   '/mcps/verify': HubMcpConfig
   '/mcps/toggle': { name: string; enabled: boolean }
   '/dsh-servers/toggle': { id: string; revision: string; enabled: boolean }
+  '/dsh-servers/tools/toggle': { id: string; toolName: string; enabled: boolean }
   '/skills/toggle': { id: string; enabled: boolean }
   '/skills/uninstall': { name: string }
   '/sources/reorder': { sourceIds: string[] }

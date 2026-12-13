@@ -36,7 +36,7 @@ import { cancelActivePluginProbes, abortPluginConnectorProbes } from './mcp/tran
 import { readMcpToolsState, MCP_TOOLS_STATE_PATH } from './mcp/tools-state.js'
 import { warmInstalledConnectorTools } from './mcp/discovery.js'
 import {
-  clearPluginToolCache, invalidateInstalledTools, stopPluginVerifications, unregisterPluginConnectors,
+  clearPluginToolCache, invalidateInstalledTools, legacyConnectorDefaults, stopPluginVerifications, unregisterPluginConnectors,
   clearOwnedTools, restorePluginConnectors, installedConnectorDetails,
 } from './mcp/plugin.js'
 
@@ -366,6 +366,7 @@ async function installFromCheckoutLocked({ sourceId, pluginName, row, dir, insta
   await abortPluginConnectorProbes(pluginName)
   const previous = existsSync(target) ? describePlugin(target, { sourceId, pluginName, readConnectors: getPluginConnectors }) : null
   const prevConnectors = previous?.ownership.connectors || []
+  const oldDefaults = installed && previous ? legacyConnectorDefaults(pluginName, previous.connectors) : undefined
   const mayWritePatch = installMayWriteCordisPatch(pluginName, dir, row, previous, prevConnectors, initialEnabled)
   if (mayWritePatch) loadCordisPatch(cordisPatchPath())
 
@@ -381,7 +382,7 @@ async function installFromCheckoutLocked({ sourceId, pluginName, row, dir, insta
     if (update) await update.publish()
     else await replaceManagedDirAsync(dir, target, undefined, false, { deferCleanup: true, inPlaceFallback: true, excludeNames: new Set(['.git']) })
     published = true
-    const result = await materializeAndRegisterPlugin({ sourceId, pluginName, row, target, installed, prevConnectors, initialEnabled, mayWritePatch, preferred, recovery })
+    const result = await materializeAndRegisterPlugin({ sourceId, pluginName, row, target, installed, prevConnectors, oldDefaults, initialEnabled, mayWritePatch, preferred, recovery })
     update?.discard()
     recovery?.discard()
     return result
@@ -400,7 +401,7 @@ async function installFromCheckoutLocked({ sourceId, pluginName, row, dir, insta
   }
 }
 
-async function materializeAndRegisterPlugin({ sourceId, pluginName, row, target, installed, prevConnectors, initialEnabled, mayWritePatch, preferred, recovery }) {
+async function materializeAndRegisterPlugin({ sourceId, pluginName, row, target, installed, prevConnectors, oldDefaults, initialEnabled, mayWritePatch, preferred, recovery }) {
   // Persist marketplace-declared components into the installed copy's manifest
   // when `strict: false` or when absent on disk, preserving any existing
   // `.codex-plugin/plugin.json` / root `plugin.json` metadata.
@@ -508,7 +509,7 @@ async function materializeAndRegisterPlugin({ sourceId, pluginName, row, target,
   if (prevConnectors.length || connectors.length) files.push(MCP_TOOLS_STATE_PATH())
   withFileRollback(installed ? files : [], () => {
     withCordisPatchBatch(() => {
-      if (installed) invalidateInstalledTools(pluginName, connectors)
+      if (installed) invalidateInstalledTools(pluginName, connectors, oldDefaults)
       register()
     })
     const latest = readState()
@@ -772,6 +773,7 @@ function mcpPublicToolName(server, rawName) {
 export function toolCallIconGroups() {
   const registrations = readCordisPatch().flatMap(block => block?.insert || [])
     .filter(entry => entry?.name === '@deepseek-ai/dsh-mcp-client' && typeof entry.config?.serverName === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(entry.config.serverName))
+  const byId = new Map(registrations.map(entry => [entry.id, entry]))
   const byServer = new Map()
   for (const entry of registrations) {
     const server = entry.config.serverName
@@ -786,7 +788,7 @@ export function toolCallIconGroups() {
     if (separator < 0) continue
     const owner = key.slice(0, separator)
     const server = key.slice(separator + 2)
-    if (byServer.get(server) === getConnectorId(owner, server)) owners.add(owner)
+    if (byServer.get(server) === getConnectorId(owner, server, byId)) owners.add(owner)
   }
   const installed = readState().plugins.filter(rec =>
     rec.enabled !== false && rec.name !== 'user-mcp' && owners.has(rec.name))
@@ -804,7 +806,7 @@ export function toolCallIconGroups() {
     const manifest = readPluginManifest(target)
     const tools = new Map()
     for (const { name } of getPluginConnectors(target, manifest)) {
-      if (byServer.get(name) !== getConnectorId(rec.name, name)) continue
+      if (byServer.get(name) !== getConnectorId(rec.name, name, byId)) continue
       for (const tool of toolsState[`${rec.name}::${name}`]?.cachedTools || []) {
         if (typeof tool?.name !== 'string' || !tool.name) continue
         const publicName = mcpPublicToolName(name, tool.name)
@@ -915,9 +917,10 @@ function buildInstalledPluginDetail(rec, shared = {}) {
   // icon falls back to "author name as a GitHub handle" and shows a stranger's
   // avatar while its own page shows the real logo.
   const identity = installedPluginIconIdentity(rec, installed ? target : undefined, targetManifest, marketRow)
+  const connectorWarning = installed && (plugin.connectors.warning || plugin.connectors.notice)
   const detail = installed ? {
     icons: identity.icons,
-    ...(plugin.connectors.warning ? { connectorWarning: plugin.connectors.warning } : {}),
+    ...(connectorWarning ? { connectorWarning } : {}),
     skills: plugin.skills,
     agents: plugin.agents,
     prompts: plugin.prompts,

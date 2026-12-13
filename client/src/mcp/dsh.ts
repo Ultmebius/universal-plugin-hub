@@ -6,20 +6,29 @@ const dshPackages: Record<string, string> = {
   '@deepseek-ai/dsh-linear': 'Linear',
 }
 
-type DshBundle = { name: string, installed: boolean, enabled: boolean, readOnlyReason?:string, error?: unknown, rows?: { entryId?: string }[] }
+type DshBundle = { name: string, installed: boolean, enabled: boolean, readOnlyReason?:string, error?: unknown, meta?: {icon?:string}, rows?: { entryId?: string }[] }
 type DshAuth = 'oauth' | 'token' | 'headers' | 'none'
 type DshAccount = { key?: string, packageName?: string, display: { phase: string, failure?: unknown } }
 type DshStatus = { name: string, configured: boolean, status: { state: string, toolCount?: number, reason?: string }, authorization?: { phase?: string } }
 type DshServer = {
   id: string, name: string, state: 'on' | 'off' | 'failed', writable?: boolean, legacy?: boolean, inherited?: boolean,
-  raw?: { transport?: string, url?: string, command?: string, authKind?: DshAuth, oauth?: unknown, headers?: Record<string,unknown> }
+  raw?: { transport?: string, url?: string, command?: string, authKind?: DshAuth, oauth?: unknown, headers?: Record<string,unknown>,
+    args?: string[], cwd?:string, env?:Record<string,string> }
 }
-type DshList = { available: boolean, servers: DshServer[], revision: string }
+type DshTools = {tools:{name:string,description?:string}[], disabledTools:string[], canToggleTools?:boolean}
+type DshDraftRow = {key:string,value:string,secret:boolean,ref?:string}
+type DshDraft = {
+  name:string, transport:'stdio'|'streamable-http', url:string, headers:DshDraftRow[],
+  command:string, args:string[], env:DshDraftRow[], cwd:string, auth:'none'|'token'|'oauth',
+  token:string, tokenRef?:string, clientId:string, scope:string
+}
+type DshList = { available: boolean, servers: DshServer[], revision: string, catalog?:(DshTools & {id:string,name:string})[] }
 type DshSnapshot = {
   bundles: DshBundle[], accounts: DshAccount[], servers: DshServer[],
   statuses: DshStatus[], revision: string
 }
 type DshRow = {
+  canEdit?:boolean, canRemove?:boolean, toolInfo?: DshTools, icon?: string,
   key: string, source: 'dsh-official' | 'dsh-custom', name: string,
   enabled: boolean, canToggle: boolean, canOpenSettings?: boolean, entryId?: string, packageName?: string,
   revision?: string, transport?: string, displayTarget?: string, fallbackWritable?: boolean,
@@ -37,7 +46,7 @@ function dshAuthKind(raw:NonNullable<DshServer['raw']>):DshAuth {
 }
 
 // Strip secrets immediately. A URL can contain a token in any of its path,
-// query, credentials or fragment. No raw configuration enters React state.
+// query, credentials or fragment. No raw configuration enters the list.
 function dshServerSummary({ id, name, state, raw, writable, legacy, inherited }: DshServer): DshServer {
   let safe: DshServer['raw']
   if (raw?.transport === 'stdio' && typeof raw.command === 'string') {
@@ -82,8 +91,10 @@ function dshRows(snapshot: DshSnapshot): DshRow[] {
     for (const row of bundle.rows || []) if (row.entryId) owned.add(row.entryId)
     const enabled = bundle.enabled
     const account = snapshot.accounts.find(a => a.packageName === bundle.name)
+    const icon = bundle.meta?.icon
     rows.push({
       source: 'dsh-official', key: 'dsh-official:' + bundle.name, packageName: bundle.name,
+      icon: typeof icon === 'string' && /^data:image\/[\w.+-]+;base64,/i.test(icon) ? icon : undefined,
       name: dshPackages[bundle.name], enabled, canToggle: !bundle.readOnlyReason,
       connectionState: !enabled ? 'disabled' : bundle.error ? 'failed' : 'enabled',
       authState: enabled ? account?.display.phase : undefined,
@@ -113,7 +124,7 @@ function dshRows(snapshot: DshSnapshot): DshRow[] {
 }
 
 function groupMcpRows<T extends { name:string, transport?:string }, P extends { name:string, owner:string }>(
-  native: DshRow[], hub: T[], plugins: P[], query: string,
+  native: DshRow[], hub: T[], plugins: P[], query: string, order:string[] = [],
 ) {
   const term = query.trim().toLowerCase()
   const matches = (...values: (string | undefined)[]) => !term || values.some(x => x?.toLowerCase().includes(term))
@@ -125,12 +136,17 @@ function groupMcpRows<T extends { name:string, transport?:string }, P extends { 
     seen.add(key)
   }
   const badge = (name:string, source:string) => collisions.has(name.toLowerCase()) ? source : ''
+  // Neither old profile format records a creation date. Seed the common
+  // order from the saved Hub list, then append newly observed identities.
+  const rank = new Map(order.map((key,i)=>[key,i]))
+  const servers = [
+    ...hub.map(row => ({ native:false as const, key:'hub:'+row.name, row, badge:badge(row.name,'Hub') })),
+    ...custom.map(row => ({ native:true as const, key:row.key, row, badge:badge(row.name,'DSH') })),
+  ].sort((a,b)=>(rank.get(a.key) ?? order.length)-(rank.get(b.key) ?? order.length))
   return {
+    order: servers.map(s=>s.key),
     official: native.filter(r => r.source === 'dsh-official' && matches(r.name, r.packageName)),
-    servers: [
-      ...custom.filter(r => matches(r.name, r.displayTarget, r.transport)).map(row => ({ native:true as const, row, badge:badge(row.name,'DSH') })),
-      ...hub.filter(r => matches(r.name, r.transport)).map(row => ({ native:false as const, row, badge:badge(row.name,'Hub') })),
-    ],
+    servers: servers.filter(s => matches(s.row.name, s.row.transport, s.native ? s.row.displayTarget : undefined)),
     plugins: plugins.filter(row => matches(row.name, row.owner)),
   }
 }
@@ -146,6 +162,8 @@ type DshRemote = {
   }
   connectors: {
     watchServers(s:AbortSignal):unknown
+    saveServer?(draft:DshDraft,revision:string,id:string):DshChange
+    removeServer?(id:string,revision:string):DshChange
     setServerEnabled(id:string, enabled:boolean, revision:string):DshChange
   }
   mcpManager: { watch(s:AbortSignal):unknown, probe?(name:string,signal:AbortSignal):Promise<DshReply<DshProbe>> }
@@ -176,7 +194,7 @@ function dshSwitchError(kind:string) {
 
 // Optional remotes arrive and leave independently during reload. The stream
 // consumer acknowledges only after the new snapshot has replaced the old one.
-function connectDsh(ctx:DshContext, publish:(rows:DshRow[])=>void, fallback:()=>Promise<DshList>,
+function connectDsh(ctx:DshContext, publish:(rows:DshRow[],ready:boolean)=>void, fallback:()=>Promise<DshList>,
     writeFallback?:(id:string, enabled:boolean, revision:string)=>DshChange) {
   const state:DshSnapshot = { bundles:[], servers:[], statuses:[], accounts:[], revision:'' }
   const disposers:(()=>void)[] = []
@@ -188,6 +206,10 @@ function connectDsh(ctx:DshContext, publish:(rows:DshRow[])=>void, fallback:()=>
   const overridden=new Map<string,Pick<DshRow,'revision'|'enabled'|'fallbackWritable'>>()
   let navigation:DshContext['pluginNavigation']
   let edit:DshRemote['connectors'] | undefined
+  // The remote already supplies the edit snapshot. Keep it private to the
+  // live subscription. Never put it in row summaries, storage or tool caches.
+  let editableServers:DshServer[]=[]
+  const discovered=new Map<string,DshTools>()
   let serverStream:DshStream<DshList> | undefined
   let stopped=false, generation=0, readId=0
   let pendingRead:ReturnType<typeof setTimeout> | undefined
@@ -202,12 +224,27 @@ function connectDsh(ctx:DshContext, publish:(rows:DshRow[])=>void, fallback:()=>
     const retained=useNative ? dshRows({...fallbackView,bundles:[],servers:localFallback.servers.filter(row=>row.legacy)})
       .filter(row=>!nativeKeys.has(row.key)) : []
     current=[...base,...retained]
+    for (const [key,info] of discovered) {
+      if (!current.some(r=>r.key===key && r.enabled && r.toolCount===info.tools.length)) discovered.delete(key)
+    }
     for (const key of overridden.keys()) if (!current.some(row=>row.key===key)) overridden.delete(key)
     for (const row of current) {
+      if (row.enabled) {
+        const group=state.bundles.find(b=>b.name===row.packageName)
+        const info=localFallback.catalog?.find(t=>group ? group.rows?.some(r=>r.entryId===t.id)
+          : t.id===row.entryId && t.name===row.name)
+        const cached=discovered.get(row.key)
+        if (info?.tools.length && (row.toolCount==null || info.tools.length===row.toolCount)) row.toolInfo=info
+        else if (cached) row.toolInfo={...cached,disabledTools:info?.disabledTools ?? [],canToggleTools:info?.canToggleTools}
+      }
       if (row.packageName) {
         row.canToggle &&= !!manager?.setBundleEnabled
-        row.canOpenSettings=!!(navigation?.openBundle || navigation?.openList)
+        row.canOpenSettings=!!navigation?.openBundle
       } else if (nativeKeys.has(row.key)) {
+        const source=editableServers.find(s=>s.id===row.entryId)
+        row.canOpenSettings=!!(edit && !row.legacy && row.entryId && navigation?.openList)
+        row.canEdit=!!(source?.raw && row.revision && edit?.saveServer)
+        row.canRemove=!!(row.canEdit && !source?.inherited && edit?.removeServer)
         row.canToggle &&= !!edit?.setServerEnabled
         row.fallbackWritable=false
       } else {
@@ -220,9 +257,11 @@ function connectDsh(ctx:DshContext, publish:(rows:DshRow[])=>void, fallback:()=>
         row.readOnly='overridden'
       } else if (locked) overridden.delete(row.key)
     }
-    publish(current)
+    publish(current, !!edit || localFallback.available)
   }
   function receive(list:DshList) {
+    if (list.revision!==state.revision) discovered.clear()
+    editableServers=list.available ? list.servers : []
     state.servers=list.available ? list.servers.map(dshServerSummary) : []
     state.revision=list.available ? list.revision : ''
     notify()
@@ -310,6 +349,7 @@ function connectDsh(ctx:DshContext, publish:(rows:DshRow[])=>void, fallback:()=>
   follow<DshList>('connectors',(r,s)=>r.connectors.watchServers(s),list=>{
     edit=list.available ? connectorRemote : undefined
     if (!edit) {
+      editableServers=[]
       state.revision=''
       notify()
       void readServers()
@@ -317,7 +357,7 @@ function connectDsh(ctx:DshContext, publish:(rows:DshRow[])=>void, fallback:()=>
     }
     receive(list)
   },(r,stream)=>{ connectorRemote=r.connectors; serverStream=stream },
-    ()=>{ connectorRemote=undefined; edit=undefined; serverStream=undefined; state.revision=''; notify(); void readServers() })
+    ()=>{ connectorRemote=undefined; edit=undefined; editableServers=[]; serverStream=undefined; state.revision=''; notify(); void readServers() })
   follow<DshStatus[]>('mcpManager',(r,s)=>r.mcpManager.watch(s),list=>{
     state.statuses=list.map(({name,configured,status,authorization})=>({
       name,configured,
@@ -410,7 +450,7 @@ function connectDsh(ctx:DshContext, publish:(rows:DshRow[])=>void, fallback:()=>
   }
   // Never probe on mount/refresh. A DSH probe uses an independent temporary
   // connection; even explicit callers must confirm local commands first.
-  async function probe(row:DshRow, confirmedLocal=false) {
+  async function probe(row:DshRow, confirmedLocal=false, listTools=false) {
     const service=mcp
     const fresh=()=>!stopped && service===mcp && current.some(x=>x.key===row.key && x.source==='dsh-custom'
       && x.revision===row.revision && x.name===row.name && x.transport===row.transport && !!x.transport && x.enabled
@@ -424,6 +464,12 @@ function connectDsh(ctx:DshContext, publish:(rows:DshRow[])=>void, fallback:()=>
       const answer=await service.probe(row.name,controller.signal)
       if (!fresh() || controller.signal.aborted) throw new Error()
       if (!answer.ok || !answer.value.ok || !answer.value.closeConfirmed || answer.value.cleanupError!==undefined) throw new Error()
+      if (listTools) {
+        const tools=answer.value.toolNames.map(name=>({name}))
+        if (answer.value.truncated || !current.some(r=>r.key===row.key && r.toolCount===tools.length)) throw new Error()
+        discovered.set(row.key,{tools,disabledTools:[]})
+        notify()
+      }
       return {toolCount:answer.value.toolNames.length,truncated:answer.value.truncated}
     } catch {
       throw new Error('DSH 未完成连接测试，请在原生设置中确认')
@@ -431,10 +477,39 @@ function connectDsh(ctx:DshContext, publish:(rows:DshRow[])=>void, fallback:()=>
       if (probes.get(row.key)===controller) probes.delete(row.key)
     }
   }
-  return {toggle, refresh, probe, openSettings(row:DshRow) {
-    if (stopped || !row.packageName || !current.some(x=>x.key===row.key && x.canOpenSettings)) return
-    if (navigation?.openBundle) navigation.openBundle(row.packageName)
-    else navigation?.openList?.()
+  function editor(row:DshRow) {
+    const service=edit
+    const {revision,entryId:id}=row
+    const server=editableServers.find(s=>s.id===id)
+    const valid=()=>!stopped && !!service && service===edit && row.canEdit && revision===state.revision
+      && current.some(r=>r.key===row.key && r.canEdit && r.name===row.name)
+    if (!valid() || !server?.raw || !id || !revision) throw dshSwitchError('changed')
+    async function commit(draft?:DshDraft) {
+      if (!valid() || (draft ? draft.name!==row.name : !row.canRemove)) throw dshSwitchError('changed')
+      let reply
+      try {
+        reply=await (draft ? service!.saveServer!(draft,revision!,id!) : service!.removeServer!(id!,revision!))
+      } catch {
+        serverStream?.restart()
+        throw new Error('无法确认保存结果，请刷新后检查 DSH 配置')
+      }
+      if (!reply.ok) {
+        serverStream?.restart()
+        if (reply.error?.code==='connectors/conflict') throw dshSwitchError('changed')
+        throw new Error('DSH 未完成操作，请检查服务器配置和凭据')
+      }
+    }
+    return {raw:server.raw,commit}
+  }
+  return {toggle, refresh, probe, editor, openSettings(row:DshRow, openServer?:(id:string,openList:()=>void)=>boolean) {
+    const live=current.find(x=>x.key===row.key && x.name===row.name && x.canOpenSettings)
+    if (stopped || !live) return false
+    if (live.packageName && navigation?.openBundle) {
+      navigation.openBundle(live.packageName)
+      return true
+    }
+    const nav=navigation
+    return !!(live.entryId && nav?.openList && openServer?.(live.entryId,()=>nav.openList?.()))
   }, dispose(){
     stopped=true
     clearTimeout(pendingRead)

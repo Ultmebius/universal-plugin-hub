@@ -76,7 +76,7 @@
 	function updateKvRow(kind, row, patch) {
 		const next = { ...row, ...patch };
 		if (Object.hasOwn(patch, "key") || Object.hasOwn(patch, "value")) {
-			const sensitive = isKvSensitive(kind, next.key, next.value);
+			const sensitive = !!next.ref || isKvSensitive(kind, next.key, next.value);
 			if (!sensitive) {
 				return { ...next, isSecret: false, secretToggleable: false, userToggledSecret: false };
 			}
@@ -133,7 +133,7 @@
 					toggleable: item.secretToggleable, hidden: item.isSecret,
 					input: {
 						"aria-label": label + "值 " + (idx + 1),
-						placeholder: label + "值",
+						placeholder: item.ref ? "留空保留已保存的凭据" : label + "值",
 						value: item.value,
 						onChange: (e) => {
 							const updated = [...rows];

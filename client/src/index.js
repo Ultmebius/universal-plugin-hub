@@ -96,6 +96,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 
 	// DSH connector adapter
 	// @include mcp/dsh.ts
+	// @include mcp/dsh-navigation.js
 	// End DSH connector adapter
 	// @include mcp/host-rows.js
 	// @include mcp/overview.js
@@ -138,6 +139,15 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	const inject = ["slots", "theme"];
 
 	function apply(ctx) {
+		if (ctx.inject && ctx.on) {
+			ctx.effect?.(() => startDshConnectors(ctx), "universal-plugin-hub: MCP list");
+			ctx.slots.inject("connectors.actions", () => ctx.slots.register({
+				name: "connectors.actions", id: "universal-plugin-hub.open-server",
+			}, function HubServerNavigation({ setView }) {
+				useEffect(() => { dshStores.get(ctx)?.router?.receive(setView); }, [setView]);
+				return null;
+			}));
+		}
 		ctx.effect?.(ensureCss, "universal-plugin-hub: styles");
 		ctx.effect?.(() => installAtPlugins(ctx), "universal-plugin-hub: @ plugins");
 		ctx.effect?.(() => installToolCallIcons(ctx), "universal-plugin-hub: tool call icons");

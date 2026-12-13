@@ -12,8 +12,8 @@ Object.assign(process.env, {
 after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
 const { readMarketplace, pluginDetail, listConnectors, invalidateMarketplaceCache } = await import('../src/parser.js')
 const { sourceCacheDir, installedDir, dshSkillsDir, readState, writeState, compiledHooksPath } = await import('../src/store.js')
-const {installPlugin,installedPluginDetail,installedPluginIconIdentity,togglePlugin,uninstallPlugin,syncAllInstalledSkillsToDsh}=await import('../src/install.js')
-const {collectPluginCapabilities,listAtPlugins}=await import('../src/at-plugins.js')
+const { installPlugin, installedPluginDetail, installedPluginIconIdentity, togglePlugin, uninstallPlugin, syncAllInstalledSkillsToDsh } = await import('../src/install.js')
+const { collectPluginCapabilities, listAtPlugins } = await import('../src/at-plugins.js')
 const id = 'test-bundles'
 const root = sourceCacheDir(id)
 writeState({...readState(),sources:[{id,name:'Test',url:'offline'}]})
@@ -122,7 +122,43 @@ test('explicit scope never falls back to all siblings on missing, empty or escap
   assert.deepEqual(names(detail('core-skills')),['hyperframes'])
 })
 
+test('unavailable variant root keeps siblings visible without widening the requested scope', t => {
+  catalog()
+  const native = fs.realpathSync.native
+  const fault = t.mock.method(fs.realpathSync, 'native', (path, ...args) => {
+    if (path === root) throw Object.assign(new Error('checkout moved'), { code: 'ENOENT' })
+    return native(path, ...args)
+  })
+  try {
+    const rows = readMarketplace(id)
+    assert.deepEqual(rows.map(row => row.name), ['hyperframes', 'core-skills', 'different'])
+    assert.match(rows[1].description, /6 个技能路径无效/)
+    assert.deepEqual(names(detail('core-skills')), [])
+  } finally {
+    fault.mock.restore()
+    invalidateMarketplaceCache(id)
+  }
+})
+
 const install = (pluginName, refresh=false) => installPlugin({sourceId:id,pluginName,refresh})
+test('selecting a nested skill keeps its assets without exposing the ancestor as a skill', async () => {
+  const parent = join(root, 'skills', 'parent')
+  write(join(parent, 'SKILL.md'), 'unselected parent')
+  write(join(parent, 'child/SKILL.md'), 'selected child')
+  write(join(parent, 'child/assets/value.txt'), 'asset')
+  catalog(['./skills/parent/child'])
+  try {
+    assert.deepEqual(names(detail('core-skills')), ['child'])
+    await install('core-skills')
+    assert.deepEqual(names(installedPluginDetail('core-skills')), ['child'])
+    assert.equal(fs.readFileSync(join(dshSkillsDir(), 'child/assets/value.txt'), 'utf8'), 'asset')
+    assert.equal(fs.existsSync(join(dshSkillsDir(), 'parent/SKILL.md')), false)
+  } finally {
+    if (readState().plugins.some(p => p.name === 'core-skills')) await uninstallPlugin('core-skills')
+    fs.rmSync(parent, { recursive: true, force: true })
+    catalog()
+  }
+})
 test('a short alias inherits its shared brand even when a previous install cached its ID as the title', async () => {
   const dir = join(root, 'revenuecat')
   write(join(dir, '.claude-plugin/plugin.json'), { name: 'revenuecat', displayName: 'RevenueCat' })
@@ -370,12 +406,18 @@ test('registry metadata is not a connector and explicit services win, including 
     {type:'sse',url:'https://example.org/sse'}, {type:'http',url:'file:///tmp/bad'}]})
   assert.equal(new Set(listConnectors(dir,{}).map(c=>c.name)).size,2)
   write(join(dir,'server.json'),{...registry,remotes:undefined,packages:[{identifier:'unused'}]})
-  assert.deepEqual(listConnectors(dir,{}),[])
+  const packagesOnly = listConnectors(dir, {})
+  assert.equal(packagesOnly.length, 0)
+  assert.match(packagesOnly.notice, /MCP/)
+  assert.equal(packagesOnly.warning, undefined)
+  assert.equal(listConnectors(dir, explicit).notice, undefined)
   write(join(dir,'server.json'),{repository:{url:'https://example.org/mcp'}})
   assert.equal(listConnectors(dir,{})[0].name,'repository')
 })
 
-test('registry-only connections stay off on install and re-enable',async()=>{
+test('registry-only connections stay off on install and re-enable',async t=>{
+  const { MCP_ACTIVATIONS } = await import('../src/mcp/tools-state.js')
+  const probes = t.mock.method(MCP_ACTIVATIONS, 'set')
   const {createServer}=await import('node:http')
   let hits=0
   const server=createServer((req,res)=>{hits++;res.writeHead(404).end()})
@@ -385,11 +427,13 @@ test('registry-only connections stay off on install and re-enable',async()=>{
     write(join(root,'server.json'),{...registry,repository:{url:'http://127.0.0.1:'+server.address().port+'/repo'},
       remotes:[{type:'streamable-http',url:'http://127.0.0.1:'+server.address().port+'/mcp'}]})
     await install('hyperframes')
-    await new Promise(resolve=>setTimeout(resolve,100))
+    assert.equal(installedPluginDetail('hyperframes').connectors[0].enabled, false)
     await togglePlugin('hyperframes',false)
     const result=await togglePlugin('hyperframes',true)
-    assert.deepEqual(result.pendingConnectors??[],[])
-    await new Promise(resolve=>setTimeout(resolve,100))
+    assert.equal(result.ok, true)
+    assert.equal(result.pendingConnectors, undefined)
+    assert.equal(probes.mock.callCount(), 0)
+    assert.equal(installedPluginDetail('hyperframes').connectors[0].enabled, false)
     assert.equal(hits,0)
     await uninstallPlugin('hyperframes')
   } finally {server.close()}

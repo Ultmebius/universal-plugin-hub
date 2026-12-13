@@ -21,7 +21,22 @@ export function clearPluginToolCache(pluginName) {
   }
 }
 
-export function invalidateInstalledTools(pluginName, connectors) {
+// Resolve old defaults while relative commands, cwd and manifest fallbacks
+// still refer to the previous installation. Never infer ownership by name.
+export function legacyConnectorDefaults(pluginName, connectors) {
+  const defaults = new Map()
+  const state = readMcpToolsState()
+  for (const c of connectors) {
+    const saved = state[`${pluginName}::${c.name}`]
+    if (!saved?.pluginConnectorOwned || saved.pluginActivation != null || c.registryOnly || connectorRequiresAuth(c)
+      || saved.savedConnectorDefinition || saved.savedConnectorTemplate || saved.savedOAuthRemoteConfig) continue
+    const definition = connectorDefinition(pluginName, c.name, c, true)
+    defaults.set(c.name, canonicalConnectorSpec(definition, pluginName, installedDir(pluginName)))
+  }
+  return defaults
+}
+
+export function invalidateInstalledTools(pluginName, connectors, oldDefaults = new Map()) {
   // The new copy may ship different tools behind an unchanged command/URL.
   const toolsState = readMcpToolsState()
   let changed = false
@@ -34,13 +49,16 @@ export function invalidateInstalledTools(pluginName, connectors) {
     // Only replace defaults that Hub itself enabled. Re-probing an obsolete
     // registration would keep using its old endpoint, even after an update
     // introduced a login requirement or another owner of the new endpoint.
-    if (saved.pluginActivation === 'auto' && !saved.savedConnectorDefinition
+    const legacy = saved.pluginActivation == null && saved.pluginConnectorOwned && oldDefaults.has(connector.name)
+    if ((saved.pluginActivation === 'auto' || legacy) && !saved.savedConnectorDefinition
       && !saved.savedConnectorTemplate && !saved.savedOAuthRemoteConfig) {
       const live = getConnectorEntry(pluginName, connector.name)?.config
       if (live && !remoteConfigFromEntry(live)) {
         const spec = definition => canonicalConnectorSpec(definition, pluginName, installedDir(pluginName))
-        if (connector.registryOnly || connectorRequiresAuth(connector) ||
-          spec(live) !== spec(connectorDefinition(pluginName, connector.name, connector, true))) {
+        const current = spec(live)
+        if ((!legacy || current === oldDefaults.get(connector.name)) &&
+          (connector.registryOnly || connectorRequiresAuth(connector) ||
+          current !== spec(connectorDefinition(pluginName, connector.name, connector, true)))) {
           unregisterConnector(pluginName, connector.name)
         }
       }
@@ -184,7 +202,8 @@ export function restorePluginConnectors(pluginName, pluginConnectors, canEnable,
 export function installedConnectorDetails(rec, target, connectors, getPatchEntries, getToolsState) {
   return connectors.map((c) => {
     const needsAuth = connectorRequiresAuth(c)
-    const savedEntry = getPatchEntries().get(getConnectorId(rec.name, c.name))
+    const entries = getPatchEntries()
+    const savedEntry = entries.get(getConnectorId(rec.name, c.name, entries))
     const toolsKey = `${rec.name}::${c.name}`
     const toolState = () => getToolsState()[toolsKey]
     const authenticated = connectorAuthenticated(c, savedEntry)

@@ -138,13 +138,13 @@
 		const serverEnabled = (pluginRecord?.enabled !== false && plugin?.enabled !== false);
 		const isEnabled = optimisticEnabled !== null ? optimisticEnabled : serverEnabled;
 		const author = plugin.detail?.author || plugin.author;
-		const skills = plugin.skillVariant && !installed
-			? (plugin.detail?.skills || [])
-			: (plugin.detail && Array.isArray(plugin.detail.skills) && plugin.detail.skills.length > 0)
-			? plugin.detail.skills
-			: (Array.isArray(plugin.skills) && plugin.skills.length > 0
-				? plugin.skills
-				: (pluginRecord && Array.isArray(pluginRecord.skills) ? pluginRecord.skills : []));
+		// A variant's raw skills can be file paths. Only the resolved detail
+		// describes its available skills, including an explicitly empty scope.
+		let skills = Array.isArray(plugin.detail?.skills) ? plugin.detail.skills : [];
+		if (!skills.length && (!plugin.skillVariant || installed)) {
+			if (Array.isArray(plugin.skills) && plugin.skills.length) skills = plugin.skills;
+			else if (Array.isArray(pluginRecord?.skills)) skills = pluginRecord.skills;
+		}
 		const agents = (plugin.detail && Array.isArray(plugin.detail.agents) && plugin.detail.agents.length > 0)
 			? plugin.detail.agents
 			: (Array.isArray(plugin.agents) && plugin.agents.length > 0

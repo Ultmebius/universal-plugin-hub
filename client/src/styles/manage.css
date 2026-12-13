@@ -173,22 +173,10 @@
 }
 .cpm-menu-pop,
 .cpm-select-menu {
-	background: rgba(255, 255, 255, 0.72);
-	backdrop-filter: blur(20px) saturate(180%);
-	-webkit-backdrop-filter: blur(20px) saturate(180%);
-	border: 1px solid rgba(0, 0, 0, 0.08);
 	border-radius: var(--dsw-radius-lg, 16px);
 	corner-shape: squircle;
 	padding: 5px;
-	box-shadow: 0 16px 36px -4px rgba(0, 0, 0, 0.10), 0 2px 8px rgba(0, 0, 0, 0.04);
 	animation: cpmPopIn 0.15s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-}
-.cpm-dark :is(.cpm-menu-pop, .cpm-select-menu) {
-	background: rgba(32, 32, 35, 0.75);
-	backdrop-filter: blur(22px) saturate(180%);
-	-webkit-backdrop-filter: blur(22px) saturate(180%);
-	border: 1px solid var(--cpm-modal-border);
-	box-shadow: var(--cpm-shadow);
 }
 .cpm-menu-item,
 .cpm-select-item {
@@ -204,70 +192,98 @@
 }
 .cpm-menu-item:hover { background: var(--cpm-tab-hover); }
 .cpm-menu-item.danger { color: #ef4444; }
-.cpm-filter-menu > .cpm-menu-item {
-	display: block;
-	width: 100%;
-	border: 0;
-	background: transparent;
-	font-family: inherit;
-	text-align: start;
-	white-space: nowrap;
+.cpm-top-menu-anchor {
+	position: relative;
+	display: flex;
 }
-.cpm-filter-menu > .cpm-menu-item:hover { background: var(--cpm-tab-hover); }
-.cpm-filter-menu > .cpm-menu-item:focus-visible {
-	outline: 1px solid var(--cpm-accent);
-	outline-offset: -1px;
+.cpm-top-menu-anchor > .cpm-add-btn {
+	width: auto;
+	height: 30px;
+	padding: 0 8px;
+	gap: 3px;
 }
-.cpm-filter-menu > .cpm-updates-menu-item {
+.cpm-top-menu-anchor > .cpm-menu-pop {
+	--menu-radius: var(--dsw-radius-md, 12px);
+	--menu-padding: 5px;
+	--menu-hover: var(--cpm-tab-hover);
+	top: calc(100% + 8px);
+	width: max-content;
+	min-width: 128px;
+	box-sizing: border-box;
+	padding: var(--menu-padding);
+	border-radius: var(--menu-radius);
+	corner-shape: initial;
+}
+.cpm-top-menu-anchor > .cpm-filter-menu {
+	min-width: 144px;
+}
+.cpm-dark .cpm-top-menu-anchor > .cpm-menu-pop {
+	--menu-hover: #2f3032;
+}
+.cpm-top-menu-anchor .cpm-menu-item {
 	display: flex;
 	align-items: center;
-	justify-content: space-between;
-	gap: 10px;
-	padding-block: 5px;
+	gap: 8px;
+	box-sizing: border-box;
+	min-height: 32px;
+	padding: 6px 10px;
+	margin: 0;
+	width: 100%;
+	border: 0;
+	/* Keep the hover surface concentric with the menu's 1px border. */
+	border-radius: max(0px, calc(var(--menu-radius) - var(--menu-padding) - 1px));
+	corner-shape: initial;
+	background: transparent;
+	font: inherit;
+	font-size: 13px;
+	line-height: 20px;
+	text-align: start;
+	white-space: nowrap;
+	transition: none;
+}
+.cpm-top-menu-anchor .cpm-menu-item:hover {
+	background: var(--menu-hover);
+}
+.cpm-top-menu-anchor .cpm-menu-item:focus-visible {
+	outline: 2px solid var(--cpm-accent);
+	outline-offset: -2px;
+}
+.cpm-filter-count, .cpm-updates-count {
+	margin-inline-start: auto;
+	font-variant-numeric: tabular-nums;
+}
+.cpm-filter-count {
+	color: var(--cpm-muted);
+}
+.cpm-top-menu-anchor .cpm-menu-item > svg {
+	flex: none;
+	color: var(--cpm-text-sub);
+}
+.cpm-filter-menu > .cpm-updates-menu-item {
+	color: color-mix(in srgb, var(--cpm-accent) 68%, var(--cpm-text));
+}
+.cpm-filter-menu > .cpm-updates-menu-item > svg {
+	color: inherit;
+	transform-origin: center;
+}
+@media (prefers-reduced-motion: no-preference) {
+	.cpm-filter-menu > .cpm-updates-menu-item > svg {
+		animation: cpm-spin-anim 3.6s linear infinite;
+	}
 }
 .cpm-updates-count {
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
-	gap: 5px;
 	box-sizing: border-box;
-	min-inline-size: 30px;
-	block-size: 18px;
+	min-inline-size: 20px;
+	block-size: 20px;
 	padding-inline: 6px;
-	border: 1px solid transparent;
 	border-radius: 999px;
-	color: var(--cpm-muted);
-	font-size: 11px;
+	background: color-mix(in srgb, var(--cpm-accent) 14%, transparent);
+	color: color-mix(in srgb, var(--cpm-accent) 62%, var(--cpm-text));
 	font-weight: 600;
-	font-variant-numeric: tabular-nums;
 	line-height: 1;
-}
-.cpm-updates-menu-item.is-unread .cpm-updates-count {
-	border-color: color-mix(in srgb, var(--cpm-accent) 32%, transparent);
-	background: color-mix(in srgb, var(--cpm-accent) 9%, transparent);
-	color: color-mix(in srgb, var(--cpm-accent) 57%, var(--cpm-text));
-}
-.cpm-updates-signal {
-	position: relative;
-	inline-size: 5px;
-	block-size: 5px;
-	border-radius: 50%;
-	background: currentColor;
-}
-@media (prefers-reduced-motion: no-preference) {
-	.cpm-updates-signal::after {
-		content: "";
-		position: absolute;
-		inset: -2px;
-		border: 1px solid currentColor;
-		border-radius: inherit;
-		opacity: 0;
-		animation: cpmUpdateSignalIn 460ms cubic-bezier(0.22, 1, 0.36, 1) 100ms;
-	}
-}
-@keyframes cpmUpdateSignalIn {
-	from { transform: scale(0.55); opacity: 0.75; }
-	to { transform: scale(1.6); opacity: 0; }
 }
 .cpm-tabs {
 	display: flex;

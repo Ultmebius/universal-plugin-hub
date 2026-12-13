@@ -2,6 +2,8 @@ import test, { after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -20,9 +22,12 @@ after(() => {
 const { readState, writeState, installedDir, sourceCacheDir } = await import('../src/store.js')
 const {
   installedPluginDetail, togglePlugin, installPlugin, uninstallPlugin, toggleConnector, setToolDisabled,
-  readMcpToolsState, enableConnector, getConnectorEntry, getConnectorId,
+  readMcpToolsState, writeMcpToolsState, enableConnector, getConnectorEntry, getConnectorId,
 } = await import('../src/install.js')
 const { MCP_ACTIVATIONS } = await import('../src/mcp/tools-state.js')
+const { CONNECTOR_ID_CONFLICT } = await import('../src/mcp/definitions.js')
+const { MCP_AUTH_TIMEOUT_MS } = await import('../src/mcp/transport.js')
+const repoRoot = new URL('../', import.meta.url)
 const { warmInstalledConnectorTools } = await import('../src/mcp/discovery.js')
 
 function write(file, data) {
@@ -34,7 +39,7 @@ function plugin(name, config, service = 'search') {
   write(join(installedDir(name), '.mcp.json'), { mcpServers: { [service]: config } })
   const record = { name, enabled: true, installedAt: Date.now(), sourceId: 'local' }
   const state = readState()
-  writeState({ ...state, plugins: [...state.plugins, record] })
+  writeState({ ...state, plugins: [...state.plugins.filter(p => p.name !== name), record] })
   return record
 }
 
@@ -93,8 +98,10 @@ test('stdio compares actual command, arguments, cwd and expanded environment', (
   const scoped = { ...config, env: { CONFIG: '${PLUGIN_DATA}' } }
   plugin('scoped-one', scoped)
   plugin('scoped-two', scoped)
+  assert.ok(group('scoped-one') && group('scoped-two'))
   assert.notEqual(group('scoped-one'), group('scoped-two'))
   for (const owner of ['root-a', 'root-b']) plugin(owner, { ...config, args: ['${PLUGIN_ROOT}'] })
+  assert.ok(group('root-a') && group('root-b'))
   assert.notEqual(group('root-a'), group('root-b'))
   for (const [name, diff] of Object.entries({
     runtime: { args: ['-e', 'read(process.env.PLUGIN_DATA)'] },
@@ -102,8 +109,8 @@ test('stdio compares actual command, arguments, cwd and expanded environment', (
   })) {
     plugin(name + '-a', { ...config, ...diff })
     plugin(name + '-b', { ...config, ...diff })
-    const a = group(name + '-a')
-    assert.ok(!a || a !== group(name + '-b'), name)
+    assert.equal(group(name + '-a'), undefined, name)
+    assert.equal(group(name + '-b'), undefined, name)
   }
 })
 
@@ -131,7 +138,8 @@ async function fixture(t) {
 }
 
 async function settled() {
-  for (let i = 0; i < 250 && MCP_ACTIVATIONS.size; i++) await delay(20)
+  const deadline = Date.now() + 2 * MCP_AUTH_TIMEOUT_MS + 1000
+  while (MCP_ACTIVATIONS.size && Date.now() < deadline) await delay(20)
   assert.equal(MCP_ACTIVATIONS.size, 0)
 }
 
@@ -169,7 +177,7 @@ test('concurrent installs start once, explicit switches survive plugin off/on an
     console.log(JSON.stringify(installedDetails().filter(p => ['alpha', 'beta'].includes(p.name))
       .map(p => [p.connectors[0].connected, p.connectors[0].groupKey])))
   `
-  const restored = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', restart], { encoding: 'utf8' }))
+  const restored = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', restart], { cwd: repoRoot, encoding: 'utf8' }))
   assert.equal(restored.length, 2)
   assert.equal(restored[0][0], true)
   assert.equal(restored[1][0], true)
@@ -188,6 +196,27 @@ test('concurrent installs start once, explicit switches survive plugin off/on an
   assert.equal(getConnectorEntry(idle, 'search'), null)
 })
 
+test('upgrade recognizes only unmarked legacy registrations matching the previous plugin default', async t => {
+  const { config } = await fixture(t)
+  const names = ['default-owner','custom-owner']
+  const install = marketplace('legacy', names)
+  for (const name of names) {
+    const old = config.url + '/' + name
+    await install(name, { url: old })
+    if (name === 'custom-owner') {
+      await enableConnector(name, 'search', { url: old + '/mine' }, { rememberDefinition: false })
+    }
+    const state = readMcpToolsState(), key = name + '::search'
+    assert.equal(state[key].pluginConnectorOwned, true)
+    delete state[key].pluginActivation
+    state[key].disabledTools = ['restricted']
+    writeMcpToolsState(state)
+    await install(name, { url: old + '/new' })
+    assert.equal(getConnectorEntry(name, 'search')?.config.url, old + (name === 'default-owner' ? '/new' : '/mine'))
+    assert.deepEqual(readMcpToolsState()[key].disabledTools, ['restricted'])
+  }
+})
+
 test('case-only differences in HTTP field names do not start a second connection', async t => {
   const { config, calls } = await fixture(t)
   for (const [name, field, value] of [['one', 'X-Project', 'a'], ['two', 'x-project', 'a'], ['three', 'X-Project', 'b']]) {
@@ -198,6 +227,72 @@ test('case-only differences in HTTP field names do not start a second connection
   await settled()
   assert.equal(calls.starts, 2)
   assert.deepEqual(['one', 'two', 'three'].map(name => row(name).connected), [true, false, true])
+})
+
+test('a failed write during deactivation keeps the live connection and the previous preference', async t => {
+  const { config } = await fixture(t)
+  const name = 'persist-failure'
+  plugin(name, config)
+  assert.equal((await enableConnector(name, 'search', config, { rememberDefinition: false })).ok, true)
+  const state = readMcpToolsState()
+  const originalRename = fs.renameSync, originalWrite = fs.writeFileSync
+  let failing = '.mcp-tools-state.json'
+  const fail = file => {
+    if (String(file).endsWith(failing)) throw new Error('storage unavailable')
+  }
+  const rename = t.mock.method(fs, 'renameSync', (from, to) => { fail(to); return originalRename(from, to) })
+  const write = t.mock.method(fs, 'writeFileSync', (file, ...args) => { fail(file); return originalWrite(file, ...args) })
+  syncBuiltinESMExports()
+  try {
+    for (failing of ['.mcp-tools-state.json', 'cordis.patch.yml']) {
+      assert.throws(() => toggleConnector(name, 'search', false), /storage unavailable/)
+      assert.equal(getConnectorEntry(name, 'search')?.config.url, config.url)
+      assert.deepEqual(readMcpToolsState(), state)
+    }
+  } finally {
+    rename.mock.restore()
+    write.mock.restore()
+    syncBuiltinESMExports()
+  }
+  assert.equal(toggleConnector(name, 'search', false).ok, true)
+  assert.equal(readMcpToolsState()[name + '::search'].pluginActivation, 'off')
+})
+
+test('an obsolete automatic probe cannot suppress the new installation of the same connector', async t => {
+  const { config } = await fixture(t)
+  plugin('replaced', config)
+  let current = true
+  const first = enableConnector('replaced', 'search', config, {
+    automatic: true, rememberDefinition: false, canEnable: () => current,
+  })
+  current = false
+  const next = { url: config.url + '/next' }
+  const second = enableConnector('replaced', 'search', next, {
+    automatic: true, rememberDefinition: false, canEnable: () => true,
+  })
+  const [oldResult, newResult] = await Promise.all([first, second])
+  assert.equal(oldResult.ok, false)
+  assert.equal(newResult.ok, true)
+  assert.equal(getConnectorEntry('replaced', 'search').config.url, next.url)
+})
+
+test('a registry entry restores only a previously enabled manual service, using its saved endpoint', async t => {
+  const { config, calls } = await fixture(t)
+  const { writeCordisPatch } = await import('../src/install.js')
+  const owner = 'saved-registry'
+  const record = plugin(owner, config)
+  const registry = [{ name: 'search', registryOnly: true, url: config.url + '/changed' }]
+  assert.equal((await enableConnector(owner, 'search', config)).ok, true)
+  writeCordisPatch([])
+  warmInstalledConnectorTools(owner, registry, record)
+  await settled()
+  assert.equal(getConnectorEntry(owner, 'search')?.config.url, config.url)
+  assert.equal(readMcpToolsState()[owner + '::search'].pluginActivation, 'manual')
+  toggleConnector(owner, 'search', false)
+  warmInstalledConnectorTools(owner, registry, record)
+  await settled()
+  assert.equal(calls.starts, 2)
+  assert.equal(getConnectorEntry(owner, 'search'), null)
 })
 
 test('failed automatic probes release the group and a pending manual enable takes precedence', async t => {
@@ -293,11 +388,40 @@ test('an automatically launched stdio connector switches to the updated command 
   assert.equal(getConnectorEntry('cli', 'search')?.config.args.at(-1), 'first')
   await install('cli', { command: process.execPath, args: argv('second') })
   assert.equal(getConnectorEntry('cli', 'search')?.config.args.at(-1), 'second')
+  const legacy = readMcpToolsState()
+  delete legacy['cli::search'].pluginActivation
+  writeMcpToolsState(legacy)
+  await install('cli', { command: process.execPath, args: argv('third') })
+  assert.equal(getConnectorEntry('cli', 'search')?.config.args.at(-1), 'third')
   await install('owner-env', { command: process.execPath, args: argv('second'), env: { PLUGIN_DATA: '${PLUGIN_DATA}' } }, false)
   assert.equal(getConnectorEntry('owner-env', 'search'), null)
   await togglePlugin('owner-env', true)
   await settled()
   assert.equal(getConnectorEntry('owner-env', 'search')?.config.args.at(-1), 'second')
+})
+
+test('connector IDs isolate hyphen boundaries and punctuation, including after a sibling is removed', async t => {
+  const { config } = await fixture(t)
+  const names = [['one-two', 'search'], ['one', 'two-search'], ['one', 'two.search']]
+  plugin('one-two', config)
+  plugin('one', { url: config.url + '/two' }, 'two-search')
+  write(join(installedDir('one'), '.mcp.json'), { mcpServers: {
+    'two-search': { url: config.url + '/two' }, 'two.search': { url: config.url + '/three' },
+  } })
+  const urls = [config.url, config.url + '/two', config.url + '/three']
+  const entryUrl = ([owner, name]) => getConnectorEntry(owner, name)?.config.url
+  for (const [i, [owner, name]] of names.entries()) {
+    assert.equal(entryUrl([owner, name]), undefined)
+    assert.equal((await enableConnector(owner, name, { url: urls[i] })).ok, true)
+  }
+  assert.deepEqual(names.map(entryUrl), urls)
+  assert.equal(new Set(names.map(([owner, name]) => getConnectorId(owner, name))).size, 3)
+  assert.deepEqual(installedPluginDetail('one').connectors.map(c => c.displayUrl).sort(), urls.slice(1).sort())
+  await uninstallPlugin('one-two')
+  assert.deepEqual(names.map(entryUrl), [undefined, ...urls.slice(1)])
+  toggleConnector('one', 'two.search', false)
+  assert.equal(entryUrl(names[1]), urls[1])
+  assert.equal(entryUrl(names[2]), undefined)
 })
 
 test('colliding plugin slugs retain independent registrations when either owner is removed', async t => {
@@ -322,10 +446,22 @@ test('colliding plugin slugs retain independent registrations when either owner 
     import { getConnectorEntry } from './src/install.js'
     console.log(getConnectorEntry('plug-in', 'search')?.id)
   `
-  assert.equal(execFileSync(process.execPath, ['--input-type=module', '-e', restart], { encoding: 'utf8' }).trim(), secondary)
+  assert.equal(execFileSync(process.execPath, ['--input-type=module', '-e', restart], { cwd: repoRoot, encoding: 'utf8' }).trim(), secondary)
   await install('plug.in', config)
   await uninstallPlugin('plug-in')
   assert.equal(getConnectorEntry('plug.in', 'search')?.config.url, config.url)
+})
+
+test('a missing installation directory does not transfer a live legacy connector to a colliding owner', async t => {
+  const { config } = await fixture(t)
+  plugin('missing.a', config)
+  assert.ok((await enableConnector('missing.a', 'search', config)).ok)
+  rmSync(installedDir('missing.a'), { recursive: true, force: true })
+  plugin('missing-a', { url: config.url + '/other' })
+  assert.equal(getConnectorEntry('missing-a', 'search')?.config.url, undefined)
+  assert.equal((await toggleConnector('missing-a', 'search', true)).error, CONNECTOR_ID_CONFLICT)
+  await uninstallPlugin('missing-a')
+  assert.equal(getConnectorEntry('missing.a', 'search')?.config.url, config.url)
 })
 
 test('a previously ambiguous legacy slug cannot borrow credentials or overwrite a live registration', async t => {
@@ -335,7 +471,7 @@ test('a previously ambiguous legacy slug cannot borrow credentials or overwrite 
   plugin('old-a', { url: config.url + '/other' })
   assert.equal(getConnectorEntry('old-a', 'search'), null)
   assert.ok(!group('old-a'))
-  assert.match((await toggleConnector('old-a', 'search', true)).error, /冲突/)
+  assert.equal((await toggleConnector('old-a', 'search', true)).error, CONNECTOR_ID_CONFLICT)
   toggleConnector('old-a', 'search', false)
   await uninstallPlugin('old-a')
   assert.equal(getConnectorEntry('old.a', 'search')?.config.url, config.url)

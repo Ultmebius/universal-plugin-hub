@@ -189,11 +189,11 @@ async function resolveLocalImportTarget(body) {
   return { target: body?.path, stagedId: null, tempUploadDir: null }
 }
 
-export function mountRoutes(webServer, skills = null, applyProfile = null, ensureHostPackages = null, host = null) {
+export function mountRoutes(webServer, skills = null, applyProfile = null, ensureHostPackages = null, host = null, hasDshToolGuard = () => false) {
   const r = webServer.register({
     kind: 'prefix',
     path: API_PREFIX,
-    handler: (req, res) => handle(req, res, API_PREFIX, skills, applyProfile, ensureHostPackages, host),
+    handler: (req, res) => handle(req, res, API_PREFIX, skills, applyProfile, ensureHostPackages, host, hasDshToolGuard),
   })
   return () => {
     cleanupAllStagedUploads()
@@ -295,7 +295,7 @@ function resolvePluginIconDir(sourceId, name) {
 }
 
 
-async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile = null, ensureHostPackages = null, host = null) {
+async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile = null, ensureHostPackages = null, host = null, hasDshToolGuard = () => false) {
   const url = new URL(req.url, 'http://localhost')
   const path = url.pathname.slice(prefix.length).replace(/\/+$/, '') || '/'
   const method = req.method ?? 'GET'
@@ -789,7 +789,7 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
     // ── user-added MCP servers (standalone, not tied to an installed plugin) ──
     if (method === 'GET' && path === '/dsh-servers') {
       res.setHeader('Cache-Control', 'no-store')
-      try { return sendJson(res, 200, fallbackServers(host)) }
+      try { return sendJson(res, 200, fallbackServers(host, hasDshToolGuard())) }
       catch { return sendJson(res, 503, { error: '无法读取 DSH 服务器列表' }) }
     }
     if (method === 'POST' && path === '/dsh-servers/toggle') {
@@ -802,6 +802,16 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
         if (err.code === 'unsupported') return sendJson(res, 422, { error: err.message })
         return sendJson(res, 503, { error: 'DSH 未能切换此服务，请检查连接器设置' })
       }
+    }
+    if (method === 'POST' && path === '/dsh-servers/tools/toggle') {
+      requireSameOrigin(req)
+      const { id, toolName, enabled } = await readJsonBody(req, 8192)
+      if (!hasDshToolGuard()) return sendJson(res, 422, { error: '当前 DSH 不支持单独开关工具' })
+      const entry = fallbackServers(host).catalog?.find(row => row.id === id)
+      if (typeof enabled !== 'boolean' || !entry || typeof toolName !== 'string' || !toolName || toolName.length > 512) {
+        return sendJson(res, 409, { error: 'DSH 工具列表已变更，请刷新后重试' })
+      }
+      return sendJson(res, 200, { ok: true, disabledTools: setToolDisabled('@dsh', id, toolName, !enabled) })
     }
     if (method === 'GET' && path === '/mcps') {
       const state = readState()
@@ -1122,11 +1132,11 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
       // The installed directory is keyed by name alone. Only an explicit match
       // may supply files, saved settings or active status to a market preview.
       // The legacy /plugins/:name route still resolves the installed copy.
-      let installed
+      let preferInstalled
       const readDetail = () => {
-        const record = installedPluginDetail(pluginName)
-        installed = slash < 0 || record?.sourceId === sourceId ? record : null
-        return pluginDetail(sourceId, pluginName, row?.source, row, { preferInstalled: !!installed })
+        preferInstalled = readState().plugins.some(record =>
+          record.name === pluginName && (slash < 0 || record.sourceId === sourceId))
+        return pluginDetail(sourceId, pluginName, row?.source, row, { preferInstalled })
       }
       let detail = readDetail()
       // An external plugin may not have been installed or previewed before.
@@ -1140,6 +1150,9 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
         row = readMarketplace(sourceId, names)[0] || row
         detail = readDetail()
       }
+      // Defer the installed-tree scan until after a possible clone. Never
+      // trigger repairs or registration on behalf of a different source.
+      const installed = preferInstalled ? installedPluginDetail(pluginName) : null
       if (!detail && installed) {
         detail = installed
         if (!row) row = installed

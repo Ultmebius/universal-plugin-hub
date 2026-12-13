@@ -705,7 +705,9 @@ function declaredPaths(row) {
 
 function validSkillPaths(dir, paths) {
   const valid = new Set()
-  const root = realpathSync.native(dir)
+  let root
+  try { root = realpathSync.native(dir) }
+  catch { return { paths: [], missing: paths.length } }
   const add = file => {
     if (!file || !statSync(file).isFile()) return false
     const real = realpathSync.native(file)
@@ -1863,6 +1865,11 @@ function loadMcpEntry(entry, dir, add, files, registry, invalid) {
           registry.push({name, type:remote.type, url:url.href})
         }
       }
+      if (!registry.length) {
+        registry.notice = entry.packages?.length
+          ? '此 MCP 服务只提供安装包，Hub 无法直接连接。'
+          : '未找到可用的 MCP 远程地址，请检查 server.json。'
+      }
       entry = resolveMcpDict(entry)
       if (!entry) return
     }
@@ -1927,7 +1934,10 @@ export function listConnectors(dir, manifest = readPluginManifest(dir), authenti
     if (Array.isArray(manifest.connectors)) {
       for (const c of manifest.connectors) {
         const name = typeof c === 'string' ? c : c?.name
-        if (name) selected.set(name, typeof c === 'object' ? c : {})
+        if (!name) continue
+        // A name alone lists a connector without redefining its transport.
+        const placeholder = typeof c === 'string' || Object.keys(c).length === 1
+        if (!placeholder || !selected.has(name)) selected.set(name, placeholder ? {} : c)
       }
     }
   }
@@ -1998,6 +2008,7 @@ export function listConnectors(dir, manifest = readPluginManifest(dir), authenti
       if (!retained.has(name) && (useRegistry || keepConfigured(name))) add(name, remote, true)
     }
   }
+  if (!connectors.length && !connectors.warning && registry.notice) connectors.notice = registry.notice
   return connectors
 }
 

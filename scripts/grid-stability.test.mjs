@@ -340,18 +340,11 @@ test('the MCP plugin section follows actual height without reserving collapsed t
   // measurement, so even a collapsed list reserved all of its future tool rows.
   assert.doesNotMatch(body, /expandedServerRows|measureExpanded/)
   assert.doesNotMatch(client, /expandedServerRows:|measureExpanded: true/)
-  // Its top edge stays at half the viewport unless the real, current server
-  // content needs more space.
-  assert.match(body, /Math\.round\(available \/ 2\), server\.offsetHeight/)
-  // Measure a wrapper inside minHeight, or the reserved height feeds back into
-  // itself and the section cannot return to the midpoint after collapsing.
-  // Measure a wrapper that carries NO minHeight, whatever its exact spelling:
-  // the invariant is that the measured node is inside the reserved box, not the
-  // box itself, so reserved height cannot feed back into its own measurement.
-  assert.match(body, /ref: serverRef/)
-  assert.doesNotMatch(body, /ref: serverRef[^}]*minHeight/)
-  assert.doesNotMatch(body, /h\("section", \{ ref: serverRef/)
-  assert.match(body, /observer\?\.observe\(server\)/)
+  // Intrinsic height can grow past the reserved share and shrink again
+  // without retaining measurements from expanded tools.
+  assert.match(body, /height: "100%"/)
+  assert.match(body, /minHeight: .*share/)
+  assert.doesNotMatch(body, /offsetHeight|ResizeObserver|setReservedHeight/)
 })
 
 test('a plugin connector row shows its owning plugin icon without growing the row', () => {
@@ -359,11 +352,11 @@ test('a plugin connector row shows its owning plugin icon without growing the ro
     client.indexOf('const renderMcpServerRow = (opts) => {'),
     client.indexOf('const [confirmRemoveSource, setConfirmRemoveSource] = useState(null);'),
   )
-  // Only plugin-owned rows get the plugin record; user-added servers have none.
+  // Plugin rows and DSH bundles have artwork. User-added servers have none.
   assert.match(body, /plugin: ownerPlugin/)
   assert.match(body, /ownerPlugin && h\("span", \{[\s\S]{0,200}cpm-connector-owner-icon/)
   assert.match(body, /h\(PluginIcon, \{ plugin: ownerPlugin, isDark, eager: true, preferPreview: true \}\)/)
-  // The caller passes the plugin record for plugin rows and omits it otherwise.
+  // Plugin rows continue to use the owning plugin's record.
   assert.match(client, /plugin: r\.record,/)
 
   // The icon is a sibling of the wrapping label group, not a member of it:
@@ -378,7 +371,7 @@ test('a plugin connector row shows its owning plugin icon without growing the ro
 
   // Height budget: the icon well must fit inside the row's existing tallest
   // element (the 30px action buttons), or every connector row grows.
-  const css = client.slice(client.indexOf('.cpm-connector-owner-icon {'), client.indexOf('.cpm-connector-collapse-btn {'))
+  const css = client.match(/\.cpm-connector-owner-icon\s*\{[^}]*\}/)?.[0] ?? ''
   assert.match(css, /--cpm-icon-size: 24px;/)
   assert.doesNotMatch(css, /\b(?:height|width|overflow|border-radius|object-fit):/)
 })

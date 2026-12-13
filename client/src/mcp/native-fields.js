@@ -49,7 +49,7 @@
 		const sameUrl = canReuseMcpBearer(form);
 		const retained = sameUrl && !form.bearerToken;
 		const [saved, setSaved] = useState(() => {
-			if (!retained) return null;
+			if (!retained || form.native) return null;
 			if (form.savedBearerHeader) return { token: form.savedBearerHeader.replace(/^Bearer\s+/i, "") };
 			return { pending: true };
 		});

@@ -158,6 +158,7 @@
 
 	// Keep the last painted source across navigation. Only the open preview,
 	// detail or install dialog subscribes, never the grid or its other cards.
+	const WAITING_FOR_LISTING_ICON = Symbol("waiting for listing artwork");
 	function catalogIconDisplay(displays, key) {
 		if (!displays) return;
 		if (displays.has(key)) return displays.get(key);
@@ -187,6 +188,7 @@
 			if (src === undefined) setChecked(display);
 		}, [display, src]);
 		if (src === undefined && checked !== display) return null;
+		if (src === WAITING_FOR_LISTING_ICON) return h(CatalogPluginIcon, { ...props, artworkPending: true, preparedIcon: null });
 		// null is a deliberate badge. Only undefined needs normal discovery.
 		return h(CatalogPluginIcon, { ...props, key: src, preparedIcon: src });
 	}
@@ -250,7 +252,13 @@
 		// Before the first paint, share the pending candidate too, so a
 		// preview cannot restart from a URL the listing has already rejected.
 		const displayed = underlay || image || (artworkPending ? undefined : null);
-		useLayoutEffect(() => { publish?.(displayed); }, [publish, displayed]);
+		useLayoutEffect(() => {
+			if (!publish) return;
+			if (displayed !== undefined) return publish(displayed);
+			// A pending card and an unmounted card need different fallbacks.
+			publish(WAITING_FOR_LISTING_ICON);
+			return () => publish(undefined);
+		}, [publish, displayed]);
 		return h("span", { className: "cpm-card-icon cpm-market-artwork", "aria-hidden": true,
 			"data-cpm-icon-theme": isDark ? "dark" : "light",
 			"data-cpm-icon-pending": (!keepShown && !reuse && artworkPending) || (image && shown !== image) ? "" : undefined,
@@ -449,7 +457,7 @@
 		if (catalog) {
 			const key = catalogIconIdentity(plugin);
 			const display = catalogIconDisplay(displayedIcons, key);
-			if (display && !listing) return h(SharedCatalogIcon, { key, display, plugin, artwork, eager, isDark });
+			if (display && !listing) return h(SharedCatalogIcon, { key, display, plugin, artwork, artworkPending, eager, isDark });
 			return h(CatalogPluginIcon, {
 				key, plugin: plugin || {}, artwork, artworkPending, presentation, preparedIcon, eager, isDark, publish: display?.publish,
 			});

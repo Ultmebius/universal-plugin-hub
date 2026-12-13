@@ -41,16 +41,30 @@ function connectorNamespaces() {
   for (const group of owners.values()) {
     if (group.size < 2) continue
     const claims = new Map()
+    const state = readMcpToolsState()
+    let missingOwner = false
     for (const owner of group) {
-      for (const c of listConnectors(installedDir(owner), undefined, undefined, () => true)) {
-        const slug = slugify(c.name)
+      const dir = installedDir(owner)
+      const names = new Set()
+      if (existsSync(dir)) {
+        for (const c of listConnectors(dir, undefined, undefined, () => true)) names.add(c.name)
+      } else missingOwner = true
+      // A missing copy can still own a registration. Keep that claim during
+      // repair and never infer the owner from another plugin's folder.
+      const prefix = owner + '::'
+      for (const [key, saved] of Object.entries(state)) {
+        if (key.startsWith(prefix) && (saved?.pluginConnectorOwned || saved?.pluginOAuthOwned)) {
+          names.add(key.slice(prefix.length))
+        }
+      }
+      for (const name of names) {
+        const slug = slugify(name)
         if (!claims.has(slug)) claims.set(slug, [])
-        claims.get(slug).push(owner + '::' + c.name)
+        claims.get(slug).push(prefix + name)
       }
     }
     for (const keys of claims.values()) {
-      if (keys.length < 2) continue
-      const state = readMcpToolsState()
+      if (keys.length < 2 && !missingOwner) continue
       const known = keys.filter(key => state[key]?.pluginConnectorOwned || state[key]?.pluginOAuthOwned)
       for (const key of keys) if (known.length !== 1 || key !== known[0]) conflicts.add(key)
     }
@@ -71,23 +85,37 @@ export function connectorIdConflict(pluginName, connectorName) {
 
 export const CONNECTOR_ID_CONFLICT = '旧版连接器标识冲突，无法安全确认所属插件。请移除冲突的副本后重新安装。'
 
-export function getConnectorId(pluginName, connectorName) {
-  const slug = slugify(pluginName) + '-' + slugify(connectorName)
-  if (!usesScopedConnectorIds(pluginName) && !connectorIdConflict(pluginName, connectorName)) return 'mcp-' + slug
-  const suffix = createHash('sha256').update(JSON.stringify([pluginName, connectorName])).digest('hex').slice(0, 16)
-  return `mcp-${suffix}--${slug}`
+function findRegistration(patch, id) {
+  if (patch instanceof Map) return patch.get(id)
+  for (const block of patch) {
+    if (!Array.isArray(block?.insert)) continue
+    const entry = block.insert.find(item => item?.id === id)
+    if (entry) return entry
+  }
 }
 
-export function getConnectorEntry(pluginName, connectorName) {
-  const patch = readCordisPatch()
-  const id = getConnectorId(pluginName, connectorName)
-  for (const block of patch) {
-    if (block && Array.isArray(block.insert)) {
-      const found = block.insert.find((item) => item && item.id === id)
-      if (found) return found
-    }
+export function getConnectorId(pluginName, connectorName, patch) {
+  const slug = slugify(pluginName) + '-' + slugify(connectorName)
+  const legacy = 'mcp-' + slug
+  if (pluginName === 'user-mcp') return legacy
+  const scoped = usesScopedConnectorIds(pluginName) || connectorIdConflict(pluginName, connectorName)
+  // Plugin and connector names can share a hyphen boundary, or two server
+  // names can normalize to the same slug. Preserve the original registration.
+  let existing
+  if (!scoped) {
+    patch ??= readCordisPatch()
+    existing = findRegistration(patch, legacy)
+    // Old DSH entries predate config.serverName. Their ID is the only key.
+    if (existing && (!existing.config?.serverName || existing.config.serverName === connectorName)) return legacy
   }
-  return null
+  const suffix = createHash('sha256').update(JSON.stringify([pluginName, connectorName])).digest('hex').slice(0, 16)
+  const unique = `mcp-${suffix}--${slug}`
+  // Continue using an active scoped entry after the legacy owner is removed.
+  return (scoped || existing || findRegistration(patch, unique)) ? unique : legacy
+}
+
+export function getConnectorEntry(pluginName, connectorName, patch = readCordisPatch()) {
+  return findRegistration(patch, getConnectorId(pluginName, connectorName, patch)) || null
 }
 
 export function connectorRequiresAuth(cfg) {
@@ -271,12 +299,12 @@ export function connectorActive(entry, authenticated, toolState) {
 export function getPluginConnectors(dir, manifest, authentication) {
   const pluginName = basename(dir)
   if (resolve(dir) !== resolve(installedDir(pluginName))) return listConnectors(dir, manifest, authentication)
-  let state
+  let state, patch
   return listConnectors(dir, manifest, authentication, name => {
     state ??= readMcpToolsState()
     const saved = state[pluginName + '::' + name]
     return Boolean(saved?.savedConnectorDefinition || saved?.savedConnectorTemplate ||
-      saved?.savedOAuthRemoteConfig || getConnectorEntry(pluginName, name))
+      saved?.savedOAuthRemoteConfig || getConnectorEntry(pluginName, name, patch ??= readCordisPatch()))
   }, function* savedRegistry(base) {
     state ??= readMcpToolsState()
     const registrations = readCordisPatch()
@@ -333,7 +361,7 @@ function pluginRuntimeEnv(pluginName, pluginRoot, existingEnv = {}, pluginOwned 
 export function registerConnector(pluginName, connectorName, connectorConfig) {
   if (connectorIdConflict(pluginName, connectorName)) return { ok: false, error: CONNECTOR_ID_CONFLICT }
   const patch = readCordisPatch()
-  const id = getConnectorId(pluginName, connectorName)
+  const id = getConnectorId(pluginName, connectorName, patch)
   const pluginOwned = pluginName !== 'user-mcp'
   const pluginRoot = pluginOwned ? installedDir(pluginName) : ''
   const dataDir = pluginOwned ? pluginDataDir(pluginName) : ''

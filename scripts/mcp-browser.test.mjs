@@ -144,6 +144,24 @@ test('disabled and unverified sources have direct switches while expired credent
   assert.equal(view.browser.editMcpOwner, 'alpha')
 })
 
+test('refresh cancellation during reconciliation is silent and matching owner labels do not repeat', async t => {
+  const plugins = [{ ...owner('shared', 'same', true), displayName: 'shared' }]
+  const notices = []
+  let reads = 0
+  const view = await renderPluginConnectors(t, plugins, {
+    load: async () => ({ ok: true }),
+    refresh: async () => {
+      if (++reads === 2) throw new DOMException('Cancelled', 'AbortError')
+      return { plugins }
+    },
+    toast: title => notices.push(title),
+  })
+  await act(() => view.browser.refreshMcpView())
+  assert.equal(reads, 2)
+  assert.deepEqual(notices, [])
+  assert.equal(view.rows[0].props['aria-label'], 'shared')
+})
+
 test('manual MCP refresh reconciles plugin rows after a rejected handshake and identifies its owner', async t => {
   const plugins = [owner('alpha', 'same', true), owner('beta', 'same', true)]
   let rejected = false, reconciled = false

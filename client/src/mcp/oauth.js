@@ -65,8 +65,8 @@
 		if (form.oauth === "auto_register") return input("Scope", "oauthScope", "可选，默认由服务发现");
 		return h(React.Fragment, null,
 			input("Client ID", "oauthClientId", "OAuth client ID"),
-			input("Client Secret", "oauthClientSecret", form.oauthHasClientSecret ? "已保存，留空保持不变" : "Public client 可留空", "password"),
-			input("Callback port", "oauthCallbackPort", "留空则随机；固定端口需与注册 URI 一致", "number"),
+			!form.native && input("Client Secret", "oauthClientSecret", form.oauthHasClientSecret ? "已保存，留空保持不变" : "Public client 可留空", "password"),
+			!form.native && input("Callback port", "oauthCallbackPort", "留空则随机；固定端口需与注册 URI 一致", "number"),
 			input("Scope", "oauthScope", "可选，默认由服务发现"),
 		);
 	}

@@ -52,7 +52,7 @@ export function connectorGroupKey(definition) {
 // Compare the live registration first. For a disabled source, expand its own
 // saved template or manifest, never a different owner's registration.
 export function pluginConnectorGroupKey(owner, connector, entry, saved, activating) {
-  if (owner === 'user-mcp' || !connector || entry && entry.config?.serverName !== connector.name) return null
+  if (owner === 'user-mcp' || !connector || (entry && entry.config?.serverName !== connector.name)) return null
   if (connectorIdConflict(owner, connector.name)) return null
   const target = installedDir(owner)
   const config = activating || entry?.config || saved?.savedConnectorTemplate || saved?.savedConnectorDefinition || connector
@@ -95,7 +95,7 @@ export function equivalentPluginStartingOrEnabled(owner, name, groupKey, toolsSt
   if (!entries.size) return false
   return readState().plugins.some(({ name: other, enabled }) => {
     if (other === owner || other === 'user-mcp' || enabled === false) return false
-    const entry = entries.get(getConnectorId(other, name))
+    const entry = entries.get(getConnectorId(other, name, entries))
     if (!entry) return false
     const connector = getPluginConnectors(installedDir(other)).find(c => c.name === name)
     return pluginConnectorGroupKey(other, connector, entry, toolsState[other + '::' + name]) === groupKey

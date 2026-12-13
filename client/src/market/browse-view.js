@@ -23,28 +23,32 @@
 		addedGitSourceIds,
 	}) {
 		const [installedFilterSources, setInstalledFilterSourcesRaw] = useState(() => SESSION_STORE.installedFilterSources);
-		const [showingUpdates, setShowingUpdates] = useState(() => SESSION_STORE.showingUpdates);
+		const showingUpdates = view.type === "updates";
 		const [seenPluginUpdates, setSeenPluginUpdates] = useState(() => SESSION_STORE.seenPluginUpdates);
 		const availableUpdates = useMemo(() => getAvailablePluginUpdates(state.sources, state.plugins, rows), [state.sources, state.plugins, rows]);
 		const totalUpdates = availableUpdates.size;
 		const hasNewUpdates = Array.from(availableUpdates.values()).some(({ key, version }) => compareSemver(version, seenPluginUpdates.get(key)) > 0);
 		const filter = showingUpdates
-			? (totalUpdates && activeSourceId !== "skills-local" ? "updates" : "all")
+			? "updates"
 			: (installedFilterSources.has(activeSourceId) ? "installed" : "all");
 		const filterLabel = { all: "全部插件", installed: "已安装", updates: "可更新" }[filter];
 		const setInstalledFilterSources = useCallback((sourceIds) => {
 			SESSION_STORE.installedFilterSources = sourceIds;
 			setInstalledFilterSourcesRaw(sourceIds);
 		}, []);
-		const filterButtonRef = useRef(null);
+		const topMenuTrigger = useRef(null);
 		const [openTopMenu, setOpenTopMenu] = useState(null);
-		const showFilter = openTopMenu === "filter";
-		const showSort = openTopMenu === "sort";
-		const showAddMenu = openTopMenu === "add";
 		const [busy, setBusy] = useState(null);
 		const [isRefreshing, setIsRefreshing] = useState(false);
 		const [updatingPlugins, setUpdatingPlugins] = useState(() => new Set());
 		const updatingPluginsRef = useRef(new Set());
+		// An optimistic patch can empty the list before the final refresh settles.
+		// Only the still-visible overview owns the return trip.
+		useSafeLayoutEffect(() => {
+			if (showingUpdates && !totalUpdates && !updatingPlugins.size && SESSION_STORE.view === view) {
+				setView(view.origin);
+			}
+		}, [showingUpdates, totalUpdates, updatingPlugins, view, setView]);
 		const [skillBusy, setSkillBusy] = useState(null);
 		const [loadingSourceId, setLoadingSourceId] = useState(null);
 		const skillsLoadFailed = useSkillsCatalog(state.sources.some(source => source.id === "skills-local"), setRows);
@@ -181,34 +185,37 @@
 			}
 		}, [updateGridMask]);
 
-		const selectPluginFilter = useCallback((next, restoreFocus = true) => {
-			setOpenTopMenu(null);
-			if (restoreFocus) filterButtonRef.current?.focus?.();
+		const selectPluginFilter = (next) => {
+			if (next === "updates") {
+				if (hasNewUpdates) {
+					const seen = new Map(seenPluginUpdates);
+					for (const { key, version } of availableUpdates.values()) {
+						if (compareSemver(version, seen.get(key)) > 0) seen.set(key, version);
+					}
+					SESSION_STORE.seenPluginUpdates = seen;
+					setSeenPluginUpdates(seen);
+					try { localStorage.setItem(STORAGE_KEY_SEEN_UPDATES, JSON.stringify([...seen])); } catch {}
+				}
+				if (showingUpdates) return;
+				stopScrollTopAnim();
+				if (view.type === "browse" && gridRef.current) {
+					SESSION_STORE.scrollTops[activeSourceId] = gridRef.current.scrollTop;
+				}
+				setView({ type: "updates", origin: view, query: "", sortBy });
+				return;
+			}
+			if (showingUpdates) setView({ type: "browse", sourceId: activeSourceId });
 			if (next === "all" && !showingUpdates && !installedFilterSources.has(activeSourceId)) return;
 			const scrollTops = SESSION_STORE.scrollTops ||= {};
 			if (next === "all") {
 				for (const sourceId of installedFilterSources) delete scrollTops[sourceId];
 				setInstalledFilterSources(new Set());
-			} else if (next === "installed") {
+			} else {
 				setInstalledFilterSources(new Set(installedFilterSources).add(activeSourceId));
-			} else if (hasNewUpdates) {
-				const seen = new Map(seenPluginUpdates);
-				for (const { key, version } of availableUpdates.values()) {
-					if (compareSemver(version, seen.get(key)) > 0) seen.set(key, version);
-				}
-				SESSION_STORE.seenPluginUpdates = seen;
-				setSeenPluginUpdates(seen);
-				try { localStorage.setItem(STORAGE_KEY_SEEN_UPDATES, JSON.stringify([...seen])); } catch {}
 			}
-			SESSION_STORE.showingUpdates = next === "updates";
-			setShowingUpdates(SESSION_STORE.showingUpdates);
 			scrollTops[activeSourceId] = 0;
 			scrollContentToTop();
-		}, [showingUpdates, installedFilterSources, activeSourceId, setInstalledFilterSources, hasNewUpdates, availableUpdates, seenPluginUpdates, scrollContentToTop]);
-
-		useEffect(() => {
-			if (showingUpdates && totalUpdates === 0) selectPluginFilter("all", false);
-		}, [showingUpdates, totalUpdates, selectPluginFilter]);
+		};
 
 		// Measure the committed rows before paint, including navigation back to
 		// a remounted grid. A timer/rAF here exposes the previous view's mask.
@@ -313,7 +320,7 @@
 			closePluginHover();
 		}, [activeSourceId, view?.type]);
 
-		const activeTabId = isMcpTab ? "__mcps" : activeSourceId;
+		const activeTabId = isMcpTab || view.origin?.type === "mcp" ? "__mcps" : activeSourceId;
 		const prevTabIdRef = useRef(activeTabId);
 		const pendingRevealTabRef = useRef(null);
 		const didRestoreTabScrollRef = useRef(false);
@@ -761,7 +768,7 @@
 		}, [query, sortBy, state.plugins, resolveMarketplaceIcon, isDark]);
 		const selectSourceTab = useCallback(async (sourceId) => {
 			tabSelection.current?.abort();
-			if (isMcpTab || sourceId !== activeSourceId) {
+			if (isMcpTab || showingUpdates || sourceId !== activeSourceId) {
 				const fromView = SESSION_STORE.view;
 				if (sourceId !== "skills-local" && typeof Image === "function"
 					&& !showingUpdates && !installedFilterSources.has(sourceId)) {
@@ -935,8 +942,8 @@
 
 		// MCP is a separate surface; keep the source's list/detail view intact
 		// underneath it so returning to that source resumes the same page.
-		const isBrowse = mcpsOpen || !view || view.type === "browse";
-		const isSourceBrowse = isBrowse && !mcpsOpen;
+		const isBrowse = mcpsOpen || !view || view.type === "browse" || view.type === "updates";
+		const isSourceBrowse = isBrowse && !mcpsOpen && !showingUpdates;
 
 		// Per-source Scroll restoration and wheel scroll suppression
 		const onGridWheel = useCallback(() => {
@@ -969,12 +976,12 @@
 
 			updateGridMask();
 			const waitingForCatalog = filter === "all" && pendingScrollTopRef.current?.type === "restore" && !Array.isArray(rows?.[activeSourceId]);
-			if (e && e.target && isBrowse && !waitingForCatalog) {
+			if (e && e.target === gridRef.current && isSourceBrowse && !waitingForCatalog) {
 				const top = e.target.scrollTop;
 				if (!SESSION_STORE.scrollTops) SESSION_STORE.scrollTops = {};
 				SESSION_STORE.scrollTops[activeSourceId] = top;
 			}
-		}, [isBrowse, activeSourceId, filter, rows, hoveredPreview, updateGridMask, triggerPendingHover]);
+		}, [isSourceBrowse, activeSourceId, filter, rows, hoveredPreview, updateGridMask, triggerPendingHover]);
 
 		// Per-source scroll state.
 		//
@@ -1008,7 +1015,9 @@
 			lastActiveSourceRef.current = activeSourceId;
 			pendingScrollTopRef.current = { type: "restore" };
 		}
-		if (filter !== lastFilterRef.current) {
+		// The updates page has its own search and scroller. Keep the source's
+		// last filter and query intact so returning requests a restore, not a reset.
+		if (filter !== "updates" && filter !== lastFilterRef.current) {
 			lastFilterRef.current = filter;
 			// A tab switch can change the remembered filter for the newly
 			// active source. That must NOT win over the restore intent that
@@ -1019,7 +1028,7 @@
 				pendingScrollTopRef.current = { type: "reset", filter };
 			}
 		}
-		if (lastQueryRef.current !== query) {
+		if (filter !== "updates" && lastQueryRef.current !== query) {
 			lastQueryRef.current = query;
 			pendingScrollTopRef.current = { type: "reset", filter };
 		}
@@ -1111,7 +1120,7 @@
 			};
 			const onKeyDown = (e) => {
 				if (e.key === "Escape") {
-					if (openTopMenu === "filter") filterButtonRef.current?.focus?.();
+					topMenuTrigger.current?.focus?.();
 					setOpenTopMenu(null);
 				}
 			};
@@ -1181,6 +1190,7 @@
 		// installed. A plain install must leave the remembered order alone, so
 		// the pruned set is never written back.
 		useEffect(() => {
+			if (filter === "updates") return;
 			if (!SESSION_STORE.browseSortSnapshots) SESSION_STORE.browseSortSnapshots = Object.create(null);
 			const saved = SESSION_STORE.browseSortSnapshots[activeSourceId];
 			if (saved && saved.filter === filter && saved.query === query && saved.sortBy === sortBy) return;
@@ -1591,14 +1601,14 @@
 		};
 		const openPlugin = useCallback((plugin) => {
 			closePluginHover();
-			if (gridRef.current) {
+			if (isSourceBrowse && gridRef.current) {
 				if (!SESSION_STORE.scrollTops) SESSION_STORE.scrollTops = {};
 				SESSION_STORE.scrollTops[activeSourceId] = gridRef.current.scrollTop;
 			}
 			const record = installedByName.get(plugin.name);
-			if (record) openManage(record);
+			if (record) openManage(record, showingUpdates ? view : undefined);
 			else setView({ type: "detail", sourceId: activeSourceId, plugin });
-		}, [activeSourceId, installedByName, openManage, setView, closePluginHover]);
+		}, [activeSourceId, installedByName, openManage, setView, closePluginHover, isSourceBrowse, showingUpdates, view]);
 		const onMarketHover = useCallback((event, plugin) => handleCardMouseEnter(plugin, event.currentTarget, {
 			x: event.clientX, y: event.clientY, buttons: event.buttons,
 		}), [handleCardMouseEnter]);
@@ -1652,6 +1662,42 @@
 				pending.delete(name);
 				if (!browseUnmountedRef.current) setUpdatingPlugins(new Set(pending));
 			}
+		};
+
+		const renderTopMenu = (kind, title, trigger, items, select, selected) => {
+			const open = openTopMenu === kind;
+			const notice = kind === "filter" && hasNewUpdates;
+			const buttonClass = kind === "add" ? "cpm-add-btn" : "cpm-" + kind;
+			return h("div", { className: "cpm-top-menu-anchor" },
+				h("button", {
+					type: "button",
+					className: buttonClass + (open ? " open" : "") + (notice ? " has-new-updates" : ""),
+					"aria-expanded": open,
+					"aria-label": notice ? `${filterLabel}，有新更新` : kind === "add" ? title : undefined,
+					onClick: (event) => {
+						topMenuTrigger.current = event?.currentTarget;
+						setOpenTopMenu(open ? null : kind);
+					},
+				}, trigger, h("span", { className: "cpm-filter-chevron" }, h(IconArrow))),
+				open && h("div", { className: `cpm-menu-pop cpm-${kind}-menu`, role: "group", "aria-label": title },
+					items.filter(Boolean).map(({ id, label, count }) => {
+						const updates = id === "updates";
+						return h("button", {
+							key: id, type: "button",
+							className: "cpm-menu-item" + (updates ? " cpm-updates-menu-item" : "") + (updates && notice ? " is-unread" : ""),
+							"aria-pressed": selected == null ? undefined : selected === id,
+							"aria-label": count == null ? undefined : `${label} (${count})`,
+							"aria-description": updates && notice ? "有新更新" : undefined,
+							onClick: () => {
+								setOpenTopMenu(null);
+								topMenuTrigger.current?.focus?.();
+								select(id);
+							},
+						}, h(TopMenuIcon, { kind: id }), label,
+							count != null && h("span", { className: updates ? "cpm-updates-count" : "cpm-filter-count" }, count));
+					}),
+				),
+			);
 		};
 
 		return h("div", { className: "cpm-main" },
@@ -1728,7 +1774,7 @@
 							return h("button", {
 								key: s.id,
 								ref: (el) => { tabRefs.current[s.id] = el; },
-								className: "cpm-tab" + (s.id === activeSourceId && !isMcpTab ? " active" : "") + tabClassExtra,
+								className: "cpm-tab" + (s.id === activeSourceId && !isMcpTab && !showingUpdates ? " active" : "") + tabClassExtra,
 								style: tabTransform ? { transform: tabTransform } : undefined,
 								onPointerDown: (e) => handleTabPointerDown(e, s, idx),
 								onPointerMove: handleTabPointerMove,
@@ -1771,74 +1817,34 @@
 					),
 					h("div", { className: "cpm-topbar-right" },
 						h("button", { className: "cpm-icon-btn" + (isRefreshing ? " is-refreshing" : ""), "aria-label": "刷新", onClick: refresh, disabled: isRefreshing }, h(IconRefresh)),
-						activeSourceId && activeSourceId !== "skills-local" && h("div", { style: { position: "relative" } },
-							h("button", {
-								ref: filterButtonRef,
-								type: "button",
-								className: "cpm-filter" + (showFilter ? " open" : "") + (hasNewUpdates ? " has-new-updates" : ""),
-								"aria-expanded": showFilter,
-								"aria-label": hasNewUpdates ? `${filterLabel}，有新更新` : undefined,
-								onClick: () => setOpenTopMenu((cur) => cur === "filter" ? null : "filter"),
-							},
-								h("span", null, filterLabel),
-								h("span", { className: "cpm-filter-chevron" }, h(IconArrow)),
-							),
-							showFilter && h("div", { className: "cpm-menu-pop cpm-filter-menu", role: "group", "aria-label": "筛选插件" },
-								h("button", { type: "button", className: "cpm-menu-item", "aria-pressed": filter === "all", onClick: () => selectPluginFilter("all") }, `全部插件 (${totalSourcePluginsCount})`),
-								h("button", { type: "button", className: "cpm-menu-item", "aria-pressed": filter === "installed", onClick: () => selectPluginFilter("installed") }, `已安装 (${totalInstalledCount})`),
-								totalUpdates > 0 && h("button", {
-									type: "button",
-									className: "cpm-menu-item cpm-updates-menu-item" + (hasNewUpdates ? " is-unread" : ""),
-									"aria-pressed": filter === "updates",
-									"aria-label": `可更新 (${totalUpdates})`,
-									"aria-description": hasNewUpdates ? "有新更新" : undefined,
-									onClick: () => selectPluginFilter("updates"),
-								},
-									h("span", null, "可更新"),
-									h("span", { className: "cpm-updates-count" },
-										hasNewUpdates && h("span", { className: "cpm-updates-signal", "aria-hidden": true }),
-										totalUpdates,
-									),
-								),
-							),
-						),
-						h("div", { style: { position: "relative" } },
-							h("button", { type: "button", className: "cpm-sort" + (showSort ? " open" : ""), "aria-expanded": showSort, onClick: () => setOpenTopMenu((cur) => cur === "sort" ? null : "sort") },
-								h("span", null, sortBy === "name-asc" ? "名称 A-Z" : sortBy === "name-desc" ? "名称 Z-A" : "默认排序"),
-								h("span", { className: "cpm-filter-chevron" }, h(IconArrow)),
-							),
-							showSort && h("div", { className: "cpm-menu-pop", style: { top: 34, right: 0, minWidth: 120 } },
-								h("div", { className: "cpm-menu-item", onClick: () => {
-									setSortBy("default");
-									setOpenTopMenu(null);
-								} }, "默认排序"),
-								h("div", { className: "cpm-menu-item", onClick: () => {
-									setSortBy("name-asc");
-									setOpenTopMenu(null);
-								} }, "名称 (A-Z)"),
-								h("div", { className: "cpm-menu-item", onClick: () => {
-									setSortBy("name-desc");
-									setOpenTopMenu(null);
-								} }, "名称 (Z-A)"),
-							),
-						),
-						h("div", { style: { position: "relative" } },
-							h("button", {
-								type: "button",
-								className: "cpm-add-btn" + (showAddMenu ? " open" : ""),
-								"aria-expanded": showAddMenu,
-								style: { width: "auto", padding: "0 8px", gap: 3 },
-								onClick: () => setOpenTopMenu((cur) => cur === "add" ? null : "add"),
-							},
-								h(IconPlus),
-								h("span", { className: "cpm-filter-chevron" }, h(IconArrow)),
-							),
-							showAddMenu && h("div", { className: "cpm-menu-pop", style: { top: 34, right: 0, minWidth: 150 } },
-								h("div", { className: "cpm-menu-item", onClick: () => { setOpenTopMenu(null); setAddDialog({ initialPhase: "url" }); } }, "添加插件市场"),
-								h("div", { className: "cpm-menu-item", onClick: () => { setOpenTopMenu(null); setAddDialog({ initialPhase: "upload" }); } }, "上传插件 / Skills"),
-								h("div", { className: "cpm-menu-item", onClick: () => { setOpenTopMenu(null); setEditMcp(null); setMcpDialog(true); } }, "添加 MCP"),
-							),
-						),
+						mcpsOpen && totalUpdates > 0 && h("button", {
+							type: "button", className: "cpm-btn cpm-btn-secondary",
+							"aria-label": `可更新 (${totalUpdates})`,
+							onClick: () => selectPluginFilter("updates"),
+						}, `可更新 (${totalUpdates})`),
+						!mcpsOpen && ((activeSourceId && activeSourceId !== "skills-local") || (showingUpdates && totalUpdates > 0)) &&
+							renderTopMenu("filter", "筛选插件", h("span", null, filterLabel), [
+								{ id: "all", label: "全部插件", count: totalSourcePluginsCount },
+								{ id: "installed", label: "已安装", count: totalInstalledCount },
+								totalUpdates > 0 && { id: "updates", label: "可更新", count: totalUpdates },
+							], selectPluginFilter, filter),
+						!mcpsOpen && renderTopMenu("sort", "排序方式", h("span", null, sortBy === "name-asc" ? "名称 A-Z" : sortBy === "name-desc" ? "名称 Z-A" : "默认排序"), [
+							{ id: "default", label: "默认排序" },
+							{ id: "name-asc", label: "名称 (A-Z)" },
+							{ id: "name-desc", label: "名称 (Z-A)" },
+						], setSortBy, sortBy),
+						renderTopMenu("add", "添加", h(IconPlus), [
+							{ id: "market", label: "添加插件市场" },
+							{ id: "upload", label: "上传插件 / Skills" },
+							{ id: "mcp", label: "添加 MCP" },
+						], (id) => {
+							if (id === "mcp") {
+								setEditMcp(null);
+								setMcpDialog(true);
+							} else {
+								setAddDialog({ initialPhase: id === "market" ? "url" : "upload" });
+							}
+						}),
 					),
 				),
 			),
@@ -1912,7 +1918,8 @@
 			}),
 
 			// Installed and update lists share the same grouped grid.
-			isBrowse && activeSourceId !== "skills-local" && filter !== "all" && !mcpsOpen && h("div", {
+			(showingUpdates || (isSourceBrowse && activeSourceId !== "skills-local" && filter === "installed")) && h("div", {
+				key: filter,
 				ref: gridRef,
 				onWheel: onGridWheel,
 				onScroll: onGridScroll,
@@ -2076,6 +2083,13 @@
 				onAuthExpired: () => editMcpOwner ? refreshState() : refreshMcps(),
 				onCancel: () => { setMcpDialog(false); setEditMcp(null); setEditMcpOwner(null); },
 				onSaved: async (savedName) => {
+					if (editMcp?.dsh) {
+						setMcpDialog(false);
+						setEditMcp(null);
+						setEditMcpOwner(null);
+						await dsh.refresh();
+						return;
+					}
 					await refreshMcps();
 					await refreshState();
 					if (browseUnmountedRef.current) return;

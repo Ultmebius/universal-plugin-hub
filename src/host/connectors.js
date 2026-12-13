@@ -1,6 +1,7 @@
-import { createHmac, randomBytes } from 'node:crypto'
+import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { win32 } from 'node:path'
 import { resolveOptionalService } from '../store.js'
+import { disabledDshTools } from '../mcp/tools-state.js'
 
 // A profile may retain custom rows after the experimental Connectors UI
 // (and therefore its watchServers remote) has been switched off.
@@ -98,9 +99,63 @@ function readFallback(ctx) {
   return { available: true, servers, revision: digest?.digest('hex') ?? '', manager, settings, ids }
 }
 
-export function fallbackServers(ctx) {
+// DSH's probe reports raw tool names. The live registry and execution
+// pipeline use dsh-mcp-client's publicToolName, including its hash suffix.
+function publicToolName(server, tool) {
+  const joined = `mcp__${server}__${tool}`
+  const normalized = joined.replace(/[^A-Za-z0-9_-]/g, '_')
+  if (normalized === joined && joined.length <= 64) return joined
+  const hash = createHash('sha256').update(`${server}\0${tool}`).digest('hex').slice(0, 12)
+  return normalized.slice(0, 51) + '_' + hash
+}
+
+export function bindDshToolGuard(ctx) {
+  let active = false
+  ctx.inject(['tools'], scope => {
+    if (typeof scope.tools.guard !== 'function') return
+    scope.effect(() => {
+      const dispose = scope.tools.guard(({ name }) => {
+        if (!name?.startsWith('mcp__')) return
+        const disabled = disabledDshTools()
+        if (!disabled.size) return
+        for (const server of readFallback(scope).servers) {
+          if (!name.startsWith(`mcp__${server.name}__`)) continue
+          if (disabled.get(server.id)?.some(tool => publicToolName(server.name, tool) === name)) {
+            return '此 MCP 工具已在 Plugin Hub 中停用。'
+          }
+        }
+      })
+      active = true
+      return () => { active = false; dispose() }
+    }, 'universal-plugin-hub: DSH tool permissions')
+  })
+  return () => active
+}
+
+export function fallbackServers(ctx, canToggleTools = false) {
   const { available, servers, revision } = readFallback(ctx)
-  return { available, servers, revision }
+  // Read existing registrations only. A probe would start another process
+  // and could run a command merely because the user opened the page.
+  const catalog = []
+  let tools = []
+  try { tools = resolveOptionalService(ctx, 'tools')?.getAll?.() ?? [] }
+  catch { /* an optional tool registry can be absent during startup */ }
+  const saved = canToggleTools && servers.length ? disabledDshTools() : new Map()
+  for (const { id, name, state } of servers) {
+    if (state !== 'on') continue
+    const prefix = `mcp__${name}__`
+    const disabledTools = saved.get(id) ?? []
+    // Keep a probe's raw key when the same tool later appears in the
+    // registry under a normalized name. Re-enabling must clear that key.
+    const original = new Map(disabledTools.map(tool => [publicToolName(name, tool), tool]))
+    const registered = tools.filter(t => t.name?.startsWith(prefix) && t.guidance?.section !== `mcp:${name}:tools`).map(t => ({
+      name: original.get(t.name) ?? t.name.slice(prefix.length), description: typeof t.description === 'string' ? t.description : '',
+      inputSchema: { properties: Object.fromEntries(Object.keys(t.parameters?.properties ?? {}).map(key => [key, {}])),
+        required: Array.isArray(t.parameters?.required) ? t.parameters.required : [] },
+    }))
+    catalog.push({ id, name, tools: registered, canToggleTools, disabledTools })
+  }
+  return { available, servers, revision, ...(catalog.length ? { catalog } : {}) }
 }
 
 function refused(code, message) {

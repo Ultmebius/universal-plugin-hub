@@ -106,9 +106,18 @@ export function warmInstalledConnectorTools(pluginName, connectors, record, epoc
     item.name === pluginName && item.sourceId === record.sourceId && item.installedAt === record.installedAt && item.enabled !== false)
   for (const connector of connectors) {
     const entry = getConnectorEntry(pluginName, connector.name)
-    if (connector.registryOnly && !entry) continue
     const saved = readMcpToolsState()[`${pluginName}::${connector.name}`]
     if (!entry && saved?.pluginActivation === 'off') continue
+    if (connector.registryOnly && !entry) {
+      // Discovery alone cannot start a connection. Restore only an explicit
+      // prior enable, and probe the user's saved endpoint, never the new URL.
+      const manual = saved?.pluginActivation === 'manual' && saved?.verifiedRemoteConfig !== null
+      const prior = manual && (saved.savedConnectorTemplate || saved.savedConnectorDefinition || saved.savedOAuthRemoteConfig)
+      if (prior?.url || prior?.command) {
+        void enableConnector(pluginName, connector.name, prior, { pluginOwned: true, reuseStdioCache: false, canEnable }).catch(() => {})
+      }
+      continue
+    }
     if (!entry && !connectorRequiresAuth(connector) && !saved?.savedConnectorDefinition && !saved?.savedConnectorTemplate && !saved?.savedOAuthRemoteConfig) {
       // Installation stays responsive. DSH watches the profile patch and loads
       // the connector once its background probe succeeds.

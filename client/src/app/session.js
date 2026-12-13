@@ -219,7 +219,6 @@
 		browseSortSnapshots: Object.create(null),
 		query: "",
 		installedFilterSources: new Set(),
-		showingUpdates: false,
 		seenPluginUpdates: null,
 		sortBy: "default",
 		activeSourceId: "",

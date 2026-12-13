@@ -1,7 +1,7 @@
 // Translate ecosystem-specific commands, root skills and agents into the
 // installed plugin's skill tree. Does not register or mutate host services.
 import { existsSync, copyFileSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve, sep } from 'node:path'
 import { copyDir, copyDirAsync, describePlugin, expandPluginVars, isDotRelativePath, readPluginManifest, resolvePluginSpecPath } from '../parser.js'
 import { parseAgentDefinition, compileSubagentsHubSkill } from '../agents-map.js'
 
@@ -103,7 +103,13 @@ function restrictInstalledSkills(target, skillsDir, paths) {
     const path = join(skillsDir, entry.name)
     if (entry.isDirectory()) {
       const skill = ['SKILL.md','skill.md'].map(name => join(path,name)).find(existsSync)
-      if (skill && !selected.has(key(skill))) rmSync(path, {recursive:true,force:true})
+      if (skill && !selected.has(key(skill))) {
+        // A selected child is projected below. Remove just its ancestor's
+        // entry point so the child and its supporting files survive that step.
+        const prefix = key(path) + sep
+        if ([...selected].some(file => file.startsWith(prefix))) rmSync(skill)
+        else rmSync(path, { recursive: true, force: true })
+      }
     } else if (entry.isFile() && /\.md$/i.test(entry.name) && !selected.has(key(path))) {
       rmSync(path)
     }

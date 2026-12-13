@@ -112,6 +112,24 @@
 	flex: none;
 }
 
+.cpm-dsh-name {
+	font: inherit;
+	text-align: start;
+	border: 0;
+	padding: 0;
+	background: transparent;
+	cursor: pointer;
+}
+.cpm-dsh-name:focus-visible {
+	outline: 2px solid currentColor;
+	outline-offset: 3px;
+	border-radius: 3px;
+}
+[data-connector-source]:hover .cpm-dsh-name {
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
+
 .cpm-connector-collapse-btn {
 	display: inline-flex;
 	align-items: center;

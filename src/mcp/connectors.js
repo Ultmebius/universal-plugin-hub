@@ -29,7 +29,7 @@ export function unregisterConnector(pluginName, connectorName, { keepDefinition 
   MEMORY_TOOLS_CACHE.delete(key)
   cancelActivePluginProbes(pluginName, connectorName)
   const patch = readCordisPatch()
-  const id = getConnectorId(pluginName, connectorName)
+  const id = getConnectorId(pluginName, connectorName, patch)
   let existingEntry = null
   let changed = false
   for (const item of patch) {
@@ -259,12 +259,17 @@ export function renameUserMcp(oldName, newName, payload, { enable = false, probe
 
 export function toggleConnector(pluginName, connectorName, enabled, { canEnable } = {}) {
   if (!enabled) {
-    const result = unregisterConnector(pluginName, connectorName, { keepDefinition: true })
+    const key = `${pluginName}::${connectorName}`
     const state = readMcpToolsState()
-    const saved = state[`${pluginName}::${connectorName}`] ||= {}
-    saved.pluginActivation = 'off'
-    writeMcpToolsState(state, { required: true })
-    return result
+    // Persist the choice before removing the live registration. These writes
+    // are synchronous, so no other plugin can modify state between them.
+    writeMcpToolsState({ ...state, [key]: { ...state[key], pluginActivation: 'off' } }, { required: true })
+    try {
+      return unregisterConnector(pluginName, connectorName, { keepDefinition: true })
+    } catch (error) {
+      writeMcpToolsState(state, { required: true })
+      throw error
+    }
   }
   const saved = readMcpToolsState()[`${pluginName}::${connectorName}`]
   const rememberDefinition = Boolean(
@@ -380,19 +385,26 @@ export function probeUserMcpUpdate(oldName, newName, payload) {
 export async function enableConnector(pluginName, connectorName, payload, options = {}) {
   if (connectorIdConflict(pluginName, connectorName)) return { ok: false, error: CONNECTOR_ID_CONFLICT }
   const key = `${pluginName}::${connectorName}`
-  const attempt = {}
+  const attempt = { automatic: options.automatic, canEnable: options.canEnable }
   const input = payload ?? savedConnectorDefinition(pluginName, connectorName) ?? {}
   try {
     const definition = connectorDefinition(pluginName, connectorName, input, options.pluginOwned)
     const toolsState = readMcpToolsState()
     const savedState = toolsState[key]
-    attempt.groupKey = pluginConnectorGroupKey(pluginName, { name: connectorName, env: input.env }, null, savedState, definition)
+    attempt.groupKey = pluginConnectorGroupKey(pluginName, { ...input, name: connectorName }, null, savedState, definition)
     // Reserve synchronously, before the first await. A manual enable always
     // wins, including one started while an automatic probe was outstanding.
     const duplicate = state => options.automatic &&
       equivalentPluginStartingOrEnabled(pluginName, connectorName, attempt.groupKey, state)
-    if (options.automatic && (MCP_ACTIVATIONS.has(key) || savedState?.pluginActivation === 'off' || duplicate(toolsState))) {
-      return { ok: false, skipped: true }
+    if (options.automatic) {
+      const pending = MCP_ACTIVATIONS.get(key)
+      // A superseded install may still be winding down. Only retire a stale
+      // automatic attempt. Never displace a manual enable or a current probe.
+      const obsolete = pending?.automatic && pending.canEnable?.() === false
+      if ((pending && !obsolete) || savedState?.pluginActivation === 'off' || duplicate(toolsState)) {
+        return { ok: false, skipped: true }
+      }
+      if (obsolete) cancelActivePluginProbes(pluginName, connectorName)
     }
     MCP_ACTIVATIONS.set(key, attempt)
     const hasCachedTools = savedState?.cachedToolsResolved === true

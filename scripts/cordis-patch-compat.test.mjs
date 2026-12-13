@@ -25,7 +25,7 @@ const { mountRoutes } = await import('../src/routes.js')
 let handler
 mountRoutes({ register(route) { handler = route.handler } }, null, () => ({ token: 'apply-fixture' }))
 
-async function call(method, path, body) {
+async function call(method, path, body, handle = handler) {
   const req = {
     url: `/universal-plugin-hub/api${path}`,
     method,
@@ -35,10 +35,67 @@ async function call(method, path, body) {
       if (event === 'end') callback()
     },
   }
-  const res = { writeHead(status) { this.status = status }, end(payload) { this.body = JSON.parse(payload) } }
-  await handler(req, res)
+  const res = { setHeader() {}, writeHead(status) { this.status = status }, end(payload) { this.body = JSON.parse(payload) } }
+  await handle(req, res)
   return res
 }
+
+test('DSH tool switches require a live guard, deny only the selected public tool and survive reattachment', async t => {
+  const {apply} = await import('../src/index.js')
+  const bindings = new Map()
+  const guards = new Set()
+  const tools = {
+    guard(fn) { guards.add(fn); return () => guards.delete(fn) },
+    getAll() { return [{name:'mcp__context7__query'}, {name:'mcp__context7__resolve'}] },
+  }
+  const row = {entry:{fiber:{state:2},options:{id:'native-id',name:'@deepseek-ai/dsh-mcp-manager/server',
+    config:{serverName:'context7',transport:'stdio',command:'node'}}}}
+  let handle
+  const disposers = []
+  const ctx = {
+    tools, configEditor:{configuration:()=>[row]}, get(name){ return this[name] },
+    inject(deps,cb){bindings.set(deps.join(','),cb)}, on:()=>()=>{},
+    effect(fn){disposers.push(fn())},
+    webServer:{register(route){handle=route.handler}},
+  }
+  t.after(()=>{for(const dispose of disposers.reverse()) dispose?.()})
+  apply(ctx)
+  bindings.get('webServer')(ctx)
+  const toggle = (enabled,toolName='query') => call('POST','/dsh-servers/tools/toggle',{id:'native-id',enabled,toolName},handle)
+  const list = async () => (await call('GET','/dsh-servers',undefined,handle)).body.catalog[0]
+  assert.equal((await toggle(false)).status,422)
+  assert.equal((await list()).canToggleTools,false)
+  bindings.get('tools')(ctx)
+  assert.equal(guards.size,1)
+  const check = name => [...guards][0]({name})
+  assert.equal((await list()).canToggleTools,true)
+  assert.equal((await toggle(false)).status,200)
+  assert.ok(check('mcp__context7__query'))
+  assert.equal(check('mcp__context7__resolve'),undefined)
+  assert.equal(check('mcp__other__query'),undefined)
+  assert.equal(check('query'),undefined)
+  assert.deepEqual((await list()).disabledTools,['query'])
+  disposers.pop()()
+  assert.equal(guards.size,0)
+  assert.equal((await toggle(true)).status,422)
+  assert.deepEqual((await list()).disabledTools,[])
+  bindings.get('tools')(ctx)
+  assert.ok(check('mcp__context7__query'))
+  assert.equal((await toggle(true)).status,200)
+  assert.equal(check('mcp__context7__query'),undefined)
+  assert.deepEqual((await list()).disabledTools,[])
+  // On-demand probes see raw names. DSH can publish a sanitized name later.
+  const normalized = 'mcp__context7__docs_query_aaae9365f3a8'
+  tools.getAll = () => []
+  assert.equal((await toggle(false,'docs.query')).status,200)
+  assert.ok(check(normalized))
+  tools.getAll = () => [{ name:normalized }]
+  const catalog = await list()
+  const published = catalog.tools[0].name
+  assert.ok(catalog.disabledTools.includes(published))
+  assert.equal((await toggle(true,published)).status,200)
+  assert.equal(check(normalized),undefined)
+})
 
 function write(file, content) {
   mkdirSync(dirname(file), { recursive: true })

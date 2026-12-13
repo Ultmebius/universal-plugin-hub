@@ -95,7 +95,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	function updateKvRow(kind, row, patch) {
 		const next = { ...row, ...patch };
 		if (Object.hasOwn(patch, "key") || Object.hasOwn(patch, "value")) {
-			const sensitive = isKvSensitive(kind, next.key, next.value);
+			const sensitive = !!next.ref || isKvSensitive(kind, next.key, next.value);
 			if (!sensitive) {
 				return { ...next, isSecret: false, secretToggleable: false, userToggledSecret: false };
 			}
@@ -152,7 +152,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 					toggleable: item.secretToggleable, hidden: item.isSecret,
 					input: {
 						"aria-label": label + "值 " + (idx + 1),
-						placeholder: label + "值",
+						placeholder: item.ref ? "留空保留已保存的凭据" : label + "值",
 						value: item.value,
 						onChange: (e) => {
 							const updated = [...rows];
@@ -432,8 +432,8 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		if (form.oauth === "auto_register") return input("Scope", "oauthScope", "可选，默认由服务发现");
 		return h(React.Fragment, null,
 			input("Client ID", "oauthClientId", "OAuth client ID"),
-			input("Client Secret", "oauthClientSecret", form.oauthHasClientSecret ? "已保存，留空保持不变" : "Public client 可留空", "password"),
-			input("Callback port", "oauthCallbackPort", "留空则随机；固定端口需与注册 URI 一致", "number"),
+			!form.native && input("Client Secret", "oauthClientSecret", form.oauthHasClientSecret ? "已保存，留空保持不变" : "Public client 可留空", "password"),
+			!form.native && input("Callback port", "oauthCallbackPort", "留空则随机；固定端口需与注册 URI 一致", "number"),
 			input("Scope", "oauthScope", "可选，默认由服务发现"),
 		);
 	}
@@ -1108,17 +1108,20 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	width: 380px;
 	max-width: calc(100vw - 32px);
 	padding: 14px 16px 12px;
-	background: rgba(255, 255, 255, 0.72);
-	backdrop-filter: blur(20px) saturate(180%);
-	-webkit-backdrop-filter: blur(20px) saturate(180%);
-	border: 1px solid rgba(0, 0, 0, 0.08);
-	box-shadow: 0 16px 36px -4px rgba(0, 0, 0, 0.10), 0 2px 8px rgba(0, 0, 0, 0.04);
 	color: var(--cpm-text);
 	box-sizing: border-box;
 	display: flex;
 	flex-direction: column;
 }
-.cpm-dark .cpm-preview-popover {
+/* Shared material. Each surface keeps its own geometry and motion. */
+:is(.cpm-preview-popover, .cpm-menu-pop, .cpm-select-menu) {
+	background: rgba(255, 255, 255, 0.72);
+	backdrop-filter: blur(20px) saturate(180%);
+	-webkit-backdrop-filter: blur(20px) saturate(180%);
+	border: 1px solid rgba(0, 0, 0, 0.08);
+	box-shadow: 0 16px 36px -4px rgba(0, 0, 0, 0.10), 0 2px 8px rgba(0, 0, 0, 0.04);
+}
+.cpm-dark :is(.cpm-preview-popover, .cpm-menu-pop, .cpm-select-menu) {
 	background: rgba(32, 32, 35, 0.75);
 	backdrop-filter: blur(22px) saturate(180%);
 	-webkit-backdrop-filter: blur(22px) saturate(180%);
@@ -1987,22 +1990,10 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 }
 .cpm-menu-pop,
 .cpm-select-menu {
-	background: rgba(255, 255, 255, 0.72);
-	backdrop-filter: blur(20px) saturate(180%);
-	-webkit-backdrop-filter: blur(20px) saturate(180%);
-	border: 1px solid rgba(0, 0, 0, 0.08);
 	border-radius: var(--dsw-radius-lg, 16px);
 	corner-shape: squircle;
 	padding: 5px;
-	box-shadow: 0 16px 36px -4px rgba(0, 0, 0, 0.10), 0 2px 8px rgba(0, 0, 0, 0.04);
 	animation: cpmPopIn 0.15s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-}
-.cpm-dark :is(.cpm-menu-pop, .cpm-select-menu) {
-	background: rgba(32, 32, 35, 0.75);
-	backdrop-filter: blur(22px) saturate(180%);
-	-webkit-backdrop-filter: blur(22px) saturate(180%);
-	border: 1px solid var(--cpm-modal-border);
-	box-shadow: var(--cpm-shadow);
 }
 .cpm-menu-item,
 .cpm-select-item {
@@ -2018,70 +2009,98 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 }
 .cpm-menu-item:hover { background: var(--cpm-tab-hover); }
 .cpm-menu-item.danger { color: #ef4444; }
-.cpm-filter-menu > .cpm-menu-item {
-	display: block;
-	width: 100%;
-	border: 0;
-	background: transparent;
-	font-family: inherit;
-	text-align: start;
-	white-space: nowrap;
+.cpm-top-menu-anchor {
+	position: relative;
+	display: flex;
 }
-.cpm-filter-menu > .cpm-menu-item:hover { background: var(--cpm-tab-hover); }
-.cpm-filter-menu > .cpm-menu-item:focus-visible {
-	outline: 1px solid var(--cpm-accent);
-	outline-offset: -1px;
+.cpm-top-menu-anchor > .cpm-add-btn {
+	width: auto;
+	height: 30px;
+	padding: 0 8px;
+	gap: 3px;
 }
-.cpm-filter-menu > .cpm-updates-menu-item {
+.cpm-top-menu-anchor > .cpm-menu-pop {
+	--menu-radius: var(--dsw-radius-md, 12px);
+	--menu-padding: 5px;
+	--menu-hover: var(--cpm-tab-hover);
+	top: calc(100% + 8px);
+	width: max-content;
+	min-width: 128px;
+	box-sizing: border-box;
+	padding: var(--menu-padding);
+	border-radius: var(--menu-radius);
+	corner-shape: initial;
+}
+.cpm-top-menu-anchor > .cpm-filter-menu {
+	min-width: 144px;
+}
+.cpm-dark .cpm-top-menu-anchor > .cpm-menu-pop {
+	--menu-hover: #2f3032;
+}
+.cpm-top-menu-anchor .cpm-menu-item {
 	display: flex;
 	align-items: center;
-	justify-content: space-between;
-	gap: 10px;
-	padding-block: 5px;
+	gap: 8px;
+	box-sizing: border-box;
+	min-height: 32px;
+	padding: 6px 10px;
+	margin: 0;
+	width: 100%;
+	border: 0;
+	/* Keep the hover surface concentric with the menu's 1px border. */
+	border-radius: max(0px, calc(var(--menu-radius) - var(--menu-padding) - 1px));
+	corner-shape: initial;
+	background: transparent;
+	font: inherit;
+	font-size: 13px;
+	line-height: 20px;
+	text-align: start;
+	white-space: nowrap;
+	transition: none;
+}
+.cpm-top-menu-anchor .cpm-menu-item:hover {
+	background: var(--menu-hover);
+}
+.cpm-top-menu-anchor .cpm-menu-item:focus-visible {
+	outline: 2px solid var(--cpm-accent);
+	outline-offset: -2px;
+}
+.cpm-filter-count, .cpm-updates-count {
+	margin-inline-start: auto;
+	font-variant-numeric: tabular-nums;
+}
+.cpm-filter-count {
+	color: var(--cpm-muted);
+}
+.cpm-top-menu-anchor .cpm-menu-item > svg {
+	flex: none;
+	color: var(--cpm-text-sub);
+}
+.cpm-filter-menu > .cpm-updates-menu-item {
+	color: color-mix(in srgb, var(--cpm-accent) 68%, var(--cpm-text));
+}
+.cpm-filter-menu > .cpm-updates-menu-item > svg {
+	color: inherit;
+	transform-origin: center;
+}
+@media (prefers-reduced-motion: no-preference) {
+	.cpm-filter-menu > .cpm-updates-menu-item > svg {
+		animation: cpm-spin-anim 3.6s linear infinite;
+	}
 }
 .cpm-updates-count {
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
-	gap: 5px;
 	box-sizing: border-box;
-	min-inline-size: 30px;
-	block-size: 18px;
+	min-inline-size: 20px;
+	block-size: 20px;
 	padding-inline: 6px;
-	border: 1px solid transparent;
 	border-radius: 999px;
-	color: var(--cpm-muted);
-	font-size: 11px;
+	background: color-mix(in srgb, var(--cpm-accent) 14%, transparent);
+	color: color-mix(in srgb, var(--cpm-accent) 62%, var(--cpm-text));
 	font-weight: 600;
-	font-variant-numeric: tabular-nums;
 	line-height: 1;
-}
-.cpm-updates-menu-item.is-unread .cpm-updates-count {
-	border-color: color-mix(in srgb, var(--cpm-accent) 32%, transparent);
-	background: color-mix(in srgb, var(--cpm-accent) 9%, transparent);
-	color: color-mix(in srgb, var(--cpm-accent) 57%, var(--cpm-text));
-}
-.cpm-updates-signal {
-	position: relative;
-	inline-size: 5px;
-	block-size: 5px;
-	border-radius: 50%;
-	background: currentColor;
-}
-@media (prefers-reduced-motion: no-preference) {
-	.cpm-updates-signal::after {
-		content: "";
-		position: absolute;
-		inset: -2px;
-		border: 1px solid currentColor;
-		border-radius: inherit;
-		opacity: 0;
-		animation: cpmUpdateSignalIn 460ms cubic-bezier(0.22, 1, 0.36, 1) 100ms;
-	}
-}
-@keyframes cpmUpdateSignalIn {
-	from { transform: scale(0.55); opacity: 0.75; }
-	to { transform: scale(1.6); opacity: 0; }
 }
 .cpm-tabs {
 	display: flex;
@@ -4265,6 +4284,24 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	flex: none;
 }
 
+.cpm-dsh-name {
+	font: inherit;
+	text-align: start;
+	border: 0;
+	padding: 0;
+	background: transparent;
+	cursor: pointer;
+}
+.cpm-dsh-name:focus-visible {
+	outline: 2px solid currentColor;
+	outline-offset: 3px;
+	border-radius: 3px;
+}
+[data-connector-source]:hover .cpm-dsh-name {
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
+
 .cpm-connector-collapse-btn {
 	display: inline-flex;
 	align-items: center;
@@ -5248,12 +5285,12 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 	.cpm-tooltip.cpm-dark .cpm-tooltip-surface {
 		background: #222226;
 	}
-	.cpm-root :is(.cpm-menu-pop, .cpm-select-menu) {
+	.cpm-root :is(.cpm-preview-popover, .cpm-menu-pop, .cpm-select-menu) {
 		backdrop-filter: none;
 		-webkit-backdrop-filter: none;
 		background: #ffffff;
 	}
-	.cpm-root.cpm-dark :is(.cpm-menu-pop, .cpm-select-menu) {
+	.cpm-root.cpm-dark :is(.cpm-preview-popover, .cpm-menu-pop, .cpm-select-menu) {
 		background: #202023;
 	}
 }
@@ -5267,11 +5304,11 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		background: rgba(34, 34, 38, 0.96);
 		border-color: rgba(255, 255, 255, 0.34);
 	}
-	.cpm-root :is(.cpm-menu-pop, .cpm-select-menu) {
+	.cpm-root :is(.cpm-preview-popover, .cpm-menu-pop, .cpm-select-menu) {
 		background: rgba(255, 255, 255, 0.96);
 		border-color: rgba(0, 0, 0, 0.28);
 	}
-	.cpm-root.cpm-dark :is(.cpm-menu-pop, .cpm-select-menu) {
+	.cpm-root.cpm-dark :is(.cpm-preview-popover, .cpm-menu-pop, .cpm-select-menu) {
 		background: rgba(32, 32, 35, 0.96);
 		border-color: rgba(255, 255, 255, 0.34);
 	}
@@ -5299,8 +5336,8 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		border: 1px solid CanvasText;
 		box-shadow: none;
 	}
-	.cpm-root :is(.cpm-menu-pop, .cpm-select-menu),
-	.cpm-root.cpm-dark :is(.cpm-menu-pop, .cpm-select-menu) {
+	.cpm-root :is(.cpm-preview-popover, .cpm-menu-pop, .cpm-select-menu),
+	.cpm-root.cpm-dark :is(.cpm-preview-popover, .cpm-menu-pop, .cpm-select-menu) {
 		backdrop-filter: none;
 		-webkit-backdrop-filter: none;
 		background: Canvas;
@@ -5977,6 +6014,7 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 
 	// Keep the last painted source across navigation. Only the open preview,
 	// detail or install dialog subscribes, never the grid or its other cards.
+	const WAITING_FOR_LISTING_ICON = Symbol("waiting for listing artwork");
 	function catalogIconDisplay(displays, key) {
 		if (!displays) return;
 		if (displays.has(key)) return displays.get(key);
@@ -6006,6 +6044,7 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 			if (src === undefined) setChecked(display);
 		}, [display, src]);
 		if (src === undefined && checked !== display) return null;
+		if (src === WAITING_FOR_LISTING_ICON) return h(CatalogPluginIcon, { ...props, artworkPending: true, preparedIcon: null });
 		// null is a deliberate badge. Only undefined needs normal discovery.
 		return h(CatalogPluginIcon, { ...props, key: src, preparedIcon: src });
 	}
@@ -6069,7 +6108,13 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		// Before the first paint, share the pending candidate too, so a
 		// preview cannot restart from a URL the listing has already rejected.
 		const displayed = underlay || image || (artworkPending ? undefined : null);
-		useLayoutEffect(() => { publish?.(displayed); }, [publish, displayed]);
+		useLayoutEffect(() => {
+			if (!publish) return;
+			if (displayed !== undefined) return publish(displayed);
+			// A pending card and an unmounted card need different fallbacks.
+			publish(WAITING_FOR_LISTING_ICON);
+			return () => publish(undefined);
+		}, [publish, displayed]);
 		return h("span", { className: "cpm-card-icon cpm-market-artwork", "aria-hidden": true,
 			"data-cpm-icon-theme": isDark ? "dark" : "light",
 			"data-cpm-icon-pending": (!keepShown && !reuse && artworkPending) || (image && shown !== image) ? "" : undefined,
@@ -6268,7 +6313,7 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		if (catalog) {
 			const key = catalogIconIdentity(plugin);
 			const display = catalogIconDisplay(displayedIcons, key);
-			if (display && !listing) return h(SharedCatalogIcon, { key, display, plugin, artwork, eager, isDark });
+			if (display && !listing) return h(SharedCatalogIcon, { key, display, plugin, artwork, artworkPending, eager, isDark });
 			return h(CatalogPluginIcon, {
 				key, plugin: plugin || {}, artwork, artworkPending, presentation, preparedIcon, eager, isDark, publish: display?.publish,
 			});
@@ -7004,6 +7049,25 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 			h("circle", { cx: 11, cy: 11, r: 7.5 }),
 			h("path", { d: "M21 21l-4.5-4.5" }),
 		);
+
+	const topMenuPaths = {
+		installed: "M12 2 21 7v10l-9 5-9-5V7z M3 7l9 5 9-5 M12 12v10 M7.5 4.5l9 5",
+		updates: "M3 10a9.2 9.2 0 0 1 15.5-4.5L21 8m0-6v6h-6 M21 14a9.2 9.2 0 0 1-15.5 4.5L3 16m0 6v-6h6",
+		default: "M4 6h16M4 12h12M4 18h8",
+		"name-asc": "M3 6h6M3 12h8M3 18h10M18 20V4m-4 4 4-4 4 4",
+		"name-desc": "M3 6h10M3 12h8M3 18h6M18 4v16m-4-4 4 4 4-4",
+		market: "M4 11v9h16v-9M2 9l2.5-5h15L22 9a2.5 2.5 0 0 1-5 0 2.5 2.5 0 0 1-5 0 2.5 2.5 0 0 1-5 0 2.5 2.5 0 0 1-5 0ZM10 20v-5h4v5",
+		upload: "M12 15V3m-5 5 5-5 5 5M3 14v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4",
+		// MCP symbol scaled to the menu's 24-unit grid: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/docs/favicon.svg
+		mcp: "M3.15 11.37L11.49 3.02C12.65 1.87 14.51 1.87 15.67 3.02C16.82 4.17 16.82 6.04 15.67 7.19L9.36 13.5 M9.45 13.41L15.67 7.19C16.82 6.04 18.69 6.04 19.84 7.19L19.88 7.24C21.04 8.39 21.04 10.26 19.88 11.41L12.34 18.96C11.95 19.34 11.95 19.97 12.34 20.35L13.89 21.9 M13.58 5.11L7.41 11.28C6.25 12.43 6.25 14.3 7.41 15.45C8.56 16.61 10.43 16.61 11.58 15.45L17.75 9.28",
+	};
+	const TopMenuIcon = ({ kind }) => h("svg", {
+		width: 16, height: 16, viewBox: "0 0 24 24", fill: "none",
+		stroke: "currentColor", strokeWidth: 1.75, strokeLinecap: "round", strokeLinejoin: "round",
+		"aria-hidden": true,
+	}, kind === "all"
+		? [3, 14].flatMap(x => [3, 14].map(y => h("rect", { key: x + ":" + y, x, y, width: 7, height: 7, rx: 1.5 })))
+		: h("path", { d: topMenuPaths[kind] }));
 
 	const IconRefresh = ({ size = 14, color = "currentColor" }) =>
 		h("svg", {
@@ -8071,7 +8135,6 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		browseSortSnapshots: Object.create(null),
 		query: "",
 		installedFilterSources: new Set(),
-		showingUpdates: false,
 		seenPluginUpdates: null,
 		sortBy: "default",
 		activeSourceId: "",
@@ -8104,7 +8167,8 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 
 		const setView = useCallback((v) => {
 			SESSION_STORE.view = v;
-			if (v.type !== "mcp" && v.returnView?.type !== "mcp") {
+			// Global pages and their management dialogs never replace a source's saved view.
+			if (!["mcp", "updates"].includes(v.type) && !["mcp", "updates"].includes(v.returnView?.type)) {
 				const sourceId = v.sourceId || SESSION_STORE.activeSourceId;
 				if (sourceId) SESSION_STORE.sourceViews[sourceId] = v;
 			}
@@ -8494,7 +8558,7 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 			if (!record) return;
 			setView({ type: "manage", sourceId: activeSourceId, pluginName: record.name,
 				initialTab: tab || null, initialConnector: connector || null,
-				returnView: fromView?.type === "mcp" || fromView?.type === "detail" ? fromView : undefined });
+				returnView: ["mcp", "detail", "updates"].includes(fromView?.type) ? fromView : undefined });
 		}, [activeSourceId, setView]);
 
 		return h("div", {
@@ -8522,10 +8586,10 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 				openManage,
 				onInstalled,
 				isDark,
-				query,
-				setQuery,
-				sortBy,
-				setSortBy,
+				query: view.type === "updates" ? view.query : query,
+				setQuery: view.type === "updates" ? query => setView({ ...view, query }) : setQuery,
+				sortBy: view.type === "updates" ? view.sortBy : sortBy,
+				setSortBy: view.type === "updates" ? sortBy => setView({ ...view, sortBy }) : setSortBy,
 				activeSourceId,
 				setActiveSourceId,
 				rows,
@@ -9127,7 +9191,7 @@ function dshAuthKind(raw) {
     return raw.authKind === 'oauth' || raw.authKind === 'token' || raw.authKind === 'headers' ? raw.authKind : 'none';
 }
 // Strip secrets immediately. A URL can contain a token in any of its path,
-// query, credentials or fragment. No raw configuration enters React state.
+// query, credentials or fragment. No raw configuration enters the list.
 function dshServerSummary({ id, name, state, raw, writable, legacy, inherited }) {
     let safe;
     if (raw?.transport === 'stdio' && typeof raw.command === 'string') {
@@ -9179,8 +9243,10 @@ function dshRows(snapshot) {
                 owned.add(row.entryId);
         const enabled = bundle.enabled;
         const account = snapshot.accounts.find(a => a.packageName === bundle.name);
+        const icon = bundle.meta?.icon;
         rows.push({
             source: 'dsh-official', key: 'dsh-official:' + bundle.name, packageName: bundle.name,
+            icon: typeof icon === 'string' && /^data:image\/[\w.+-]+;base64,/i.test(icon) ? icon : undefined,
             name: dshPackages[bundle.name], enabled, canToggle: !bundle.readOnlyReason,
             connectionState: !enabled ? 'disabled' : bundle.error ? 'failed' : 'enabled',
             authState: enabled ? account?.display.phase : undefined,
@@ -9209,7 +9275,7 @@ function dshRows(snapshot) {
     }
     return rows;
 }
-function groupMcpRows(native, hub, plugins, query) {
+function groupMcpRows(native, hub, plugins, query, order = []) {
     const term = query.trim().toLowerCase();
     const matches = (...values) => !term || values.some(x => x?.toLowerCase().includes(term));
     const custom = native.filter(r => r.source === 'dsh-custom');
@@ -9221,12 +9287,17 @@ function groupMcpRows(native, hub, plugins, query) {
         seen.add(key);
     }
     const badge = (name, source) => collisions.has(name.toLowerCase()) ? source : '';
+    // Neither old profile format records a creation date. Seed the common
+    // order from the saved Hub list, then append newly observed identities.
+    const rank = new Map(order.map((key, i) => [key, i]));
+    const servers = [
+        ...hub.map(row => ({ native: false, key: 'hub:' + row.name, row, badge: badge(row.name, 'Hub') })),
+        ...custom.map(row => ({ native: true, key: row.key, row, badge: badge(row.name, 'DSH') })),
+    ].sort((a, b) => (rank.get(a.key) ?? order.length) - (rank.get(b.key) ?? order.length));
     return {
+        order: servers.map(s => s.key),
         official: native.filter(r => r.source === 'dsh-official' && matches(r.name, r.packageName)),
-        servers: [
-            ...custom.filter(r => matches(r.name, r.displayTarget, r.transport)).map(row => ({ native: true, row, badge: badge(row.name, 'DSH') })),
-            ...hub.filter(r => matches(r.name, r.transport)).map(row => ({ native: false, row, badge: badge(row.name, 'Hub') })),
-        ],
+        servers: servers.filter(s => matches(s.row.name, s.row.transport, s.native ? s.row.displayTarget : undefined)),
         plugins: plugins.filter(row => matches(row.name, row.owner)),
     };
 }
@@ -9255,6 +9326,10 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
     const overridden = new Map();
     let navigation;
     let edit;
+    // The remote already supplies the edit snapshot. Keep it private to the
+    // live subscription. Never put it in row summaries, storage or tool caches.
+    let editableServers = [];
+    const discovered = new Map();
     let serverStream;
     let stopped = false, generation = 0, readId = 0;
     let pendingRead;
@@ -9270,15 +9345,33 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
         const retained = useNative ? dshRows({ ...fallbackView, bundles: [], servers: localFallback.servers.filter(row => row.legacy) })
             .filter(row => !nativeKeys.has(row.key)) : [];
         current = [...base, ...retained];
+        for (const [key, info] of discovered) {
+            if (!current.some(r => r.key === key && r.enabled && r.toolCount === info.tools.length))
+                discovered.delete(key);
+        }
         for (const key of overridden.keys())
             if (!current.some(row => row.key === key))
                 overridden.delete(key);
         for (const row of current) {
+            if (row.enabled) {
+                const group = state.bundles.find(b => b.name === row.packageName);
+                const info = localFallback.catalog?.find(t => group ? group.rows?.some(r => r.entryId === t.id)
+                    : t.id === row.entryId && t.name === row.name);
+                const cached = discovered.get(row.key);
+                if (info?.tools.length && (row.toolCount == null || info.tools.length === row.toolCount))
+                    row.toolInfo = info;
+                else if (cached)
+                    row.toolInfo = { ...cached, disabledTools: info?.disabledTools ?? [], canToggleTools: info?.canToggleTools };
+            }
             if (row.packageName) {
                 row.canToggle &&= !!manager?.setBundleEnabled;
-                row.canOpenSettings = !!(navigation?.openBundle || navigation?.openList);
+                row.canOpenSettings = !!navigation?.openBundle;
             }
             else if (nativeKeys.has(row.key)) {
+                const source = editableServers.find(s => s.id === row.entryId);
+                row.canOpenSettings = !!(edit && !row.legacy && row.entryId && navigation?.openList);
+                row.canEdit = !!(source?.raw && row.revision && edit?.saveServer);
+                row.canRemove = !!(row.canEdit && !source?.inherited && edit?.removeServer);
                 row.canToggle &&= !!edit?.setServerEnabled;
                 row.fallbackWritable = false;
             }
@@ -9294,9 +9387,12 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
             else if (locked)
                 overridden.delete(row.key);
         }
-        publish(current);
+        publish(current, !!edit || localFallback.available);
     }
     function receive(list) {
+        if (list.revision !== state.revision)
+            discovered.clear();
+        editableServers = list.available ? list.servers : [];
         state.servers = list.available ? list.servers.map(dshServerSummary) : [];
         state.revision = list.available ? list.revision : '';
         notify();
@@ -9403,13 +9499,14 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
     follow('connectors', (r, s) => r.connectors.watchServers(s), list => {
         edit = list.available ? connectorRemote : undefined;
         if (!edit) {
+            editableServers = [];
             state.revision = '';
             notify();
             void readServers();
             return;
         }
         receive(list);
-    }, (r, stream) => { connectorRemote = r.connectors; serverStream = stream; }, () => { connectorRemote = undefined; edit = undefined; serverStream = undefined; state.revision = ''; notify(); void readServers(); });
+    }, (r, stream) => { connectorRemote = r.connectors; serverStream = stream; }, () => { connectorRemote = undefined; edit = undefined; editableServers = []; serverStream = undefined; state.revision = ''; notify(); void readServers(); });
     follow('mcpManager', (r, s) => r.mcpManager.watch(s), list => {
         state.statuses = list.map(({ name, configured, status, authorization }) => ({
             name, configured,
@@ -9521,7 +9618,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
     }
     // Never probe on mount/refresh. A DSH probe uses an independent temporary
     // connection; even explicit callers must confirm local commands first.
-    async function probe(row, confirmedLocal = false) {
+    async function probe(row, confirmedLocal = false, listTools = false) {
         const service = mcp;
         const fresh = () => !stopped && service === mcp && current.some(x => x.key === row.key && x.source === 'dsh-custom'
             && x.revision === row.revision && x.name === row.name && x.transport === row.transport && !!x.transport && x.enabled
@@ -9538,6 +9635,13 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
                 throw new Error();
             if (!answer.ok || !answer.value.ok || !answer.value.closeConfirmed || answer.value.cleanupError !== undefined)
                 throw new Error();
+            if (listTools) {
+                const tools = answer.value.toolNames.map(name => ({ name }));
+                if (answer.value.truncated || !current.some(r => r.key === row.key && r.toolCount === tools.length))
+                    throw new Error();
+                discovered.set(row.key, { tools, disabledTools: [] });
+                notify();
+            }
             return { toolCount: answer.value.toolNames.length, truncated: answer.value.truncated };
         }
         catch {
@@ -9548,13 +9652,44 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
                 probes.delete(row.key);
         }
     }
-    return { toggle, refresh, probe, openSettings(row) {
-            if (stopped || !row.packageName || !current.some(x => x.key === row.key && x.canOpenSettings))
-                return;
-            if (navigation?.openBundle)
-                navigation.openBundle(row.packageName);
-            else
-                navigation?.openList?.();
+    function editor(row) {
+        const service = edit;
+        const { revision, entryId: id } = row;
+        const server = editableServers.find(s => s.id === id);
+        const valid = () => !stopped && !!service && service === edit && row.canEdit && revision === state.revision
+            && current.some(r => r.key === row.key && r.canEdit && r.name === row.name);
+        if (!valid() || !server?.raw || !id || !revision)
+            throw dshSwitchError('changed');
+        async function commit(draft) {
+            if (!valid() || (draft ? draft.name !== row.name : !row.canRemove))
+                throw dshSwitchError('changed');
+            let reply;
+            try {
+                reply = await (draft ? service.saveServer(draft, revision, id) : service.removeServer(id, revision));
+            }
+            catch {
+                serverStream?.restart();
+                throw new Error('无法确认保存结果，请刷新后检查 DSH 配置');
+            }
+            if (!reply.ok) {
+                serverStream?.restart();
+                if (reply.error?.code === 'connectors/conflict')
+                    throw dshSwitchError('changed');
+                throw new Error('DSH 未完成操作，请检查服务器配置和凭据');
+            }
+        }
+        return { raw: server.raw, commit };
+    }
+    return { toggle, refresh, probe, editor, openSettings(row, openServer) {
+            const live = current.find(x => x.key === row.key && x.name === row.name && x.canOpenSettings);
+            if (stopped || !live)
+                return false;
+            if (live.packageName && navigation?.openBundle) {
+                navigation.openBundle(live.packageName);
+                return true;
+            }
+            const nav = navigation;
+            return !!(live.entryId && nav?.openList && openServer?.(live.entryId, () => nav.openList?.()));
         }, dispose() {
             stopped = true;
             clearTimeout(pendingRead);
@@ -9562,20 +9697,73 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
                 stop?.();
         } };
 }
+	// DSH exposes openBundle for installed packages. A custom server belongs
+	// to the Connectors tab, which gives its actions a scoped setView callback.
+	// Keep the handoff alive across the Hub panel unmount, for one request only.
+	function createDshServerNavigation(layout) {
+		let pending;
+		function cancel() {
+			if (!pending) return;
+			clearTimeout(pending.timer);
+			pending.observer.disconnect();
+			document.removeEventListener("pointerdown", cancel, true);
+			document.removeEventListener("keydown", cancel, true);
+			pending = null;
+		}
+		const activePanel = () => layout?.panelInfo?.getSnapshot()?.activePanelId;
+		function open(id, openList, failed) {
+			cancel();
+			if (!layout?.panelInfo || typeof MutationObserver !== "function") return false;
+			const request = { id, failed };
+			function selectTab() {
+				if (pending !== request || activePanel() !== "plugins") return;
+				// The tab ID suffix is DSH's slot ID, independent of locale.
+				const tab = document.querySelector('[data-plugin-header-part="tabs"] [role="tab"][id$="-connectors"]');
+				if (!tab) return;
+				request.observer.disconnect();
+				if (tab.getAttribute("aria-selected") !== "true") tab.click();
+			}
+			request.observer = new MutationObserver(selectTab);
+			pending = request;
+			request.timer = setTimeout(() => {
+				if (pending !== request) return;
+				cancel();
+				const panel = activePanel();
+				if (panel === "plugins" || panel === "universal-plugin-hub") failed();
+			}, 3000);
+			try {
+				document.addEventListener("pointerdown", cancel, true);
+				document.addEventListener("keydown", cancel, true);
+				request.observer.observe(document.body, { childList: true, subtree: true });
+				openList();
+				selectTab();
+				return true;
+			} catch {
+				cancel();
+				return false;
+			}
+		}
+		function receive(setView) {
+			if (!pending || activePanel() !== "plugins") return;
+			const { id, failed } = pending;
+			cancel();
+			try { setView({ kind: "server", id }); } catch { failed(); }
+		}
+		return { open, receive, cancel };
+	}
 	// End DSH connector adapter
-	function useDshConnectors(ctx, showToast) {
-		const [rows, setRows] = useState([]);
-		const [busy, setBusy] = useState(new Set());
-		const pending = useRef(new Set());
-		const bridge = useRef(null);
-		const [confirmation, setConfirmation] = useState(null);
-		const cancel = () => setConfirmation(null);
-		useDialogEscape(!!confirmation, cancel, true);
-
-		useEffect(() => {
-			if (!ctx?.inject) return;
-			const controller = new AbortController();
-			const live = connectDsh(ctx, setRows, () => api("/dsh-servers", { signal: controller.signal }),
+	// Subscribe for the plugin lifetime so returning from DSH settings has
+	// the same synchronous first render as the Hub-owned server list.
+	const dshStores = new WeakMap();
+	function startDshConnectors(ctx) {
+		const store = { rows: [], listeners: new Set() };
+		const controller = new AbortController();
+		const publish = (rows, ready) => {
+			store.ready = ready;
+			store.rows = rows;
+			for (const update of store.listeners) update(rows);
+		};
+		store.live = connectDsh(ctx, publish, () => api("/dsh-servers", { signal: controller.signal }),
 				async (id, enabled, revision) => {
 					try {
 						const value = await api("/dsh-servers/toggle", {
@@ -9590,11 +9778,42 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 						return { ok: false, error: { code } };
 					}
 				});
-			bridge.current = live;
+		dshStores.set(ctx, store);
+		return () => {
+			dshStores.delete(ctx);
+			store.router?.cancel();
+			controller.abort();
+			store.live.dispose();
+		};
+	}
+
+	function useDshConnectors(ctx, showToast) {
+		const [rows, setRows] = useState(() => dshStores.get(ctx)?.rows || []);
+		const [busy, setBusy] = useState(new Set());
+		const [discovering, setDiscovering] = useState(new Set());
+		const pending = useRef(new Set());
+		const bridge = useRef(null);
+		const [confirmation, setConfirmation] = useState(null);
+		const cancel = () => setConfirmation(null);
+		useDialogEscape(!!confirmation, cancel, true);
+
+		useEffect(() => {
+			if (!ctx?.inject) return;
+			const stop = dshStores.has(ctx) ? null : startDshConnectors(ctx);
+			const store = dshStores.get(ctx);
+			bridge.current = store.live;
+			store.showToast = showToast;
+			if (store.notice) {
+				showToast("无法打开 DSH 配置", store.notice, { restart: false });
+				store.notice = null;
+			}
+			store.listeners.add(setRows);
+			setRows(store.rows);
 			return () => {
 				bridge.current = null;
-				controller.abort();
-				live.dispose();
+				store.showToast = null;
+				store.listeners.delete(setRows);
+				stop?.();
 			};
 		}, [ctx]);
 
@@ -9622,15 +9841,76 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			}
 		}
 
+		async function discover(row, expand, confirmed = false) {
+			const live = bridge.current;
+			if (!live || pending.current.has(row.key)) return;
+			if (row.transport === "stdio" && !confirmed) {
+				setConfirmation({ ...row, discover: true, expand });
+				return;
+			}
+			cancel();
+			pending.current.add(row.key);
+			setDiscovering(prev => new Set(prev).add(row.key));
+			try {
+				await live.probe(row, confirmed, true);
+				if (live === bridge.current) expand?.();
+			} catch {
+				if (live === bridge.current) showToast("无法获取工具列表", "请刷新后再试", { restart: false });
+			} finally {
+				pending.current.delete(row.key);
+				if (live === bridge.current) setDiscovering(prev => {
+					const next = new Set(prev);
+					next.delete(row.key);
+					return next;
+				});
+			}
+		}
 		const dialog = confirmation && h("div", { className: "cpm-dialog", ...backdropDismissProps(cancel) },
 			h(ConfirmDialogBox, {
-				titleId: "cpm-enable-dsh-server", title: "启用本地 MCP 服务器？",
+				titleId: "cpm-enable-dsh-server", title: confirmation.discover ? "运行本地 MCP 以读取工具列表？" : "启用本地 MCP 服务器？",
 				description: "「" + confirmation.name + "」将以你的用户权限在本机运行 " +
 					(confirmation.displayTarget || "本地命令") + "，不经过沙箱。请只启用你信任的服务。",
-				confirmLabel: "确认启用", onConfirm: () => toggle(confirmation, true), onCancel: cancel,
+				confirmLabel: confirmation.discover ? "读取工具" : "确认启用",
+				onConfirm: () => confirmation.discover ? discover(confirmation, confirmation.expand, true) : toggle(confirmation, true),
+				onCancel: cancel,
 			}));
-		return { rows, busy, toggle, dialog,
-			openSettings: row => bridge.current?.openSettings(row) };
+		const toggleTool = async (row, toolName) => {
+			const live = bridge.current;
+			try {
+				await api("/dsh-servers/tools/toggle", { method: "POST", json: {
+					id: row.entryId, toolName, enabled: row.toolInfo.disabledTools.includes(toolName),
+				} });
+			} catch (error) {
+				if (live === bridge.current) showToast("操作失败", formatHubError(error), { restart: false });
+			} finally {
+				if (live === bridge.current) await live?.refresh();
+			}
+		};
+		function openSettings(row) {
+			const store = dshStores.get(ctx);
+			const message = row.canEdit ? "请用这一行的齿轮编辑，或前往 DSH「插件 → 连接器」。" : "请前往 DSH「插件 → 连接器」查看详情。";
+			try {
+				if (store?.live.openSettings(row, (id, openList) => {
+					const layout = ctx.get?.("layout");
+					if (!layout?.selectPanel) return false;
+					store.router?.cancel();
+					store.router = createDshServerNavigation(layout);
+					return store.router.open(id, openList, () => {
+						if (store.showToast) store.showToast("无法打开 DSH 配置", message, { restart: false });
+						else store.notice = message;
+						if (layout.panelInfo.getSnapshot().activePanelId === "plugins") layout.selectPanel("universal-plugin-hub");
+					});
+				})) return;
+			} catch { /* Optional DSH navigation service was withdrawn. */ }
+			showToast("无法打开 DSH 配置", message, { restart: false });
+		}
+		return { rows, busy, toggle, dialog, toggleTool, discover, discovering, openSettings, ready: dshStores.get(ctx)?.ready,
+			refresh: () => bridge.current?.refresh(),
+			editor: row => {
+				const live = bridge.current;
+				const { raw, commit } = live.editor(row);
+				return dshEditorInitial(row, raw, commit, () => live.probe(row, true));
+			} };
 	}
 
 	function dshStatus(row) {
@@ -9647,98 +9927,97 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			"waiting-credentials": "等待凭据", closed: "已断开" })[row.connectionState] || "已启用";
 	}
 
-	function renderDshRow(row, index, badge, controls, isDark) {
-		const busy = controls.busy.has(row.key);
-		const label = row.packageName ? "官方连接器" : "DSH 自定义 MCP";
-		const hint = row.canToggle ? (row.legacy ? "在 DSH 设置中管理" : "在 DSH 的「插件 → 连接器」中管理")
+	function dshDescription(row) {
+		const hint = row.canToggle ? ""
 			: row.readOnly === "unknown" ? "包含表达式或不支持的配置，只读"
 			: row.readOnly === "overridden" ? "此开关由 DSH 上层配置控制，请检查全局配置或命令行参数"
 			: row.readOnly === "inherited" ? "来自其他配置层，当前仅可在 DSH 中管理" : "当前 DSH 未提供此开关能力";
 		const auth = ({ oauth: "OAuth", token: "Bearer", headers: "自定义请求头" })[row.authKind];
-		const description = [row.displayTarget, auth, hint].filter(Boolean).join(" · ");
-		return h("div", {
-			key: row.key, "data-connector-source": row.source, title: description,
-			style: { display: "flex", alignItems: "center", gap: 10, padding: "12px 18px", borderTop: index ? "1px solid var(--cpm-border)" : "none" },
-		},
-			row.packageName && h("span", { className: "cpm-connector-owner-icon" },
-				h(PluginIcon, { plugin: { name: row.packageName.slice("@deepseek-ai/dsh-".length), displayName: row.name }, eager: true, isDark })),
-			h("div", { style: { display: "flex", flex: 1, minWidth: 0, gap: 8, alignItems: "baseline", flexWrap: "wrap" } },
-				h("span", { style: { fontSize: 14, fontWeight: 600, color: "var(--cpm-text)", overflowWrap: "anywhere" } }, row.name),
-				badge && h("span", { className: "cpm-badge" }, badge),
-				row.transport && h("span", { className: "cpm-transport" }, row.transport),
-				h("span", { style: { color: "var(--cpm-muted)", fontSize: 12 } }, dshStatus(row))),
-			row.canOpenSettings && h("button", {
-				type: "button", className: "cpm-icon-btn", title: "在 DSH 中管理连接器",
-				"aria-label": "在 DSH 中管理 " + row.name,
-				style: { width: 30, height: 30, borderRadius: 10 },
-				onClick: () => controls.openSettings(row),
-			}, h(IconSettings, { size: 15 })),
-			h("button", { type: "button", className: "cpm-toggle" + (row.enabled ? " on" : ""),
-				role: "switch", "aria-checked": row.enabled, "aria-busy": busy, "aria-label": label + " " + row.name,
-				"aria-description": description,
-				disabled: !row.canToggle || busy, onClick: () => controls.toggle(row) }));
+		return [row.displayTarget, auth, hint].filter(Boolean).join(" · ");
+	}
+
+	// Convert DSH's credential references to blank, retained editor fields.
+	// Only the DSH service resolves them. Never send them to the Hub probe.
+	function dshEditorInitial(row, raw, commit, probe) {
+		const headers = { ...raw.headers };
+		const authorization = Object.keys(headers).find(key => key.toLowerCase() === "authorization");
+		const bearer = /^Bearer\s+(\S+)$/i.exec(headers[authorization] || "");
+		const reference = value => /^\$\{credential:([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(value)?.[1];
+		const tokenRef = bearer && reference(bearer[1]);
+		if (bearer) delete headers[authorization];
+		const fields = (kind, values) => Object.entries(values || {}).map(([key, value], i) => {
+			const ref = reference(value);
+			const field = makeKvRow(kind, kind + i, key, ref ? "" : value);
+			return ref ? { ...field, ref, isSecret: true, secretToggleable: true } : field;
+		});
+		const draftRows = (items, destinationChanged) => items.filter(item => item.key || item.value || item.ref).map(item => {
+			if (item.ref && destinationChanged && !item.value) throw new Error("目标已变更，请重新填写凭据或移除对应字段");
+			return { key: item.key, value: item.value, secret: !!item.ref || (!!item.value && item.secretToggleable),
+				...(item.ref && !destinationChanged ? { ref: item.ref } : {}) };
+		});
+		const local = raw.transport === "stdio";
+		const initial = {
+			name: row.name, transport: local ? "stdio" : "http", command: raw.command, cwd: raw.cwd,
+			args: raw.args || [], url: raw.url, hasBearer: !!bearer,
+			oauth: raw.oauth ? (raw.oauth.clientId ? "custom" : "auto_register") : "none",
+			oauthClientId: raw.oauth?.clientId, oauthScope: raw.oauth?.scope,
+			headersList: fields("header", headers), envList: fields("env", raw.env),
+		};
+		return { ...initial, dsh: {
+			probe: row.enabled ? probe : null,
+			remove: row.canRemove ? () => commit() : null,
+			save: async (form, data) => {
+				const stdio = data.transport === "stdio";
+				const changed = data.url?.trim() !== raw.url?.trim();
+				// For launchers like node and npx the arguments and cwd select the
+				// actual program. Compare what the DSH form will persist.
+				const localChanged = stdio && (!local || data.command !== raw.command
+					|| (data.cwd || "") !== (raw.cwd || "")
+					|| JSON.stringify(data.args.map(arg => arg.trim()).filter(Boolean)) !== JSON.stringify(raw.args || []));
+				const auth = stdio ? "none" : form.bearer ? "token" : form.oauth !== "none" ? "oauth" : "none";
+				const token = form.bearerToken.trim().replace(/^Bearer\s+/i, "");
+				if (auth === "token" && changed && !token) throw new Error("URL 已更改，请重新输入令牌");
+				await commit({
+					name: row.name, transport: stdio ? "stdio" : "streamable-http",
+					url: data.url || "", command: data.command || "", args: data.args, cwd: data.cwd || "",
+					headers: stdio ? [] : draftRows(form.headersList, changed),
+					env: stdio ? draftRows(form.envList, localChanged) : [],
+					auth, token: auth === "token" ? token || (tokenRef ? "" : bearer?.[1] || "") : "",
+					...(auth === "token" && tokenRef ? { tokenRef } : {}),
+					clientId: form.oauth === "custom" ? form.oauthClientId : "", scope: form.oauthScope,
+				});
+			},
+		} };
 	}
 	// ────────────────────────────── Browse & Detail Container ──────────────────────────────
 	function McpOverview({ officialRows = [], serverRows, pluginRows, searching, containerRef, scrollState, maskClass, updateMask, suspendHover }) {
-		const serverRef = useRef(null);
-		const [reservedHeight, setReservedHeight] = useState(0);
-		const reserveSpace = !officialRows.length && serverRows.length > 0 && pluginRows.length > 0;
 		useRememberedDetailScroll("overview", containerRef, scrollState, updateMask);
-		useSafeLayoutEffect(() => {
-			const viewport = containerRef.current;
-			const server = serverRef.current;
-			if (!viewport || !reserveSpace || !server) { setReservedHeight(0); return; }
-			// A window resize and the observer's own viewport callback describe the
-			// same change, and each measure forces a synchronous layout. Coalesce
-			// them into one measure per frame.
-			let frame = 0;
-			const schedule = () => {
-				if (frame) return;
-				frame = requestAnimationFrame(() => { frame = 0; measure(); });
-			};
-			const measure = () => {
-				const style = window.getComputedStyle(viewport);
-				const available = viewport.clientHeight - (parseFloat(style.paddingTop) || 0) - (parseFloat(style.paddingBottom) || 0);
-				// Anchor the plugin section's top edge to the midpoint. Only the
-				// server section's actual, current height may push it down; never
-				// reserve space for tools that are not expanded yet.
-				const next = Math.max(0, Math.round(available / 2), server.offsetHeight);
-				setReservedHeight((prev) => prev === next ? prev : next);
-			};
-			measure();
-			const observer = typeof ResizeObserver === "function" ? new ResizeObserver(schedule) : null;
-			observer?.observe(viewport);
-			observer?.observe(server);
-			window.addEventListener("resize", schedule);
-			return () => {
-				if (frame) cancelAnimationFrame(frame);
-				observer?.disconnect();
-				window.removeEventListener("resize", schedule);
-			};
-		}, [containerRef, reserveSpace]);
+		const sections = [
+			["user", "服务器", serverRows],
+			["plugin", "来自插件", pluginRows],
+			["official", "官方连接器", officialRows],
+		].filter(([, , rows]) => rows.length);
+		// Give each visible group a share of the viewport. Normal block flow
+		// lets expanded tools push later groups down without measuring rows.
+		const gap = 32;
+		const share = sections.length > 1
+			? `calc((100% - ${gap * (sections.length - 1)}px) / ${sections.length})`
+			: undefined;
 		return h("div", {
 			ref: containerRef,
 			className: "cpm-grid-container" + maskClass,
 			onWheelCapture: suspendHover,
 			onScroll: () => { suspendHover(); updateMask(); },
 		},
-			!officialRows.length && !serverRows.length && !pluginRows.length && h("div", { className: "cpm-empty", style: { textAlign: "center", padding: "40px 16px" } }, searching ? "没有找到匹配的服务" : "还没有添加 MCP，点右上角「添加」→「添加 MCP」"),
-			h("div", { className: "cpm-mcp-overview", style: { position: "relative", maxWidth: "var(--cpm-grid-width)", margin: "0 auto", width: "100%" } },
-				officialRows.length > 0 && h("section", { style: { display: "flow-root", marginBottom: 14 } },
-					h("div", { style: { fontSize: 14, fontWeight: 700, color: "var(--cpm-text)", margin: "8px 4px 12px" } }, "官方连接器"),
-					h("div", { style: { borderRadius: 16, border: "1px solid var(--cpm-border)", background: "var(--cpm-card-bg)", overflow: "hidden" } }, officialRows),
-				),
-				serverRows.length > 0 && h("section", { className: "cpm-mcp-user-section", style: { display: "flow-root", minHeight: reserveSpace ? reservedHeight : undefined } },
-					// The wrapper stays at its intrinsic height as tools expand and collapse.
-					h("div", { ref: serverRef, style: { display: "flow-root" } },
-						h("div", { style: { fontSize: 14, fontWeight: 700, color: "var(--cpm-text)", margin: "8px 4px 12px" } }, "服务器"),
-						h("div", { style: { borderRadius: 16, border: "1px solid var(--cpm-border)", background: "var(--cpm-card-bg)", overflow: "hidden" } }, serverRows),
-					),
-				),
-				pluginRows.length > 0 && h("section", { className: "cpm-mcp-plugin-section", style: { display: "flow-root" } },
-					h("div", { style: { fontSize: 14, fontWeight: 700, color: "var(--cpm-text)", margin: "22px 4px 12px" } }, "来自插件"),
-					h("div", { style: { borderRadius: 16, border: "1px solid var(--cpm-border)", background: "var(--cpm-card-bg)", overflow: "hidden" } }, pluginRows),
-				),
+			!sections.length ? h("div", { className: "cpm-empty", style: { textAlign: "center", padding: "40px 16px" } }, searching ? "没有找到匹配的服务" : "还没有添加 MCP，点右上角「添加」→「添加 MCP」")
+			: h("div", { className: "cpm-mcp-overview", style: { position: "relative", maxWidth: "var(--cpm-grid-width)", margin: "0 auto", width: "100%", height: "100%" } },
+				sections.map(([key, title, rows], i) => h("section", {
+					key, className: `cpm-mcp-${key}-section`,
+					style: { display: "flow-root", minHeight: i < sections.length - 1 ? share : undefined, marginTop: i ? gap : 0 },
+				},
+					h("div", { style: { fontSize: 14, fontWeight: 700, color: "var(--cpm-text)", margin: "8px 4px 12px" } }, title),
+					h("div", { style: { borderRadius: 16, border: "1px solid var(--cpm-border)", background: "var(--cpm-card-bg)", overflow: "hidden" } }, rows),
+				)),
 			),
 		);
 	}
@@ -9833,8 +10112,24 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 		), [state.plugins]);
 		const dsh = useDshConnectors(ctx, showToast);
 		const [mcpQuery, setMcpQuery] = useState("");
-		const groups = useMemo(() => groupMcpRows(dsh.rows, mcps, pluginMcpRows, mcpQuery),
+		const order = useRef(null);
+		if (!order.current) {
+			try {
+				const saved = JSON.parse(localStorage.getItem("cpm_mcp_order_v1"));
+				if (Array.isArray(saved)) order.current = saved;
+			} catch {}
+			order.current ||= [];
+		}
+		const groups = useMemo(() => groupMcpRows(dsh.rows, mcps, pluginMcpRows, mcpQuery, order.current),
 			[dsh.rows, mcps, pluginMcpRows, mcpQuery]);
+		useEffect(() => {
+			if (!groups.order || SESSION_STORE.mcps === null) return;
+			// Don't discard native positions while waiting for the initial snapshot.
+			const next = dsh.ready ? groups.order : [...new Set([...order.current, ...groups.order])];
+			if (JSON.stringify(order.current) === JSON.stringify(next)) return;
+			order.current = next;
+			try { localStorage.setItem("cpm_mcp_order_v1", JSON.stringify(next)); } catch {}
+		}, [groups, dsh.ready]);
 		const hasMcps = dsh.rows.length > 0 || mcps.some((m) => m?.name) || pluginMcpRows.length > 0;
 		const showMcpTab = hasMcps || isMcpTab;
 
@@ -9961,7 +10256,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 				if (res && Array.isArray(res.disabledTools)) {
 					saveMcpToolsCache(key, { tools: currTools, disabledTools: res.disabledTools });
 					setGlobalToolData((prev) => ({ ...prev, [key]: { ...(prev[key] || {}), disabledTools: res.disabledTools } }));
-						if (owner !== "user-mcp") void refreshState({ quiet: true });
+					if (owner !== "user-mcp") void refreshState({ quiet: true });
 				}
 			} catch (e) {
 				showToast("操作失败", formatHubError(e), { restart: false });
@@ -9972,19 +10267,31 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 		const [pendingMcpToggles, setPendingMcpToggles] = useState({});
 		const [optimisticMcp, setOptimisticMcp] = useState({});
 		const renderMcpServerRow = (opts) => {
-			const { owner, name, transport, connected, canEdit, record, first, conn, plugin: ownerPlugin } = opts;
+			const { owner, name, transport, connected, canEdit, first, conn, plugin: ownerPlugin } = opts;
+			const native = opts.native;
+			const official = native?.source === "dsh-official";
+			const ownerName = ownerPlugin?.displayName || owner;
 			const key = `${owner}::${name}`;
-			const info = globalToolData[key];
+			const info = native ? native.toolInfo : globalToolData[key];
 			const authExpired = (canEdit ? opts.row?.authExpired : conn?.authExpired) || info?.authExpired === true;
 			const serverEnabled = canEdit ? connected : conn?.enabled === true;
 			const enabled = !authExpired && (Object.prototype.hasOwnProperty.call(optimisticMcp, key) ? optimisticMcp[key] : serverEnabled);
-			const toggling = pendingMcpToggles[key] === true;
+			const toggling = native ? dsh.busy.has(native.key) : pendingMcpToggles[key] === true;
 			const isExpanded = globalExpanded.has(key);
+			const expand = () => {
+				const toggle = () => toggleGlobalExpand(owner, name);
+				if (native && !info) return dsh.discover(native, isExpanded ? undefined : toggle);
+				toggle();
+			};
+			const retry = () => native ? dsh.discover(native) : loadGlobalTools(owner, name, true);
+			const discovery = native && dsh.discovering.has(native.key) ? { loading: true }
+				: info || (native?.toolCount != null && !official ? { toolCount: native.toolCount } : null);
 			const toolsList = info?.tools || [];
 			const disabledTools = info?.disabledTools || [];
 
 			const onToggleServer = async () => {
 				if (toggling) return;
+				if (native) return dsh.toggle(native);
 				if (authExpired) return onGear(true);
 				const nextEnabled = !serverEnabled;
 				setOptimisticMcp(prev => ({ ...prev, [key]: nextEnabled }));
@@ -10035,7 +10342,11 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			// through the connector auth route instead of the user-MCP route.
 			const onGear = (expired = authExpired) => {
 				const auth = expired ? { authExpired: true, oauthAuthenticated: false } : {};
-				if (canEdit) {
+				if (native) {
+					try { setEditMcp(dsh.editor(native)); }
+					catch { return showToast("配置已变更", "请刷新后重试", { restart: false }); }
+					setEditMcpOwner(null);
+				} else if (canEdit) {
 					setEditMcp({ ...opts.row, ...auth });
 					setEditMcpOwner(null);
 				} else {
@@ -10045,16 +10356,17 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 				setMcpDialog(true);
 			};
 
-			// Blank area of a plugin row opens the plugin's connectors page.
-			// Buttons inside the row keep their own handlers.
-			const onRowClick = canEdit ? undefined : (e) => {
+			const openNative = native ? () => dsh.openSettings(native) : undefined;
+			const onRowClick = !native && canEdit ? undefined : (e) => {
 				if (e.target.closest("button, .cpm-mcp-tools-panel")) return;
-				if (record) openManage(record, view, "connectors");
+				if (openNative) return openNative();
+				if (ownerPlugin) openManage(ownerPlugin, view, "connectors");
 			};
 
 			return h("div", {
 				key,
-				...(ownerPlugin ? { role: "group", "aria-label": `${ownerPlugin.displayName || owner} 的 ${name}` } : {}),
+				...(native ? { "data-connector-source": native.source, title: dshDescription(native) || undefined } : {}),
+				...(ownerPlugin ? { role: "group", "aria-label": ownerName === name ? name : `${ownerName} 的 ${name}` } : {}),
 				onClick: onRowClick,
 				style: {
 					display: "flex", flexDirection: "column", padding: "12px 18px",
@@ -10078,29 +10390,36 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 					// baseline fixes all three at once. `align-items: center` still
 					// centers the icon and the right-hand buttons on the row.
 					h("div", { style: { flex: 1, minWidth: 0, display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" } },
-						h("span", { style: { fontSize: 14, fontWeight: 600, color: "var(--cpm-text)" } }, name),
+						h(native ? "button" : "span", {
+							...(native ? { type: "button", className: "cpm-dsh-name", onClick: openNative, "aria-label": "打开 DSH 配置 " + name } : {}),
+							style: { fontSize: 14, fontWeight: 600, color: "var(--cpm-text)", overflowWrap: "anywhere" },
+						}, name),
 						opts.badge && h("span", { className: "cpm-badge" }, opts.badge),
 						// inline-flex so the pill's text baseline is the one that aligns,
 						// instead of the padded box being pushed around as a block.
-						h("span", { style: { display: "inline-flex", alignItems: "center", fontSize: 11, lineHeight: "16px", padding: "2px 8px", borderRadius: 6, background: "var(--cpm-pill-bg)", color: "var(--cpm-text)", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", flexShrink: 0 } }, transport === "stdio" ? "stdio" : "http"),
+						!official && (!native || transport) && h("span", { style: { display: "inline-flex", alignItems: "center", fontSize: 11, lineHeight: "16px", padding: "2px 8px", borderRadius: 6, background: "var(--cpm-pill-bg)", color: "var(--cpm-text)", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", flexShrink: 0 } }, transport === "stdio" ? "stdio" : "http"),
 						authExpired && h("span", { className: "cpm-mcp-auth-expired" }, "凭证已过期"),
-						enabled && h(McpDiscoveryStatus, { info, expanded: isExpanded,
-							onExpand: () => toggleGlobalExpand(owner, name), onRetry: () => loadGlobalTools(owner, name, true) }),
+						enabled && native && !discovery && h("span", { className: "cpm-mcp-discovery" }, dshStatus(native)),
+						enabled && (!native || discovery) && h(McpDiscoveryStatus, { info: discovery,
+							expanded: isExpanded && (!native || !!info), onExpand: expand, onRetry: retry }),
 					),
-					h("button", {
+					(!native || native.canEdit) && h("button", {
 						type: "button",
 						className: "cpm-icon-btn",
 						title: "编辑 MCP 配置",
+						"aria-label": "编辑 MCP 配置 " + name,
 						style: { width: 30, height: 30, borderRadius: 10 },
 						onClick: () => onGear(),
 					}, h(IconSettings, { size: 15 })),
 					h("button", {
 						type: "button",
 						className: "cpm-toggle" + (enabled ? " on" : ""),
-						"aria-label": authExpired ? `重新登录 ${name}` : (enabled ? "停用" : "启用"),
+						"aria-label": authExpired ? `重新登录 ${name}` : native ? name : (enabled ? "停用" : "启用"),
+						role: authExpired ? undefined : "switch",
+						"aria-checked": authExpired ? undefined : enabled,
 						"aria-haspopup": authExpired ? "dialog" : undefined,
 						"aria-busy": toggling,
-						disabled: toggling,
+						disabled: toggling || !!(native && !native.canToggle),
 						onClick: onToggleServer,
 					}),
 				),
@@ -10109,16 +10428,18 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 					error: info?.error,
 					tools: toolsList,
 					disabledTools,
-						onRetry: () => loadGlobalTools(owner, name, true),
+					onRetry: retry,
 					onHoverTool: (tool, rect, anchor, pointer, keyboard) => globalHover.enter({ owner, connectorName: name, tool, rect }, anchor, pointer, keyboard),
 					onHoverEnd: (anchor) => globalHover.leave(anchor),
-					onToggleTool: (toolName) => toggleGlobalTool(owner, name, toolName),
+					onToggleTool: official || (native && !info.canToggleTools) ? null : native
+						? toolName => dsh.toggleTool(native, toolName)
+						: toolName => toggleGlobalTool(owner, name, toolName),
 				}),
 			);
 		};
 
 		const renderPluginConnection = (r, index) => renderMcpServerRow({
-			owner: r.owner, record: r.record, plugin: r.record,
+			owner: r.owner, plugin: r.record,
 			name: r.name, transport: r.type, connected: r.connected, conn: r.conn,
 			canEdit: false, first: index === 0,
 		});
@@ -10130,6 +10451,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 				const [freshMcps, freshState] = await Promise.all([
 					refreshMcps(),
 					refreshState({ quiet: true, signal: readsRef.current?.signal }),
+					dsh.refresh?.(),
 				]);
 				if (browseUnmountedRef.current) return;
 				bgRefreshQueueRef.current?.clearPending();
@@ -10178,7 +10500,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 					}
 				});
 				// The pre-refresh read predates authentication and tool discovery.
-				// A rejected or recovered probe may change which sources can share a row.
+				// A rejected or recovered probe may change a connector's login state.
 				if (targets.some(t => t.owner !== "user-mcp")) {
 					await refreshState({ quiet: true, signal: readsRef.current?.signal });
 					if (browseUnmountedRef.current) return;
@@ -10196,7 +10518,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 					showToast("刷新失败", detailMsg, { restart: false });
 				}
 			} catch (e) {
-				if (!browseUnmountedRef.current) showToast("刷新失败", e.message, { restart: false });
+				if (!browseUnmountedRef.current && e?.name !== "AbortError") showToast("刷新失败", e.message, { restart: false });
 			} finally {
 				if (!browseUnmountedRef.current) setIsRefreshing(false);
 			}
@@ -10206,15 +10528,20 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			dsh.dialog,
 			mcpsOpen && h(McpOverview, {
 				searching: !!mcpQuery.trim(),
-				officialRows: groups.official.map((row, i) => renderDshRow(row, i, "", dsh, isDark)),
+				officialRows: groups.official.map((row, i) => renderMcpServerRow({
+					owner: row.key, native: row, name: row.name, connected: row.enabled, canEdit: true, first: i === 0,
+					plugin: { name: row.packageName.slice("@deepseek-ai/dsh-".length), displayName: row.name,
+						icons: row.icon ? { light: [row.icon] } : undefined },
+				})),
 				containerRef: mcpGridRef,
 				scrollState: view,
 				maskClass: gridMaskClass,
 				updateMask: updateGridMask,
 				suspendHover: globalHover.suspend,
-				serverRows: groups.servers.map(({ native, row: m, badge }, i) => native ? renderDshRow(m, i, badge, dsh, isDark) : renderMcpServerRow({
+				serverRows: groups.servers.map(({ native, row: m, badge }, i) => renderMcpServerRow({
 					badge,
-					owner: "user-mcp",
+					owner: native ? m.key : "user-mcp",
+					native: native ? m : null,
 					row: m,
 					name: m.name,
 					transport: m.transport,
@@ -10231,7 +10558,8 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 				isDisabled: (() => {
 					const key = `${globalHoveredTool.owner}::${globalHoveredTool.connectorName}`;
 					const tName = typeof globalHoveredTool.tool === "string" ? globalHoveredTool.tool : globalHoveredTool.tool?.name;
-					return (globalToolData[key]?.disabledTools || []).includes(tName);
+					const host = dsh.rows.find(row => row.key === globalHoveredTool.owner);
+					return ((host ? host.toolInfo : globalToolData[key])?.disabledTools || []).includes(tName);
 				})(),
 			}),
 		);
@@ -10308,28 +10636,32 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 		addedGitSourceIds,
 	}) {
 		const [installedFilterSources, setInstalledFilterSourcesRaw] = useState(() => SESSION_STORE.installedFilterSources);
-		const [showingUpdates, setShowingUpdates] = useState(() => SESSION_STORE.showingUpdates);
+		const showingUpdates = view.type === "updates";
 		const [seenPluginUpdates, setSeenPluginUpdates] = useState(() => SESSION_STORE.seenPluginUpdates);
 		const availableUpdates = useMemo(() => getAvailablePluginUpdates(state.sources, state.plugins, rows), [state.sources, state.plugins, rows]);
 		const totalUpdates = availableUpdates.size;
 		const hasNewUpdates = Array.from(availableUpdates.values()).some(({ key, version }) => compareSemver(version, seenPluginUpdates.get(key)) > 0);
 		const filter = showingUpdates
-			? (totalUpdates && activeSourceId !== "skills-local" ? "updates" : "all")
+			? "updates"
 			: (installedFilterSources.has(activeSourceId) ? "installed" : "all");
 		const filterLabel = { all: "全部插件", installed: "已安装", updates: "可更新" }[filter];
 		const setInstalledFilterSources = useCallback((sourceIds) => {
 			SESSION_STORE.installedFilterSources = sourceIds;
 			setInstalledFilterSourcesRaw(sourceIds);
 		}, []);
-		const filterButtonRef = useRef(null);
+		const topMenuTrigger = useRef(null);
 		const [openTopMenu, setOpenTopMenu] = useState(null);
-		const showFilter = openTopMenu === "filter";
-		const showSort = openTopMenu === "sort";
-		const showAddMenu = openTopMenu === "add";
 		const [busy, setBusy] = useState(null);
 		const [isRefreshing, setIsRefreshing] = useState(false);
 		const [updatingPlugins, setUpdatingPlugins] = useState(() => new Set());
 		const updatingPluginsRef = useRef(new Set());
+		// An optimistic patch can empty the list before the final refresh settles.
+		// Only the still-visible overview owns the return trip.
+		useSafeLayoutEffect(() => {
+			if (showingUpdates && !totalUpdates && !updatingPlugins.size && SESSION_STORE.view === view) {
+				setView(view.origin);
+			}
+		}, [showingUpdates, totalUpdates, updatingPlugins, view, setView]);
 		const [skillBusy, setSkillBusy] = useState(null);
 		const [loadingSourceId, setLoadingSourceId] = useState(null);
 		const skillsLoadFailed = useSkillsCatalog(state.sources.some(source => source.id === "skills-local"), setRows);
@@ -10466,34 +10798,37 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			}
 		}, [updateGridMask]);
 
-		const selectPluginFilter = useCallback((next, restoreFocus = true) => {
-			setOpenTopMenu(null);
-			if (restoreFocus) filterButtonRef.current?.focus?.();
+		const selectPluginFilter = (next) => {
+			if (next === "updates") {
+				if (hasNewUpdates) {
+					const seen = new Map(seenPluginUpdates);
+					for (const { key, version } of availableUpdates.values()) {
+						if (compareSemver(version, seen.get(key)) > 0) seen.set(key, version);
+					}
+					SESSION_STORE.seenPluginUpdates = seen;
+					setSeenPluginUpdates(seen);
+					try { localStorage.setItem(STORAGE_KEY_SEEN_UPDATES, JSON.stringify([...seen])); } catch {}
+				}
+				if (showingUpdates) return;
+				stopScrollTopAnim();
+				if (view.type === "browse" && gridRef.current) {
+					SESSION_STORE.scrollTops[activeSourceId] = gridRef.current.scrollTop;
+				}
+				setView({ type: "updates", origin: view, query: "", sortBy });
+				return;
+			}
+			if (showingUpdates) setView({ type: "browse", sourceId: activeSourceId });
 			if (next === "all" && !showingUpdates && !installedFilterSources.has(activeSourceId)) return;
 			const scrollTops = SESSION_STORE.scrollTops ||= {};
 			if (next === "all") {
 				for (const sourceId of installedFilterSources) delete scrollTops[sourceId];
 				setInstalledFilterSources(new Set());
-			} else if (next === "installed") {
+			} else {
 				setInstalledFilterSources(new Set(installedFilterSources).add(activeSourceId));
-			} else if (hasNewUpdates) {
-				const seen = new Map(seenPluginUpdates);
-				for (const { key, version } of availableUpdates.values()) {
-					if (compareSemver(version, seen.get(key)) > 0) seen.set(key, version);
-				}
-				SESSION_STORE.seenPluginUpdates = seen;
-				setSeenPluginUpdates(seen);
-				try { localStorage.setItem(STORAGE_KEY_SEEN_UPDATES, JSON.stringify([...seen])); } catch {}
 			}
-			SESSION_STORE.showingUpdates = next === "updates";
-			setShowingUpdates(SESSION_STORE.showingUpdates);
 			scrollTops[activeSourceId] = 0;
 			scrollContentToTop();
-		}, [showingUpdates, installedFilterSources, activeSourceId, setInstalledFilterSources, hasNewUpdates, availableUpdates, seenPluginUpdates, scrollContentToTop]);
-
-		useEffect(() => {
-			if (showingUpdates && totalUpdates === 0) selectPluginFilter("all", false);
-		}, [showingUpdates, totalUpdates, selectPluginFilter]);
+		};
 
 		// Measure the committed rows before paint, including navigation back to
 		// a remounted grid. A timer/rAF here exposes the previous view's mask.
@@ -10598,7 +10933,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			closePluginHover();
 		}, [activeSourceId, view?.type]);
 
-		const activeTabId = isMcpTab ? "__mcps" : activeSourceId;
+		const activeTabId = isMcpTab || view.origin?.type === "mcp" ? "__mcps" : activeSourceId;
 		const prevTabIdRef = useRef(activeTabId);
 		const pendingRevealTabRef = useRef(null);
 		const didRestoreTabScrollRef = useRef(false);
@@ -11046,7 +11381,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 		}, [query, sortBy, state.plugins, resolveMarketplaceIcon, isDark]);
 		const selectSourceTab = useCallback(async (sourceId) => {
 			tabSelection.current?.abort();
-			if (isMcpTab || sourceId !== activeSourceId) {
+			if (isMcpTab || showingUpdates || sourceId !== activeSourceId) {
 				const fromView = SESSION_STORE.view;
 				if (sourceId !== "skills-local" && typeof Image === "function"
 					&& !showingUpdates && !installedFilterSources.has(sourceId)) {
@@ -11220,8 +11555,8 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 
 		// MCP is a separate surface; keep the source's list/detail view intact
 		// underneath it so returning to that source resumes the same page.
-		const isBrowse = mcpsOpen || !view || view.type === "browse";
-		const isSourceBrowse = isBrowse && !mcpsOpen;
+		const isBrowse = mcpsOpen || !view || view.type === "browse" || view.type === "updates";
+		const isSourceBrowse = isBrowse && !mcpsOpen && !showingUpdates;
 
 		// Per-source Scroll restoration and wheel scroll suppression
 		const onGridWheel = useCallback(() => {
@@ -11254,12 +11589,12 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 
 			updateGridMask();
 			const waitingForCatalog = filter === "all" && pendingScrollTopRef.current?.type === "restore" && !Array.isArray(rows?.[activeSourceId]);
-			if (e && e.target && isBrowse && !waitingForCatalog) {
+			if (e && e.target === gridRef.current && isSourceBrowse && !waitingForCatalog) {
 				const top = e.target.scrollTop;
 				if (!SESSION_STORE.scrollTops) SESSION_STORE.scrollTops = {};
 				SESSION_STORE.scrollTops[activeSourceId] = top;
 			}
-		}, [isBrowse, activeSourceId, filter, rows, hoveredPreview, updateGridMask, triggerPendingHover]);
+		}, [isSourceBrowse, activeSourceId, filter, rows, hoveredPreview, updateGridMask, triggerPendingHover]);
 
 		// Per-source scroll state.
 		//
@@ -11293,7 +11628,9 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			lastActiveSourceRef.current = activeSourceId;
 			pendingScrollTopRef.current = { type: "restore" };
 		}
-		if (filter !== lastFilterRef.current) {
+		// The updates page has its own search and scroller. Keep the source's
+		// last filter and query intact so returning requests a restore, not a reset.
+		if (filter !== "updates" && filter !== lastFilterRef.current) {
 			lastFilterRef.current = filter;
 			// A tab switch can change the remembered filter for the newly
 			// active source. That must NOT win over the restore intent that
@@ -11304,7 +11641,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 				pendingScrollTopRef.current = { type: "reset", filter };
 			}
 		}
-		if (lastQueryRef.current !== query) {
+		if (filter !== "updates" && lastQueryRef.current !== query) {
 			lastQueryRef.current = query;
 			pendingScrollTopRef.current = { type: "reset", filter };
 		}
@@ -11396,7 +11733,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			};
 			const onKeyDown = (e) => {
 				if (e.key === "Escape") {
-					if (openTopMenu === "filter") filterButtonRef.current?.focus?.();
+					topMenuTrigger.current?.focus?.();
 					setOpenTopMenu(null);
 				}
 			};
@@ -11466,6 +11803,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 		// installed. A plain install must leave the remembered order alone, so
 		// the pruned set is never written back.
 		useEffect(() => {
+			if (filter === "updates") return;
 			if (!SESSION_STORE.browseSortSnapshots) SESSION_STORE.browseSortSnapshots = Object.create(null);
 			const saved = SESSION_STORE.browseSortSnapshots[activeSourceId];
 			if (saved && saved.filter === filter && saved.query === query && saved.sortBy === sortBy) return;
@@ -11876,14 +12214,14 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 		};
 		const openPlugin = useCallback((plugin) => {
 			closePluginHover();
-			if (gridRef.current) {
+			if (isSourceBrowse && gridRef.current) {
 				if (!SESSION_STORE.scrollTops) SESSION_STORE.scrollTops = {};
 				SESSION_STORE.scrollTops[activeSourceId] = gridRef.current.scrollTop;
 			}
 			const record = installedByName.get(plugin.name);
-			if (record) openManage(record);
+			if (record) openManage(record, showingUpdates ? view : undefined);
 			else setView({ type: "detail", sourceId: activeSourceId, plugin });
-		}, [activeSourceId, installedByName, openManage, setView, closePluginHover]);
+		}, [activeSourceId, installedByName, openManage, setView, closePluginHover, isSourceBrowse, showingUpdates, view]);
 		const onMarketHover = useCallback((event, plugin) => handleCardMouseEnter(plugin, event.currentTarget, {
 			x: event.clientX, y: event.clientY, buttons: event.buttons,
 		}), [handleCardMouseEnter]);
@@ -11937,6 +12275,42 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 				pending.delete(name);
 				if (!browseUnmountedRef.current) setUpdatingPlugins(new Set(pending));
 			}
+		};
+
+		const renderTopMenu = (kind, title, trigger, items, select, selected) => {
+			const open = openTopMenu === kind;
+			const notice = kind === "filter" && hasNewUpdates;
+			const buttonClass = kind === "add" ? "cpm-add-btn" : "cpm-" + kind;
+			return h("div", { className: "cpm-top-menu-anchor" },
+				h("button", {
+					type: "button",
+					className: buttonClass + (open ? " open" : "") + (notice ? " has-new-updates" : ""),
+					"aria-expanded": open,
+					"aria-label": notice ? `${filterLabel}，有新更新` : kind === "add" ? title : undefined,
+					onClick: (event) => {
+						topMenuTrigger.current = event?.currentTarget;
+						setOpenTopMenu(open ? null : kind);
+					},
+				}, trigger, h("span", { className: "cpm-filter-chevron" }, h(IconArrow))),
+				open && h("div", { className: `cpm-menu-pop cpm-${kind}-menu`, role: "group", "aria-label": title },
+					items.filter(Boolean).map(({ id, label, count }) => {
+						const updates = id === "updates";
+						return h("button", {
+							key: id, type: "button",
+							className: "cpm-menu-item" + (updates ? " cpm-updates-menu-item" : "") + (updates && notice ? " is-unread" : ""),
+							"aria-pressed": selected == null ? undefined : selected === id,
+							"aria-label": count == null ? undefined : `${label} (${count})`,
+							"aria-description": updates && notice ? "有新更新" : undefined,
+							onClick: () => {
+								setOpenTopMenu(null);
+								topMenuTrigger.current?.focus?.();
+								select(id);
+							},
+						}, h(TopMenuIcon, { kind: id }), label,
+							count != null && h("span", { className: updates ? "cpm-updates-count" : "cpm-filter-count" }, count));
+					}),
+				),
+			);
 		};
 
 		return h("div", { className: "cpm-main" },
@@ -12013,7 +12387,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 							return h("button", {
 								key: s.id,
 								ref: (el) => { tabRefs.current[s.id] = el; },
-								className: "cpm-tab" + (s.id === activeSourceId && !isMcpTab ? " active" : "") + tabClassExtra,
+								className: "cpm-tab" + (s.id === activeSourceId && !isMcpTab && !showingUpdates ? " active" : "") + tabClassExtra,
 								style: tabTransform ? { transform: tabTransform } : undefined,
 								onPointerDown: (e) => handleTabPointerDown(e, s, idx),
 								onPointerMove: handleTabPointerMove,
@@ -12056,74 +12430,34 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 					),
 					h("div", { className: "cpm-topbar-right" },
 						h("button", { className: "cpm-icon-btn" + (isRefreshing ? " is-refreshing" : ""), "aria-label": "刷新", onClick: refresh, disabled: isRefreshing }, h(IconRefresh)),
-						activeSourceId && activeSourceId !== "skills-local" && h("div", { style: { position: "relative" } },
-							h("button", {
-								ref: filterButtonRef,
-								type: "button",
-								className: "cpm-filter" + (showFilter ? " open" : "") + (hasNewUpdates ? " has-new-updates" : ""),
-								"aria-expanded": showFilter,
-								"aria-label": hasNewUpdates ? `${filterLabel}，有新更新` : undefined,
-								onClick: () => setOpenTopMenu((cur) => cur === "filter" ? null : "filter"),
-							},
-								h("span", null, filterLabel),
-								h("span", { className: "cpm-filter-chevron" }, h(IconArrow)),
-							),
-							showFilter && h("div", { className: "cpm-menu-pop cpm-filter-menu", role: "group", "aria-label": "筛选插件" },
-								h("button", { type: "button", className: "cpm-menu-item", "aria-pressed": filter === "all", onClick: () => selectPluginFilter("all") }, `全部插件 (${totalSourcePluginsCount})`),
-								h("button", { type: "button", className: "cpm-menu-item", "aria-pressed": filter === "installed", onClick: () => selectPluginFilter("installed") }, `已安装 (${totalInstalledCount})`),
-								totalUpdates > 0 && h("button", {
-									type: "button",
-									className: "cpm-menu-item cpm-updates-menu-item" + (hasNewUpdates ? " is-unread" : ""),
-									"aria-pressed": filter === "updates",
-									"aria-label": `可更新 (${totalUpdates})`,
-									"aria-description": hasNewUpdates ? "有新更新" : undefined,
-									onClick: () => selectPluginFilter("updates"),
-								},
-									h("span", null, "可更新"),
-									h("span", { className: "cpm-updates-count" },
-										hasNewUpdates && h("span", { className: "cpm-updates-signal", "aria-hidden": true }),
-										totalUpdates,
-									),
-								),
-							),
-						),
-						h("div", { style: { position: "relative" } },
-							h("button", { type: "button", className: "cpm-sort" + (showSort ? " open" : ""), "aria-expanded": showSort, onClick: () => setOpenTopMenu((cur) => cur === "sort" ? null : "sort") },
-								h("span", null, sortBy === "name-asc" ? "名称 A-Z" : sortBy === "name-desc" ? "名称 Z-A" : "默认排序"),
-								h("span", { className: "cpm-filter-chevron" }, h(IconArrow)),
-							),
-							showSort && h("div", { className: "cpm-menu-pop", style: { top: 34, right: 0, minWidth: 120 } },
-								h("div", { className: "cpm-menu-item", onClick: () => {
-									setSortBy("default");
-									setOpenTopMenu(null);
-								} }, "默认排序"),
-								h("div", { className: "cpm-menu-item", onClick: () => {
-									setSortBy("name-asc");
-									setOpenTopMenu(null);
-								} }, "名称 (A-Z)"),
-								h("div", { className: "cpm-menu-item", onClick: () => {
-									setSortBy("name-desc");
-									setOpenTopMenu(null);
-								} }, "名称 (Z-A)"),
-							),
-						),
-						h("div", { style: { position: "relative" } },
-							h("button", {
-								type: "button",
-								className: "cpm-add-btn" + (showAddMenu ? " open" : ""),
-								"aria-expanded": showAddMenu,
-								style: { width: "auto", padding: "0 8px", gap: 3 },
-								onClick: () => setOpenTopMenu((cur) => cur === "add" ? null : "add"),
-							},
-								h(IconPlus),
-								h("span", { className: "cpm-filter-chevron" }, h(IconArrow)),
-							),
-							showAddMenu && h("div", { className: "cpm-menu-pop", style: { top: 34, right: 0, minWidth: 150 } },
-								h("div", { className: "cpm-menu-item", onClick: () => { setOpenTopMenu(null); setAddDialog({ initialPhase: "url" }); } }, "添加插件市场"),
-								h("div", { className: "cpm-menu-item", onClick: () => { setOpenTopMenu(null); setAddDialog({ initialPhase: "upload" }); } }, "上传插件 / Skills"),
-								h("div", { className: "cpm-menu-item", onClick: () => { setOpenTopMenu(null); setEditMcp(null); setMcpDialog(true); } }, "添加 MCP"),
-							),
-						),
+						mcpsOpen && totalUpdates > 0 && h("button", {
+							type: "button", className: "cpm-btn cpm-btn-secondary",
+							"aria-label": `可更新 (${totalUpdates})`,
+							onClick: () => selectPluginFilter("updates"),
+						}, `可更新 (${totalUpdates})`),
+						!mcpsOpen && ((activeSourceId && activeSourceId !== "skills-local") || (showingUpdates && totalUpdates > 0)) &&
+							renderTopMenu("filter", "筛选插件", h("span", null, filterLabel), [
+								{ id: "all", label: "全部插件", count: totalSourcePluginsCount },
+								{ id: "installed", label: "已安装", count: totalInstalledCount },
+								totalUpdates > 0 && { id: "updates", label: "可更新", count: totalUpdates },
+							], selectPluginFilter, filter),
+						!mcpsOpen && renderTopMenu("sort", "排序方式", h("span", null, sortBy === "name-asc" ? "名称 A-Z" : sortBy === "name-desc" ? "名称 Z-A" : "默认排序"), [
+							{ id: "default", label: "默认排序" },
+							{ id: "name-asc", label: "名称 (A-Z)" },
+							{ id: "name-desc", label: "名称 (Z-A)" },
+						], setSortBy, sortBy),
+						renderTopMenu("add", "添加", h(IconPlus), [
+							{ id: "market", label: "添加插件市场" },
+							{ id: "upload", label: "上传插件 / Skills" },
+							{ id: "mcp", label: "添加 MCP" },
+						], (id) => {
+							if (id === "mcp") {
+								setEditMcp(null);
+								setMcpDialog(true);
+							} else {
+								setAddDialog({ initialPhase: id === "market" ? "url" : "upload" });
+							}
+						}),
 					),
 				),
 			),
@@ -12197,7 +12531,8 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			}),
 
 			// Installed and update lists share the same grouped grid.
-			isBrowse && activeSourceId !== "skills-local" && filter !== "all" && !mcpsOpen && h("div", {
+			(showingUpdates || (isSourceBrowse && activeSourceId !== "skills-local" && filter === "installed")) && h("div", {
+				key: filter,
 				ref: gridRef,
 				onWheel: onGridWheel,
 				onScroll: onGridScroll,
@@ -12361,6 +12696,13 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 				onAuthExpired: () => editMcpOwner ? refreshState() : refreshMcps(),
 				onCancel: () => { setMcpDialog(false); setEditMcp(null); setEditMcpOwner(null); },
 				onSaved: async (savedName) => {
+					if (editMcp?.dsh) {
+						setMcpDialog(false);
+						setEditMcp(null);
+						setEditMcpOwner(null);
+						await dsh.refresh();
+						return;
+					}
 					await refreshMcps();
 					await refreshState();
 					if (browseUnmountedRef.current) return;
@@ -13860,7 +14202,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 		const sameUrl = canReuseMcpBearer(form);
 		const retained = sameUrl && !form.bearerToken;
 		const [saved, setSaved] = useState(() => {
-			if (!retained) return null;
+			if (!retained || form.native) return null;
 			if (form.savedBearerHeader) return { token: form.savedBearerHeader.replace(/^Bearer\s+/i, "") };
 			return { pending: true };
 		});
@@ -14058,6 +14400,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 	// ────────────────────────────── Add MCP Dialog ──────────────────────────────
 	function AddMcpDialog({ onCancel, onSaved, onAuthExpired, showToast, initial, owner }) {
 		const localConfirmation = useLocalMcpConfirmation();
+		const native = initial?.dsh;
 		const savedBearer = (!initial?.oauth || initial.oauth === "none") && mcpBearerHeader(initial?.headers);
 		const hasBearer = !!(savedBearer || initial?.hasBearer);
 		const [form, setForm] = useState(() => initial ? {
@@ -14074,13 +14417,14 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			cwd: initial.cwd,
 			bearer: hasBearer, bearerToken: "", savedBearerUrl: hasBearer ? initial.url?.trim() : "",
 			savedBearerHeader: savedBearer || "",
-			savedBearerName: !owner && hasBearer ? initial.name : undefined,
+			native: !!native,
+			savedBearerName: !native && !owner && hasBearer ? initial.name : undefined,
 			args: Array.isArray(initial.args) ? JSON.stringify(initial.args) : (initial.args || ""),
-			headersList: Object.entries(initial.headers || {})
+			headersList: initial.headersList ?? Object.entries(initial.headers || {})
 				.filter(([k]) => !hasBearer || k.toLowerCase() !== "authorization")
 				.filter(([, v]) => !hasUnresolvedVarPlaceholder(String(v ?? "")))
 				.map(([k, v], i) => makeKvRow("header", `hi_${i}`, k, String(v))),
-			envList: Object.entries(initial.env || {})
+			envList: initial.envList ?? Object.entries(initial.env || {})
 				.filter(([, v]) => !hasUnresolvedVarPlaceholder(String(v ?? "")))
 				.map(([k, v], i) => makeKvRow("env", `ei_${i}`, k, String(v))),
 		} : { name: "", transport: "http", cwd: "", bearer: false, bearerToken: "", savedBearerUrl: "", url: "", oauth: "none", oauthClientId: "", oauthClientSecret: "", oauthHasClientSecret: false, oauthCallbackPort: "", oauthScope: "", command: "", args: "", headersList: [], envList: [] });
@@ -14096,7 +14440,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 		} : null);
 		const [connState, setConnState] = useState({ status: "untested", statusMessage: "", lastResult: null });
 		const authExpired = oauthBaseline?.authExpired === true;
-		const isLogin = needsOAuthLogin(form, oauthBaseline, form.name);
+		const isLogin = !native && needsOAuthLogin(form, oauthBaseline, form.name);
 		const markAuthExpired = () => {
 			setOauthBaseline((prev) => ({ ...prev, oauthAuthenticated: false, authExpired: true }));
 			setConnState({ status: "untested", statusMessage: "", lastResult: null });
@@ -14258,6 +14602,18 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			onError: (err) => setConnState(toProbeErrorState(err)),
 		});
 		const test = async () => {
+			if (native) {
+				setTesting(true);
+				try {
+					const result = await native.probe();
+					setConnState({ status: "success", statusMessage: `已连接，${result.toolCount} 个工具`, lastResult: result });
+				} catch (error) {
+					setConnState(toProbeErrorState(error));
+				} finally {
+					setTesting(false);
+				}
+				return;
+			}
 			if (!form.name.trim()) {
 				showToast("请输入名称", "为这个 MCP 服务起一个名字，如 github、notion", { restart: false });
 				return;
@@ -14294,6 +14650,11 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			if (data.previousName && data.name === data.previousName) delete data.previousName;
 			setSaving(true);
 			try {
+				if (native) {
+					await native.save(form, data);
+					showToast("MCP 已更新", `已保存「${data.name}」的 DSH 配置`, { restart: false });
+					return await onSaved();
+				}
 				const saveUrl = owner
 					? `/plugins/${encodeURIComponent(owner)}/connectors/${encodeURIComponent(data.name)}/auth`
 					: (initial ? "/mcps/update" : "/mcps");
@@ -14321,6 +14682,12 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 		const removeMcp = async () => {
 			setDeleting(true);
 			try {
+				if (native) {
+					await native.remove();
+					setConfirmDelete(false);
+					showToast("MCP 已删除", `「${initial.name}」已从 DSH 移除`, { restart: false });
+					return await onSaved();
+				}
 				const result = await api(`/mcps/${encodeURIComponent(initial.name)}`, { method: "DELETE" });
 				clearMcpToolsCache(`user-mcp::${initial.name}`);
 				setConfirmDelete(false);
@@ -14352,7 +14719,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 								// Renaming is allowed for user-added servers only. A plugin
 								// connector's name is its connector id: the plugin owns it,
 								// and the route that saves it is keyed by that same name.
-								disabled: !!owner,
+								disabled: !!owner || !!native,
 								onChange: (e) => upd({ name: e.target.value }),
 							}),
 						),
@@ -14423,7 +14790,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 					// plugin's connector belongs to the plugin, which re-registers it
 					// on every enable, so deleting it here would come straight back.
 					h("div", { className: "cpm-mcp-footer-main" },
-						initial && !owner && h("button", {
+						initial && !owner && (!native || native.remove) && h("button", {
 							type: "button",
 							className: "cpm-mcp-footer-del",
 							// Accessible name only — the user asked for no tooltip here.
@@ -14444,18 +14811,18 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 						}),
 					),
 					h("div", { style: { display: "flex", alignItems: "center", gap: 8 } },
-						h("button", {
+						(!native || native.probe) && h("button", {
 							className: "cpm-btn cpm-btn-secondary",
 							disabled: testing || saving || !!oauthFlow.pending || !!authError || (form.transport === "stdio" && !!argsError),
-							onClick: () => localConfirmation.request(form, test),
+							onClick: () => localConfirmation.request(native ? { ...initial, args: JSON.stringify(initial.args) } : form, test),
 						}, oauthFlow.pending ? "等待授权…" : (testing ? "测试中…" : (
-							isLogin ? "登录并连接" : "测试连接"
+							native ? "测试已保存配置" : isLogin ? "登录并连接" : "测试连接"
 						))),
 						h("button", {
 							className: "cpm-btn cpm-btn-primary",
 							disabled: testing || saving || !!oauthFlow.pending || (authExpired && isLogin) || !!authError || (form.transport === "stdio" && !!argsError),
 							onClick: () => localConfirmation.request(form, () => save()),
-						}, saving ? "保存中…" : "保存并启用"),
+						}, saving ? "保存中…" : native ? "保存" : "保存并启用"),
 					),
 				),
 			),
@@ -14616,13 +14983,13 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 		const serverEnabled = (pluginRecord?.enabled !== false && plugin?.enabled !== false);
 		const isEnabled = optimisticEnabled !== null ? optimisticEnabled : serverEnabled;
 		const author = plugin.detail?.author || plugin.author;
-		const skills = plugin.skillVariant && !installed
-			? (plugin.detail?.skills || [])
-			: (plugin.detail && Array.isArray(plugin.detail.skills) && plugin.detail.skills.length > 0)
-			? plugin.detail.skills
-			: (Array.isArray(plugin.skills) && plugin.skills.length > 0
-				? plugin.skills
-				: (pluginRecord && Array.isArray(pluginRecord.skills) ? pluginRecord.skills : []));
+		// A variant's raw skills can be file paths. Only the resolved detail
+		// describes its available skills, including an explicitly empty scope.
+		let skills = Array.isArray(plugin.detail?.skills) ? plugin.detail.skills : [];
+		if (!skills.length && (!plugin.skillVariant || installed)) {
+			if (Array.isArray(plugin.skills) && plugin.skills.length) skills = plugin.skills;
+			else if (Array.isArray(pluginRecord?.skills)) skills = pluginRecord.skills;
+		}
 		const agents = (plugin.detail && Array.isArray(plugin.detail.agents) && plugin.detail.agents.length > 0)
 			? plugin.detail.agents
 			: (Array.isArray(plugin.agents) && plugin.agents.length > 0
@@ -15251,7 +15618,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			const tools = info.tools || [], disabled = info.disabledTools || [];
 			const disabledSet = new Set(disabled);
 			const disabledCount = tools.filter(tool => disabledSet.has(typeof tool === "string" ? tool : tool.name)).length;
-			const active = tools.length - disabledCount;
+			const active = (info.toolCount ?? tools.length) - disabledCount;
 			const expand = h("button", { type: "button", className: "cpm-mcp-expand", "aria-expanded": !!expanded,
 				onClick: event => { event.stopPropagation(); onExpand(); } },
 				h("span", { className: "cpm-connector-collapse-btn" + (expanded ? " is-expanded" : ""), "aria-hidden": "true" }, h(IconArrow, { size: 10 })),
@@ -15312,7 +15679,8 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 								onHoverTool(t, anchor.getBoundingClientRect(), anchor, null, true);
 							},
 							onBlur: (e) => onHoverEnd(e.currentTarget.parentElement),
-							onClick: (e) => { e.stopPropagation(); onToggleTool(tName); },
+							"aria-disabled": !onToggleTool || undefined,
+							onClick: (e) => { e.stopPropagation(); onToggleTool?.(tName); },
 						},
 							h("span", { className: "cpm-mcp-tool-dot" }),
 							tName,
@@ -16209,8 +16577,8 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			record.description && h("div", { className: "cpm-section" },
 				h("div", { className: "cpm-section-title" }, "Description"),
 				h("div", { className: "cpm-desc", style: { marginTop: 6 } }, h(SmartMarkdown, { text: record.description })),
-				record.connectorWarning && h("p", { className: "cpm-skill-warning", role: "alert" }, record.connectorWarning),
 			),
+			record.connectorWarning && h("p", { className: "cpm-skill-warning", role: "alert" }, record.connectorWarning),
 
 			// Capability Tabs
 			availableTabs.length > 0 && h("div", { className: "cpm-tabs" },
@@ -18620,6 +18988,15 @@ body[data-ds-dark-theme] .cpm-at-plugin-popover,
 	const inject = ["slots", "theme"];
 
 	function apply(ctx) {
+		if (ctx.inject && ctx.on) {
+			ctx.effect?.(() => startDshConnectors(ctx), "universal-plugin-hub: MCP list");
+			ctx.slots.inject("connectors.actions", () => ctx.slots.register({
+				name: "connectors.actions", id: "universal-plugin-hub.open-server",
+			}, function HubServerNavigation({ setView }) {
+				useEffect(() => { dshStores.get(ctx)?.router?.receive(setView); }, [setView]);
+				return null;
+			}));
+		}
 		ctx.effect?.(ensureCss, "universal-plugin-hub: styles");
 		ctx.effect?.(() => installAtPlugins(ctx), "universal-plugin-hub: @ plugins");
 		ctx.effect?.(() => installToolCallIcons(ctx), "universal-plugin-hub: tool call icons");

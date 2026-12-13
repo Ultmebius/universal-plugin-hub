@@ -26,6 +26,18 @@ function mixed(dir) {
   write(dir, 'server.json', { name: 'ai.exa/exa', remotes: [{ type: 'streamable-http', url: base }] })
 }
 
+test('connector name placeholders keep concrete MCP definitions and allow later real overrides', () => {
+  const dir = join(home, 'placeholders')
+  const mcpServers = { alpha: { command: 'node', args: ['server.js'] }, beta: endpoint('real') }
+  const [local, remote, empty] = listConnectors(dir, { mcpServers, connectors: ['alpha', { name: 'beta' }, 'empty'] })
+  assert.equal(local.command, 'node')
+  assert.deepEqual(local.args, ['server.js'])
+  assert.equal(remote.url, mcpServers.beta.url)
+  assert.deepEqual(remote.headers, mcpServers.beta.headers)
+  assert.equal(empty.name, 'empty')
+  assert.equal(listConnectors(dir, { mcpServers, connectors: [{name:'alpha',url:base}, 'alpha'] })[0].url,base)
+})
+
 test('one Claude connector wins over portable and registry sources without merging headers', () => {
   const dir = join(home, 'mixed')
   mixed(dir)
@@ -166,7 +178,6 @@ test('real HTTP probes preserve old OAuth, numbered connector and tool choices a
   await assert.rejects(install(), /MCP/)
   verify()
 })
-
 
 test('Claude default stays ahead of Codex metadata overlay, including a same-name conflict', () => {
   const dir = join(home, 'overlay')

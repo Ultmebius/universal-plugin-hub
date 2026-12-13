@@ -1,10 +1,10 @@
 // Filesystem layer used by installation, local overwrite and skill repair.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { copyFile, lstat, readdir, readFile, readlink, stat, symlink, unlink } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { copyDirAsync } from '../parser.js'
-import { removeManagedDir, quarantineFileToTrash, isSameOrInsidePath, safeRmDir } from '../store.js'
+import { removeManagedDir, quarantineFileToTrash, isSameOrInsidePath, safeRmDir, writeConfigFileAtomic } from '../store.js'
 
 export async function hasMatchingSkillCopy(source, destination) {
   try {
@@ -72,7 +72,7 @@ export function withFileRollback(files, commit) {
         if (!original) {
           if (current) rmSync(file)
         } else if (!current?.equals(original)) {
-          writeFileSync(file, original)
+          writeConfigFileAtomic(file, original)
         }
       } catch (failure) { failures.push(failure) }
     }

@@ -5,6 +5,7 @@
  * when DSH starts and before applying changes that need LSP support.
  */
 import { mountRoutes } from './routes.js'
+import { bindDshToolGuard } from './host/connectors.js'
 import { startupMarketplaceArtwork } from './catalog-artwork.js'
 import { cancelAllOAuthVerifications } from './oauth.js'
 import { syncAllInstalledSkillsToDsh, toolCallIconGroups, migrateLegacyHookBridges, readCordisPatch } from './install.js'
@@ -151,13 +152,14 @@ export function apply(ctx) {
   // Exposed only so a test can await the detached provisioning.
   apply.provisioned = () => provisioned
   const skills = createSkillsManager()
+  const hasDshToolGuard = bindDshToolGuard(ctx)
   bindHostIntegrations(ctx, {
     skills, loadScope: loadHostScope, attachAtPluginsAgentHook,
     attachPluginHooksRuntime, attachAtPluginsSessionTitleHook,
   })
   ctx.inject(['webServer'], (hostCtx) => {
     hostCtx.effect(() => {
-      const unmount = mountRoutes(hostCtx.webServer, skills, applyProfile, ensureHostPackages, hostCtx)
+      const unmount = mountRoutes(hostCtx.webServer, skills, applyProfile, ensureHostPackages, hostCtx, hasDshToolGuard)
       const offBoot = hostCtx.on?.('webserver/index-inject', (table) => {
         const catalog = startupMarketplaceArtwork()
         if (catalog) table.push({ kind: 'global', name: '__UPH_CATALOG_ARTWORK__', value: catalog })

@@ -352,7 +352,7 @@
 			const tools = info.tools || [], disabled = info.disabledTools || [];
 			const disabledSet = new Set(disabled);
 			const disabledCount = tools.filter(tool => disabledSet.has(typeof tool === "string" ? tool : tool.name)).length;
-			const active = tools.length - disabledCount;
+			const active = (info.toolCount ?? tools.length) - disabledCount;
 			const expand = h("button", { type: "button", className: "cpm-mcp-expand", "aria-expanded": !!expanded,
 				onClick: event => { event.stopPropagation(); onExpand(); } },
 				h("span", { className: "cpm-connector-collapse-btn" + (expanded ? " is-expanded" : ""), "aria-hidden": "true" }, h(IconArrow, { size: 10 })),
@@ -413,7 +413,8 @@
 								onHoverTool(t, anchor.getBoundingClientRect(), anchor, null, true);
 							},
 							onBlur: (e) => onHoverEnd(e.currentTarget.parentElement),
-							onClick: (e) => { e.stopPropagation(); onToggleTool(tName); },
+							"aria-disabled": !onToggleTool || undefined,
+							onClick: (e) => { e.stopPropagation(); onToggleTool?.(tName); },
 						},
 							h("span", { className: "cpm-mcp-tool-dot" }),
 							tName,

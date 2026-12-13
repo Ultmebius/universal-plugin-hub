@@ -362,12 +362,12 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 	.cpm-tooltip.cpm-dark .cpm-tooltip-surface {
 		background: #222226;
 	}
-	.cpm-root :is(.cpm-menu-pop, .cpm-select-menu) {
+	.cpm-root :is(.cpm-preview-popover, .cpm-menu-pop, .cpm-select-menu) {
 		backdrop-filter: none;
 		-webkit-backdrop-filter: none;
 		background: #ffffff;
 	}
-	.cpm-root.cpm-dark :is(.cpm-menu-pop, .cpm-select-menu) {
+	.cpm-root.cpm-dark :is(.cpm-preview-popover, .cpm-menu-pop, .cpm-select-menu) {
 		background: #202023;
 	}
 }
@@ -381,11 +381,11 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		background: rgba(34, 34, 38, 0.96);
 		border-color: rgba(255, 255, 255, 0.34);
 	}
-	.cpm-root :is(.cpm-menu-pop, .cpm-select-menu) {
+	.cpm-root :is(.cpm-preview-popover, .cpm-menu-pop, .cpm-select-menu) {
 		background: rgba(255, 255, 255, 0.96);
 		border-color: rgba(0, 0, 0, 0.28);
 	}
-	.cpm-root.cpm-dark :is(.cpm-menu-pop, .cpm-select-menu) {
+	.cpm-root.cpm-dark :is(.cpm-preview-popover, .cpm-menu-pop, .cpm-select-menu) {
 		background: rgba(32, 32, 35, 0.96);
 		border-color: rgba(255, 255, 255, 0.34);
 	}
@@ -413,8 +413,8 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		border: 1px solid CanvasText;
 		box-shadow: none;
 	}
-	.cpm-root :is(.cpm-menu-pop, .cpm-select-menu),
-	.cpm-root.cpm-dark :is(.cpm-menu-pop, .cpm-select-menu) {
+	.cpm-root :is(.cpm-preview-popover, .cpm-menu-pop, .cpm-select-menu),
+	.cpm-root.cpm-dark :is(.cpm-preview-popover, .cpm-menu-pop, .cpm-select-menu) {
 		backdrop-filter: none;
 		-webkit-backdrop-filter: none;
 		background: Canvas;

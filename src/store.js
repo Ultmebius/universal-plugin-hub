@@ -371,19 +371,25 @@ export function readState() {
   }
 }
 
-export function writeState(state) {
-  const file = statePath()
+export function writeConfigFileAtomic(file, content) {
   mkdirSync(dirname(file), { recursive: true })
   const seq = (STATE_TMP_SEQ = (STATE_TMP_SEQ + 1) & 0xffffff).toString(36)
   const tmp = join(dirname(file), `.state.${process.pid}.${Date.now().toString(36)}.${seq}.tmp`)
-  const snapshot = structuredClone(state)
   try {
-    writeFileSync(tmp, JSON.stringify(snapshot, null, 2), 'utf8')
+    writeFileSync(tmp, content, { mode: 0o600 })
     renameSync(tmp, file)
   } catch (error) {
-    try { rmSync(tmp, { force: true }) } catch {}
+    try { rmSync(tmp, { force: true }) } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], `配置写入失败，无法清理临时文件 ${tmp}（${error.message}）`)
+    }
     throw error
   }
+}
+
+export function writeState(state) {
+  const file = statePath()
+  const snapshot = structuredClone(state)
+  writeConfigFileAtomic(file, JSON.stringify(snapshot, null, 2))
   STATE_REVISION += 1
   STATE_CACHE = snapshot
   STATE_CACHE_PATH = file
@@ -468,6 +474,8 @@ export function sourceIdFromGitUrl(url) {
   const repo = parseGitUrl(norm)
   const id = slugify(repo ? `${repo.owner}-${repo.repo}` : norm)
   // Git long-path support does not raise the limit on a single filename.
+  // Keep existing IDs intact. findDuplicateSource also checks the URL for
+  // legacy sources whose ID predates the length limit.
   if (id.length <= 255) return id
   return id.slice(0, 100) + '-' + createHash('sha256').update(norm).digest('hex').slice(0, 16)
 }

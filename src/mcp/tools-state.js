@@ -1,8 +1,9 @@
 // Hub-only persistence and request identity. These maps are shared across
-// registration, discovery and plugin lifecycle operations, never native DSH rows.
-import { mkdirSync, readFileSync, writeFileSync, statSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { dshHome } from '../store.js'
+// registration, discovery and plugin lifecycle operations. The @dsh namespace
+// only stores per-tool preferences, never host configurations or credentials.
+import { readFileSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import { dshHome, writeConfigFileAtomic } from '../store.js'
 
 export const MCP_ACTIVATIONS = new Map()
 export const MEMORY_TOOLS_CACHE = new Map()
@@ -25,6 +26,12 @@ function cloneMcpToolsState(state) {
 }
 
 export function readMcpToolsState() {
+  return cloneMcpToolsState(cachedToolsState())
+}
+
+// Keep the shared snapshot private. The execution guard needs preferences,
+// not a deep copy of every tool schema on every call.
+function cachedToolsState() {
   const file = MCP_TOOLS_STATE_PATH()
   let stat
   try {
@@ -40,13 +47,12 @@ export function readMcpToolsState() {
     && MCP_TOOLS_STATE_CACHE.ctimeMs === stat.ctimeMs
     && MCP_TOOLS_STATE_CACHE.size === stat.size
   ) {
-    return cloneMcpToolsState(MCP_TOOLS_STATE_CACHE.state)
+    return MCP_TOOLS_STATE_CACHE.state
   }
   try {
     const parsed = JSON.parse(readFileSync(file, 'utf8')) || {}
-    const cached = cloneMcpToolsState(parsed)
-    MCP_TOOLS_STATE_CACHE = { file, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, size: stat.size, state: cached }
-    return cloneMcpToolsState(cached)
+    MCP_TOOLS_STATE_CACHE = { file, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, size: stat.size, state: parsed }
+    return parsed
   } catch {
     MCP_TOOLS_STATE_CACHE = null
     return {}
@@ -56,9 +62,8 @@ export function readMcpToolsState() {
 export function writeMcpToolsState(state, { required = false } = {}) {
   try {
     const file = MCP_TOOLS_STATE_PATH()
-    mkdirSync(dirname(file), { recursive: true })
     const nextState = cloneMcpToolsState(state)
-    writeFileSync(file, JSON.stringify(nextState), 'utf8')
+    writeConfigFileAtomic(file, JSON.stringify(nextState))
     try {
       const stat = statSync(file)
       MCP_TOOLS_STATE_CACHE = { file, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, size: stat.size, state: nextState }
@@ -87,9 +92,19 @@ export function rememberPluginOAuthUrls(pluginName, connectorName, ...urls) {
 }
 
 export function getDisabledTools(pluginName, connectorName) {
-  const state = readMcpToolsState()
+  const state = cachedToolsState()
   const key = `${pluginName}::${connectorName}`
-  return Array.isArray(state[key]?.disabledTools) ? state[key].disabledTools : []
+  return Array.isArray(state[key]?.disabledTools) ? [...state[key].disabledTools] : []
+}
+
+export function disabledDshTools() {
+  const entries = new Map()
+  for (const [key, saved] of Object.entries(cachedToolsState())) {
+    if (!key.startsWith('@dsh::') || !Array.isArray(saved?.disabledTools)) continue
+    const names = saved.disabledTools.filter(tool => typeof tool === 'string' && tool.length > 0)
+    if (names.length) entries.set(key.slice('@dsh::'.length), names)
+  }
+  return entries
 }
 
 export function setToolDisabled(pluginName, connectorName, toolName, disabled) {
@@ -103,7 +118,7 @@ export function setToolDisabled(pluginName, connectorName, toolName, disabled) {
     list.delete(toolName)
   }
   state[key].disabledTools = Array.from(list)
-  writeMcpToolsState(state)
+  writeMcpToolsState(state, { required: true })
 
   return state[key].disabledTools
 }

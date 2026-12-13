@@ -1,6 +1,7 @@
 	// ────────────────────────────── Add MCP Dialog ──────────────────────────────
 	function AddMcpDialog({ onCancel, onSaved, onAuthExpired, showToast, initial, owner }) {
 		const localConfirmation = useLocalMcpConfirmation();
+		const native = initial?.dsh;
 		const savedBearer = (!initial?.oauth || initial.oauth === "none") && mcpBearerHeader(initial?.headers);
 		const hasBearer = !!(savedBearer || initial?.hasBearer);
 		const [form, setForm] = useState(() => initial ? {
@@ -17,13 +18,14 @@
 			cwd: initial.cwd,
 			bearer: hasBearer, bearerToken: "", savedBearerUrl: hasBearer ? initial.url?.trim() : "",
 			savedBearerHeader: savedBearer || "",
-			savedBearerName: !owner && hasBearer ? initial.name : undefined,
+			native: !!native,
+			savedBearerName: !native && !owner && hasBearer ? initial.name : undefined,
 			args: Array.isArray(initial.args) ? JSON.stringify(initial.args) : (initial.args || ""),
-			headersList: Object.entries(initial.headers || {})
+			headersList: initial.headersList ?? Object.entries(initial.headers || {})
 				.filter(([k]) => !hasBearer || k.toLowerCase() !== "authorization")
 				.filter(([, v]) => !hasUnresolvedVarPlaceholder(String(v ?? "")))
 				.map(([k, v], i) => makeKvRow("header", `hi_${i}`, k, String(v))),
-			envList: Object.entries(initial.env || {})
+			envList: initial.envList ?? Object.entries(initial.env || {})
 				.filter(([, v]) => !hasUnresolvedVarPlaceholder(String(v ?? "")))
 				.map(([k, v], i) => makeKvRow("env", `ei_${i}`, k, String(v))),
 		} : { name: "", transport: "http", cwd: "", bearer: false, bearerToken: "", savedBearerUrl: "", url: "", oauth: "none", oauthClientId: "", oauthClientSecret: "", oauthHasClientSecret: false, oauthCallbackPort: "", oauthScope: "", command: "", args: "", headersList: [], envList: [] });
@@ -39,7 +41,7 @@
 		} : null);
 		const [connState, setConnState] = useState({ status: "untested", statusMessage: "", lastResult: null });
 		const authExpired = oauthBaseline?.authExpired === true;
-		const isLogin = needsOAuthLogin(form, oauthBaseline, form.name);
+		const isLogin = !native && needsOAuthLogin(form, oauthBaseline, form.name);
 		const markAuthExpired = () => {
 			setOauthBaseline((prev) => ({ ...prev, oauthAuthenticated: false, authExpired: true }));
 			setConnState({ status: "untested", statusMessage: "", lastResult: null });
@@ -201,6 +203,18 @@
 			onError: (err) => setConnState(toProbeErrorState(err)),
 		});
 		const test = async () => {
+			if (native) {
+				setTesting(true);
+				try {
+					const result = await native.probe();
+					setConnState({ status: "success", statusMessage: `已连接，${result.toolCount} 个工具`, lastResult: result });
+				} catch (error) {
+					setConnState(toProbeErrorState(error));
+				} finally {
+					setTesting(false);
+				}
+				return;
+			}
 			if (!form.name.trim()) {
 				showToast("请输入名称", "为这个 MCP 服务起一个名字，如 github、notion", { restart: false });
 				return;
@@ -237,6 +251,11 @@
 			if (data.previousName && data.name === data.previousName) delete data.previousName;
 			setSaving(true);
 			try {
+				if (native) {
+					await native.save(form, data);
+					showToast("MCP 已更新", `已保存「${data.name}」的 DSH 配置`, { restart: false });
+					return await onSaved();
+				}
 				const saveUrl = owner
 					? `/plugins/${encodeURIComponent(owner)}/connectors/${encodeURIComponent(data.name)}/auth`
 					: (initial ? "/mcps/update" : "/mcps");
@@ -264,6 +283,12 @@
 		const removeMcp = async () => {
 			setDeleting(true);
 			try {
+				if (native) {
+					await native.remove();
+					setConfirmDelete(false);
+					showToast("MCP 已删除", `「${initial.name}」已从 DSH 移除`, { restart: false });
+					return await onSaved();
+				}
 				const result = await api(`/mcps/${encodeURIComponent(initial.name)}`, { method: "DELETE" });
 				clearMcpToolsCache(`user-mcp::${initial.name}`);
 				setConfirmDelete(false);
@@ -295,7 +320,7 @@
 								// Renaming is allowed for user-added servers only. A plugin
 								// connector's name is its connector id: the plugin owns it,
 								// and the route that saves it is keyed by that same name.
-								disabled: !!owner,
+								disabled: !!owner || !!native,
 								onChange: (e) => upd({ name: e.target.value }),
 							}),
 						),
@@ -366,7 +391,7 @@
 					// plugin's connector belongs to the plugin, which re-registers it
 					// on every enable, so deleting it here would come straight back.
 					h("div", { className: "cpm-mcp-footer-main" },
-						initial && !owner && h("button", {
+						initial && !owner && (!native || native.remove) && h("button", {
 							type: "button",
 							className: "cpm-mcp-footer-del",
 							// Accessible name only — the user asked for no tooltip here.
@@ -387,18 +412,18 @@
 						}),
 					),
 					h("div", { style: { display: "flex", alignItems: "center", gap: 8 } },
-						h("button", {
+						(!native || native.probe) && h("button", {
 							className: "cpm-btn cpm-btn-secondary",
 							disabled: testing || saving || !!oauthFlow.pending || !!authError || (form.transport === "stdio" && !!argsError),
-							onClick: () => localConfirmation.request(form, test),
+							onClick: () => localConfirmation.request(native ? { ...initial, args: JSON.stringify(initial.args) } : form, test),
 						}, oauthFlow.pending ? "等待授权…" : (testing ? "测试中…" : (
-							isLogin ? "登录并连接" : "测试连接"
+							native ? "测试已保存配置" : isLogin ? "登录并连接" : "测试连接"
 						))),
 						h("button", {
 							className: "cpm-btn cpm-btn-primary",
 							disabled: testing || saving || !!oauthFlow.pending || (authExpired && isLogin) || !!authError || (form.transport === "stdio" && !!argsError),
 							onClick: () => localConfirmation.request(form, () => save()),
-						}, saving ? "保存中…" : "保存并启用"),
+						}, saving ? "保存中…" : native ? "保存" : "保存并启用"),
 					),
 				),
 			),

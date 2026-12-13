@@ -89,8 +89,24 @@
 		), [state.plugins]);
 		const dsh = useDshConnectors(ctx, showToast);
 		const [mcpQuery, setMcpQuery] = useState("");
-		const groups = useMemo(() => groupMcpRows(dsh.rows, mcps, pluginMcpRows, mcpQuery),
+		const order = useRef(null);
+		if (!order.current) {
+			try {
+				const saved = JSON.parse(localStorage.getItem("cpm_mcp_order_v1"));
+				if (Array.isArray(saved)) order.current = saved;
+			} catch {}
+			order.current ||= [];
+		}
+		const groups = useMemo(() => groupMcpRows(dsh.rows, mcps, pluginMcpRows, mcpQuery, order.current),
 			[dsh.rows, mcps, pluginMcpRows, mcpQuery]);
+		useEffect(() => {
+			if (!groups.order || SESSION_STORE.mcps === null) return;
+			// Don't discard native positions while waiting for the initial snapshot.
+			const next = dsh.ready ? groups.order : [...new Set([...order.current, ...groups.order])];
+			if (JSON.stringify(order.current) === JSON.stringify(next)) return;
+			order.current = next;
+			try { localStorage.setItem("cpm_mcp_order_v1", JSON.stringify(next)); } catch {}
+		}, [groups, dsh.ready]);
 		const hasMcps = dsh.rows.length > 0 || mcps.some((m) => m?.name) || pluginMcpRows.length > 0;
 		const showMcpTab = hasMcps || isMcpTab;
 
@@ -217,7 +233,7 @@
 				if (res && Array.isArray(res.disabledTools)) {
 					saveMcpToolsCache(key, { tools: currTools, disabledTools: res.disabledTools });
 					setGlobalToolData((prev) => ({ ...prev, [key]: { ...(prev[key] || {}), disabledTools: res.disabledTools } }));
-						if (owner !== "user-mcp") void refreshState({ quiet: true });
+					if (owner !== "user-mcp") void refreshState({ quiet: true });
 				}
 			} catch (e) {
 				showToast("操作失败", formatHubError(e), { restart: false });
@@ -228,19 +244,31 @@
 		const [pendingMcpToggles, setPendingMcpToggles] = useState({});
 		const [optimisticMcp, setOptimisticMcp] = useState({});
 		const renderMcpServerRow = (opts) => {
-			const { owner, name, transport, connected, canEdit, record, first, conn, plugin: ownerPlugin } = opts;
+			const { owner, name, transport, connected, canEdit, first, conn, plugin: ownerPlugin } = opts;
+			const native = opts.native;
+			const official = native?.source === "dsh-official";
+			const ownerName = ownerPlugin?.displayName || owner;
 			const key = `${owner}::${name}`;
-			const info = globalToolData[key];
+			const info = native ? native.toolInfo : globalToolData[key];
 			const authExpired = (canEdit ? opts.row?.authExpired : conn?.authExpired) || info?.authExpired === true;
 			const serverEnabled = canEdit ? connected : conn?.enabled === true;
 			const enabled = !authExpired && (Object.prototype.hasOwnProperty.call(optimisticMcp, key) ? optimisticMcp[key] : serverEnabled);
-			const toggling = pendingMcpToggles[key] === true;
+			const toggling = native ? dsh.busy.has(native.key) : pendingMcpToggles[key] === true;
 			const isExpanded = globalExpanded.has(key);
+			const expand = () => {
+				const toggle = () => toggleGlobalExpand(owner, name);
+				if (native && !info) return dsh.discover(native, isExpanded ? undefined : toggle);
+				toggle();
+			};
+			const retry = () => native ? dsh.discover(native) : loadGlobalTools(owner, name, true);
+			const discovery = native && dsh.discovering.has(native.key) ? { loading: true }
+				: info || (native?.toolCount != null && !official ? { toolCount: native.toolCount } : null);
 			const toolsList = info?.tools || [];
 			const disabledTools = info?.disabledTools || [];
 
 			const onToggleServer = async () => {
 				if (toggling) return;
+				if (native) return dsh.toggle(native);
 				if (authExpired) return onGear(true);
 				const nextEnabled = !serverEnabled;
 				setOptimisticMcp(prev => ({ ...prev, [key]: nextEnabled }));
@@ -291,7 +319,11 @@
 			// through the connector auth route instead of the user-MCP route.
 			const onGear = (expired = authExpired) => {
 				const auth = expired ? { authExpired: true, oauthAuthenticated: false } : {};
-				if (canEdit) {
+				if (native) {
+					try { setEditMcp(dsh.editor(native)); }
+					catch { return showToast("配置已变更", "请刷新后重试", { restart: false }); }
+					setEditMcpOwner(null);
+				} else if (canEdit) {
 					setEditMcp({ ...opts.row, ...auth });
 					setEditMcpOwner(null);
 				} else {
@@ -301,16 +333,17 @@
 				setMcpDialog(true);
 			};
 
-			// Blank area of a plugin row opens the plugin's connectors page.
-			// Buttons inside the row keep their own handlers.
-			const onRowClick = canEdit ? undefined : (e) => {
+			const openNative = native ? () => dsh.openSettings(native) : undefined;
+			const onRowClick = !native && canEdit ? undefined : (e) => {
 				if (e.target.closest("button, .cpm-mcp-tools-panel")) return;
-				if (record) openManage(record, view, "connectors");
+				if (openNative) return openNative();
+				if (ownerPlugin) openManage(ownerPlugin, view, "connectors");
 			};
 
 			return h("div", {
 				key,
-				...(ownerPlugin ? { role: "group", "aria-label": `${ownerPlugin.displayName || owner} 的 ${name}` } : {}),
+				...(native ? { "data-connector-source": native.source, title: dshDescription(native) || undefined } : {}),
+				...(ownerPlugin ? { role: "group", "aria-label": ownerName === name ? name : `${ownerName} 的 ${name}` } : {}),
 				onClick: onRowClick,
 				style: {
 					display: "flex", flexDirection: "column", padding: "12px 18px",
@@ -334,29 +367,36 @@
 					// baseline fixes all three at once. `align-items: center` still
 					// centers the icon and the right-hand buttons on the row.
 					h("div", { style: { flex: 1, minWidth: 0, display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" } },
-						h("span", { style: { fontSize: 14, fontWeight: 600, color: "var(--cpm-text)" } }, name),
+						h(native ? "button" : "span", {
+							...(native ? { type: "button", className: "cpm-dsh-name", onClick: openNative, "aria-label": "打开 DSH 配置 " + name } : {}),
+							style: { fontSize: 14, fontWeight: 600, color: "var(--cpm-text)", overflowWrap: "anywhere" },
+						}, name),
 						opts.badge && h("span", { className: "cpm-badge" }, opts.badge),
 						// inline-flex so the pill's text baseline is the one that aligns,
 						// instead of the padded box being pushed around as a block.
-						h("span", { style: { display: "inline-flex", alignItems: "center", fontSize: 11, lineHeight: "16px", padding: "2px 8px", borderRadius: 6, background: "var(--cpm-pill-bg)", color: "var(--cpm-text)", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", flexShrink: 0 } }, transport === "stdio" ? "stdio" : "http"),
+						!official && (!native || transport) && h("span", { style: { display: "inline-flex", alignItems: "center", fontSize: 11, lineHeight: "16px", padding: "2px 8px", borderRadius: 6, background: "var(--cpm-pill-bg)", color: "var(--cpm-text)", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", flexShrink: 0 } }, transport === "stdio" ? "stdio" : "http"),
 						authExpired && h("span", { className: "cpm-mcp-auth-expired" }, "凭证已过期"),
-						enabled && h(McpDiscoveryStatus, { info, expanded: isExpanded,
-							onExpand: () => toggleGlobalExpand(owner, name), onRetry: () => loadGlobalTools(owner, name, true) }),
+						enabled && native && !discovery && h("span", { className: "cpm-mcp-discovery" }, dshStatus(native)),
+						enabled && (!native || discovery) && h(McpDiscoveryStatus, { info: discovery,
+							expanded: isExpanded && (!native || !!info), onExpand: expand, onRetry: retry }),
 					),
-					h("button", {
+					(!native || native.canEdit) && h("button", {
 						type: "button",
 						className: "cpm-icon-btn",
 						title: "编辑 MCP 配置",
+						"aria-label": "编辑 MCP 配置 " + name,
 						style: { width: 30, height: 30, borderRadius: 10 },
 						onClick: () => onGear(),
 					}, h(IconSettings, { size: 15 })),
 					h("button", {
 						type: "button",
 						className: "cpm-toggle" + (enabled ? " on" : ""),
-						"aria-label": authExpired ? `重新登录 ${name}` : (enabled ? "停用" : "启用"),
+						"aria-label": authExpired ? `重新登录 ${name}` : native ? name : (enabled ? "停用" : "启用"),
+						role: authExpired ? undefined : "switch",
+						"aria-checked": authExpired ? undefined : enabled,
 						"aria-haspopup": authExpired ? "dialog" : undefined,
 						"aria-busy": toggling,
-						disabled: toggling,
+						disabled: toggling || !!(native && !native.canToggle),
 						onClick: onToggleServer,
 					}),
 				),
@@ -365,16 +405,18 @@
 					error: info?.error,
 					tools: toolsList,
 					disabledTools,
-						onRetry: () => loadGlobalTools(owner, name, true),
+					onRetry: retry,
 					onHoverTool: (tool, rect, anchor, pointer, keyboard) => globalHover.enter({ owner, connectorName: name, tool, rect }, anchor, pointer, keyboard),
 					onHoverEnd: (anchor) => globalHover.leave(anchor),
-					onToggleTool: (toolName) => toggleGlobalTool(owner, name, toolName),
+					onToggleTool: official || (native && !info.canToggleTools) ? null : native
+						? toolName => dsh.toggleTool(native, toolName)
+						: toolName => toggleGlobalTool(owner, name, toolName),
 				}),
 			);
 		};
 
 		const renderPluginConnection = (r, index) => renderMcpServerRow({
-			owner: r.owner, record: r.record, plugin: r.record,
+			owner: r.owner, plugin: r.record,
 			name: r.name, transport: r.type, connected: r.connected, conn: r.conn,
 			canEdit: false, first: index === 0,
 		});
@@ -386,6 +428,7 @@
 				const [freshMcps, freshState] = await Promise.all([
 					refreshMcps(),
 					refreshState({ quiet: true, signal: readsRef.current?.signal }),
+					dsh.refresh?.(),
 				]);
 				if (browseUnmountedRef.current) return;
 				bgRefreshQueueRef.current?.clearPending();
@@ -434,7 +477,7 @@
 					}
 				});
 				// The pre-refresh read predates authentication and tool discovery.
-				// A rejected or recovered probe may change which sources can share a row.
+				// A rejected or recovered probe may change a connector's login state.
 				if (targets.some(t => t.owner !== "user-mcp")) {
 					await refreshState({ quiet: true, signal: readsRef.current?.signal });
 					if (browseUnmountedRef.current) return;
@@ -452,7 +495,7 @@
 					showToast("刷新失败", detailMsg, { restart: false });
 				}
 			} catch (e) {
-				if (!browseUnmountedRef.current) showToast("刷新失败", e.message, { restart: false });
+				if (!browseUnmountedRef.current && e?.name !== "AbortError") showToast("刷新失败", e.message, { restart: false });
 			} finally {
 				if (!browseUnmountedRef.current) setIsRefreshing(false);
 			}
@@ -462,15 +505,20 @@
 			dsh.dialog,
 			mcpsOpen && h(McpOverview, {
 				searching: !!mcpQuery.trim(),
-				officialRows: groups.official.map((row, i) => renderDshRow(row, i, "", dsh, isDark)),
+				officialRows: groups.official.map((row, i) => renderMcpServerRow({
+					owner: row.key, native: row, name: row.name, connected: row.enabled, canEdit: true, first: i === 0,
+					plugin: { name: row.packageName.slice("@deepseek-ai/dsh-".length), displayName: row.name,
+						icons: row.icon ? { light: [row.icon] } : undefined },
+				})),
 				containerRef: mcpGridRef,
 				scrollState: view,
 				maskClass: gridMaskClass,
 				updateMask: updateGridMask,
 				suspendHover: globalHover.suspend,
-				serverRows: groups.servers.map(({ native, row: m, badge }, i) => native ? renderDshRow(m, i, badge, dsh, isDark) : renderMcpServerRow({
+				serverRows: groups.servers.map(({ native, row: m, badge }, i) => renderMcpServerRow({
 					badge,
-					owner: "user-mcp",
+					owner: native ? m.key : "user-mcp",
+					native: native ? m : null,
 					row: m,
 					name: m.name,
 					transport: m.transport,
@@ -487,7 +535,8 @@
 				isDisabled: (() => {
 					const key = `${globalHoveredTool.owner}::${globalHoveredTool.connectorName}`;
 					const tName = typeof globalHoveredTool.tool === "string" ? globalHoveredTool.tool : globalHoveredTool.tool?.name;
-					return (globalToolData[key]?.disabledTools || []).includes(tName);
+					const host = dsh.rows.find(row => row.key === globalHoveredTool.owner);
+					return ((host ? host.toolInfo : globalToolData[key])?.disabledTools || []).includes(tName);
 				})(),
 			}),
 		);

@@ -36,7 +36,7 @@ function makeMockNode() {
 }
 
 /** Execute client.js in a minimal React harness and return its registered Main component and document event dispatcher. */
-function loadMainHarness({ sources, plugins, rows, storage = new Map(), refreshCalls, updatePlugin, readState = () => ({ sources, plugins }) }) {
+function loadMainHarness({ sources, plugins, rows, mcps = [], storage = new Map(), refreshCalls, updatePlugin, readState = () => ({ sources, plugins }), host, dshRequest }) {
   const localStorage = {
     getItem: (k) => (storage.has(k) ? storage.get(k) : null),
     setItem: (k, v) => storage.set(k, String(v)),
@@ -47,11 +47,15 @@ function loadMainHarness({ sources, plugins, rows, storage = new Map(), refreshC
   const fakeFetch = async (url, options = {}) => {
     const method = (options.method || 'GET').toUpperCase()
     const cleanUrl = String(url).replace(/^\/universal-plugin-hub\/api/, '')
+    if (dshRequest && cleanUrl.startsWith('/dsh-servers')) {
+      const response = dshRequest(cleanUrl, options)
+      return { ok: true, status: 200, json: async () => response }
+    }
     if (method === 'GET' && cleanUrl === '/state') {
       return { ok: true, status: 200, json: async () => structuredClone(readState()) }
     }
     if (method === 'GET' && cleanUrl === '/mcps') {
-      return { ok: true, status: 200, json: async () => ({ mcps: [] }) }
+      return { ok: true, status: 200, json: async () => ({ mcps }) }
     }
     if (method === 'GET' && cleanUrl === '/tool-call-icons') {
       return { ok: true, status: 200, json: async () => ({ groups: [] }) }
@@ -116,7 +120,7 @@ function loadMainHarness({ sources, plugins, rows, storage = new Map(), refreshC
       head: { appendChild() {}, append() {} },
       getElementById: () => null,
       createElement: () => ({ setAttribute() {}, dataset: {}, style: {}, remove() {}, textContent: '', getContext: () => null }),
-      querySelector: () => null,
+      querySelector: selector => host?.querySelector?.(selector) ?? null,
       querySelectorAll: () => [],
       documentElement: { classList: { contains: () => false }, getAttribute: () => null },
       body: { classList: { contains: () => false }, getAttribute: () => null, contains: () => true },
@@ -128,10 +132,12 @@ function loadMainHarness({ sources, plugins, rows, storage = new Map(), refreshC
 
   let MainComponent = null
   capturedModule.apply({
+    ...host,
     slots: {
       inject: (_slot, fn) => fn(),
       register: (desc, Comp) => {
         if (desc.name === 'main') MainComponent = Comp
+        if (desc.name === 'connectors.actions') host?.onConnectorAction?.(Comp)
       },
     },
     on: () => () => {},
@@ -159,6 +165,140 @@ async function flush() {
     await new Promise((resolve) => setTimeout(resolve, 10))
   })
 }
+
+for (const registered of [true, false]) test(`native MCP badge, disclosure and editor across Skills round trips (registered tools: ${registered})`, async t => {
+  let probes = 0
+  const streams = {}, saves = [], stops = []
+  const raw = { transport: 'stdio', command: 'node', args: ['one two'], env: { TOKEN: '${credential:EXAMPLE}' } }
+  const server = { id: 'native', name: 'context7', raw, state: 'on' }
+  const icon = 'data:image/svg+xml;base64,PHN2Zy8+'
+  const opened = []
+  let Action
+  const remote = {
+    $on: () => () => {},
+    $stream({ name }) {
+      let next
+      return streams[name] = {
+        [Symbol.asyncIterator]() { return this },
+        next() { return new Promise(resolve => { next = resolve }) },
+        emit(value) { next({ done: false, value: { value, accept() {} } }) },
+        dispose() { next?.({ done: true }) }, restart() {},
+      }
+    },
+    pluginManager: { listBundles: async () => ({ ok: true, value: [
+      { name: '@deepseek-ai/dsh-notion', installed: true, enabled: true, meta: { icon } },
+    ] }), setBundleEnabled() {} },
+    connectors: {
+      setServerEnabled() {}, removeServer() {},
+      async saveServer(...args) { saves.push(args); return { ok: true } },
+    },
+    connectorAccounts: {},
+    mcpManager: { async probe(name) {
+      probes++
+      assert.equal(name, 'context7')
+      return { ok: true, value: { ok: true, toolNames: ['resolve', 'query'], closeConfirmed: true, truncated: false } }
+    } },
+  }
+  const host = {
+    get: key => key === 'layout' ? { panelInfo: { getSnapshot: () => ({activePanelId:'plugins'}) }, selectPanel() {} } : undefined,
+    onConnectorAction: component => { Action = component },
+    querySelector: selector => selector.includes('-connectors') ? {getAttribute:()=> 'false',click:()=>opened.push('tab')} : null,
+    effect(fn, label) { if (label.endsWith('MCP list')) stops.push(fn()) },
+    inject([service], bind) {
+      if (service === 'pluginNavigation' && registered) {
+        bind({pluginNavigation:{openBundle:name=>opened.push(name),openList:()=>opened.push('list')},effect(fn){stops.push(fn())}})
+        return
+      }
+      if (!service.startsWith('remote.')) return
+      let stop
+      bind({ remote, effect(fn) { stop = fn() } })
+      return { dispose() { stop?.() } }
+    },
+  }
+  let disabledTools = []
+  const storage = new Map()
+  const Main = loadMainComponent({
+    sources: [{ id: 'first', name: 'First' }, { id: 'skills-local', name: 'Skills' }],
+    plugins: [], rows: { first: [], 'skills-local': [] }, mcps: [{ name: 'codegraph', transport: 'stdio' }],
+    host, storage,
+    dshRequest(path, options) {
+      if (path.endsWith('/toggle')) {
+        const { id, toolName, enabled } = JSON.parse(options.body)
+        assert.equal(id, 'native')
+        disabledTools = enabled ? [] : [toolName]
+        return { ok: true, disabledTools }
+      }
+      return { available: true, servers: [], revision: '', catalog: [
+        { id: server.id, name: server.name, tools: registered ? [{ name: 'resolve' }, { name: 'query' }] : [], disabledTools, canToggleTools: registered },
+      ] }
+    },
+  })
+  streams.connectors.emit({ available: true, servers: [server], revision: 'v1' })
+  streams.mcpManager.emit([{ name: server.name, configured: true, status: { state: 'connected', toolCount: 2 } }])
+  await flush()
+  let renderer
+  t.after(async () => { await act(() => renderer?.unmount()); stops.forEach(fn => fn()) })
+  await act(async () => { renderer = create(React.createElement(Main), { createNodeMock: makeMockNode }) })
+  await flush()
+  const root = renderer.root
+  const btn = (label, parent = root) => parent.find(n => n.type === 'button' && textOf(n) === label)
+  const click = node => act(async () => { await node.props.onClick({ detail: 0, stopPropagation() {} }) })
+  const native = () => root.findByProps({ 'data-connector-source': 'dsh-custom' })
+  for (const tab of ['MCP', 'Skills', 'MCP']) {
+    await click(btn(tab))
+    assert.equal(root.findAll(n => n.type === 'button' && /\bcpm-sort\b/.test(n.props.className)).length, tab === 'Skills' ? 1 : 0)
+    if (tab === 'Skills') continue
+    assert.equal(root.findAll(n => n.type === 'button' && /\bcpm-filter\b/.test(n.props.className)).length, 0)
+    assert.match(textOf(root.findByProps({className:'cpm-mcp-user-section'})), /codegraphstdio.*context7stdio2 tools enabled/)
+    const official = root.findByProps({ 'data-connector-source': 'dsh-official' })
+    assert.equal(official.findByType('img').props.src, icon)
+    assert.equal(official.findAllByProps({role:'switch'}).length,1)
+    assert.equal(official.findAllByProps({title:'编辑 MCP 配置'}).length,0)
+  }
+  const official = root.findByProps({ 'data-connector-source': 'dsh-official' })
+  await click(btn('Notion',official))
+  await act(async()=>native().props.onClick({target:{closest:()=>true}}))
+  assert.deepEqual(opened,registered ? ['@deepseek-ai/dsh-notion'] : [])
+  await act(async()=>native().props.onClick({target:{closest:()=>null}}))
+  if (registered) {
+    let action
+    await act(async()=>{action=create(React.createElement(Action,{setView:view=>opened.push({...view})}))})
+    await act(async()=>action.unmount())
+    assert.deepEqual(opened,['@deepseek-ai/dsh-notion','list','tab',{kind:'server',id:server.id}])
+  } else assert.match(textOf(root),/无法打开 DSH 配置/)
+  const beforeActions = opened.length
+  const expand = () => native().findByProps({className:'cpm-mcp-expand'})
+  assert.equal(expand().props['aria-expanded'], false)
+  await click(expand())
+  assert.equal(probes, 0)
+  if (!registered) await click(btn('读取工具'))
+  assert.equal(probes, registered ? 0 : 1)
+  assert.equal(expand().props['aria-expanded'], true)
+  await click(btn('query', native()))
+  assert.deepEqual(disabledTools, registered ? ['query'] : [])
+  assert.equal(!!btn('query', native()).props['aria-disabled'], !registered)
+  assert.match(textOf(expand()), registered ? /1 tools enabled.*1 disabled/ : /2 tools enabled/)
+  await click(expand())
+  assert.equal(native().findAllByProps({className:'cpm-mcp-tools-panel'}).length, 0)
+  await click(expand())
+  assert.equal(probes, registered ? 0 : 1)
+  assert.equal(expand().props['aria-expanded'], true)
+  await click(native().findByProps({ title: '编辑 MCP 配置' }))
+  assert.equal(opened.length, beforeActions)
+  const command = root.findByProps({placeholder:'npx'})
+  assert.equal(command.props.value, 'node')
+  await act(() => command.props.onChange({ target: { value: 'node' } }))
+  await click(btn('保存'))
+  await click(btn('确认运行'))
+  assert.equal(saves.length, 1)
+  const [[draft, rev, id]] = saves
+  assert.equal(id, 'native')
+  assert.equal(rev, 'v1')
+  assert.equal(draft.env[0].ref, 'EXAMPLE')
+  assert.equal(draft.env[0].value, '')
+  assert.deepEqual(Array.from(draft.args), ['one two'])
+  assert.doesNotMatch(JSON.stringify([...storage]), /credential:EXAMPLE/)
+})
 
 test('filter menu shows total installed plugin count on 已安装 alongside current source count on 全部插件', async (t) => {
   const cases = [
@@ -205,7 +345,9 @@ test('filter menu shows total installed plugin count on 已安装 alongside curr
         await act(async () => { filterBtn.props.onClick() })
 
         const menuItems = renderer.root.findAll((n) => n.props?.className === 'cpm-menu-item')
-        assert.deepEqual(menuItems.map(textOf), ['全部插件 (1)', expectedInstalledLabel])
+        assert.deepEqual(menuItems.map(item => item.props['aria-label']), ['全部插件 (1)', expectedInstalledLabel])
+        assert.deepEqual(menuItems.map(item => textOf(item.findByProps({ className: 'cpm-filter-count' }))),
+          ['1', expectedInstalledLabel.match(/\d+/)[0]])
 
         await act(async () => { menuItems[1].props.onClick() })
         await flush()
@@ -244,11 +386,24 @@ test('topbar dropdowns stay mutually exclusive, dismiss on Escape or tab switch,
     const findBtn = (cls) => renderer.root.find((n) => n.type === 'button' && String(n.props?.className || '').includes(cls))
     const openMenus = () => renderer.root.findAll((n) => String(n.props?.className || '').split(/\s+/).includes('cpm-menu-pop'))
     const menuLabels = () => renderer.root.findAll((n) => n.props?.className === 'cpm-menu-item').map(textOf)
+    const checkMenu = count => {
+      const [menu] = openMenus()
+      assert.equal(menu.props.role, 'group')
+      const items = menu.findAllByType('button')
+      assert.equal(items.length, count)
+      for (const item of items) {
+        assert.equal(item.props.type, 'button')
+        assert.equal(item.findAllByType('svg').length, 1, 'one leading icon, no trailing checkmark')
+        assert.equal(item.findByType('svg').props['aria-hidden'], true)
+      }
+    }
 
     await act(async () => { findBtn('cpm-sort').props.onClick() })
     assert.equal(openMenus().length, 1)
     assert.equal(findBtn('cpm-sort').props['aria-expanded'], true)
     assert.deepEqual(menuLabels(), ['默认排序', '名称 (A-Z)', '名称 (Z-A)'])
+    checkMenu(3)
+    assert.deepEqual(openMenus()[0].findAllByType('button').map(item => item.props['aria-pressed']), [true, false, false])
 
     await act(async () => { findBtn('cpm-add-btn').props.onClick() })
     assert.equal(openMenus().length, 1, 'clicking + must auto-close sort dropdown')
@@ -256,9 +411,11 @@ test('topbar dropdowns stay mutually exclusive, dismiss on Escape or tab switch,
     assert.equal(findBtn('cpm-sort').props.className.includes('open'), false)
     assert.equal(findBtn('cpm-add-btn').props['aria-expanded'], true)
     assert.deepEqual(menuLabels(), ['添加插件市场', '上传插件 / Skills', '添加 MCP'])
+    checkMenu(3)
 
     await act(async () => { findBtn('cpm-filter').props.onClick() })
     assert.equal(openMenus().length, 1, 'clicking filter must auto-close + dropdown')
+    checkMenu(2)
     assert.equal(findBtn('cpm-add-btn').props['aria-expanded'], false)
     assert.equal(findBtn('cpm-filter').props['aria-expanded'], true)
 
@@ -427,6 +584,9 @@ test('updates aggregate original sources, remember seen versions, and return to 
     assert.equal(hasNotice(), true, 'opening the menu alone leaves the notice unread')
     assert.equal(updateItem().props['aria-label'], '可更新 (1)')
     assert.equal(textOf(updateItem().findByProps({ className: 'cpm-updates-count' })), '1')
+    const filterMenu = renderer.root.findByProps({ 'aria-label': '筛选插件' })
+    assert.equal(filterMenu.findAllByType('svg').length, 3)
+    assert.equal(updateItem().findByType('svg').props['aria-hidden'], true)
     assert.match(updateItem().props.className, /\bis-unread\b/)
     await click(updateItem())
     assert.equal(hasNotice(), false)
@@ -475,6 +635,93 @@ test('updates aggregate original sources, remember seen versions, and return to 
     assert.equal(updateItem(), undefined)
   } finally {
     if (renderer) await act(async () => { renderer.unmount() })
+  }
+})
+
+for (const origin of ['MCP', '已安装', '全部插件']) {
+  test(`updates open from ${origin} and restore its search, filter and scroll after the last update`, async () => {
+    const sources = [{ id: 'first', name: 'First Market' }]
+    const plugins = ['alpha', 'beta'].map(name => ({ name, sourceId: 'first', version: '1.0.0' }))
+    const rows = { first: plugins.map(p => ({ ...p, id: 'first/' + p.name, version: '2.0.0' })) }
+    const Main = loadMainComponent({
+      sources, plugins, rows, mcps: [{ name: 'example', command: 'example' }],
+      updatePlugin(name) {
+        plugins.find(p => p.name === name).version = '2.0.0'
+        return { ok: true, application: 'applied', skills: [] }
+      },
+    })
+    let renderer
+    let grid
+    const mock = element => {
+      const node = makeMockNode()
+      if (/^cpm-grid(?:-container)?(?: |$)/.test(element.props.className || '')) grid = node
+      return node
+    }
+    const click = async node => act(async () => { await node.props.onClick({ stopPropagation() {} }) })
+    const find = name => renderer.root.find(n => n.type === 'button' && n.props.className?.split(' ').includes(name))
+    const choose = async label => {
+      await click(find('cpm-filter'))
+      await click(renderer.root.find(n => n.type === 'button' && n.props.className?.includes('cpm-menu-item') && textOf(n).startsWith(label)))
+    }
+    const search = mcp => renderer.root.findByProps({ placeholder: mcp ? '搜索 MCP 或连接器…' : 'Search plugins...' })
+    const update = name => click(renderer.root.findByProps({ 'aria-label': '更新 ' + name }))
+    const mcp = origin === 'MCP'
+    const term = mcp ? 'example' : 'alpha'
+    try {
+      await act(async () => { renderer = create(React.createElement(Main), { createNodeMock: mock }) })
+      await flush()
+      if (mcp) await click(renderer.root.find(n => n.props.className?.split(' ').includes('cpm-tab') && textOf(n) === 'MCP'))
+      if (origin === '已安装') await choose(origin)
+      await act(async () => search(mcp).props.onChange({ target: { value: term } }))
+      grid.scrollTop = 135
+      if (mcp) await click(renderer.root.findByProps({ 'aria-label': '可更新 (2)' }))
+      else await choose('可更新')
+      assert.equal(search(false).props.value, '')
+      assert.equal(textOf(find('cpm-filter')), '可更新')
+      await choose('可更新')
+      await update('alpha')
+      assert.equal(textOf(find('cpm-filter')), '可更新')
+      await act(async () => search(false).props.onChange({ target: { value: 'beta' } }))
+      await update('beta')
+      assert.equal(search(mcp).props.value, term)
+      if (mcp) assert.equal(renderer.root.findAll(n => n.type === 'button' && /\bcpm-(filter|sort)\b/.test(n.props.className)).length, 0)
+      else assert.equal(textOf(find('cpm-filter')), origin)
+      assert.equal(grid.scrollTop, 135)
+    } finally {
+      if (renderer) await act(async () => renderer.unmount())
+    }
+  })
+}
+
+test('leaving updates manually wins over a late completion from the MCP round trip', async () => {
+  const sources = [{ id: 'first', name: 'First Market' }, { id: 'second', name: 'Second Market' }]
+  const plugins = [{ name: 'alpha', sourceId: 'first', version: '1.0.0' }]
+  const rows = { first: [{ ...plugins[0], id: 'first/alpha', version: '2.0.0' }], second: [] }
+  let finish
+  const Main = loadMainComponent({
+    sources, plugins, rows, mcps: [{ name: 'example', command: 'example' }],
+    updatePlugin: () => new Promise(resolve => { finish = resolve }),
+  })
+  let renderer
+  const tab = label => renderer.root.find(n => n.props.className?.split(' ').includes('cpm-tab') && textOf(n) === label)
+  const click = node => act(async () => { await node.props.onClick({ detail: 0, stopPropagation() {} }) })
+  try {
+    await act(async () => { renderer = create(React.createElement(Main), { createNodeMock: makeMockNode }) })
+    await flush()
+    await click(tab('MCP'))
+    await click(renderer.root.findByProps({ 'aria-label': '可更新 (1)' }))
+    let pending
+    await act(async () => { pending = renderer.root.findByProps({ 'aria-label': '更新 alpha' }).props.onClick({ stopPropagation() {} }) })
+    await click(tab('Second Market'))
+    await act(async () => {
+      plugins[0].version = '2.0.0'
+      finish({ ok: true, application: 'applied', skills: [] })
+      await pending
+    })
+    assert.match(tab('Second Market').props.className, /\bactive\b/)
+    assert.equal(renderer.root.findAllByProps({ placeholder: '搜索 MCP 或连接器…' }).length, 0)
+  } finally {
+    if (renderer) await act(async () => renderer.unmount())
   }
 })
 

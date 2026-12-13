@@ -73,11 +73,71 @@ test('fallback stdio summaries preserve spaces without forwarding paths, argumen
     assert.doesNotMatch(JSON.stringify(snapshot), /SECRET|Private Folder|Apps/)
   }
 })
+test('DSH tool summaries read the matching live registry without running commands or returning configuration', async () => {
+  const {fallbackServers}=await import('../src/host/connectors.js')
+  const options={name:'@deepseek-ai/dsh-mcp-manager/server', id:'test-native',
+    config:{serverName:'sample',transport:'stdio',command:'node',args:['PRIVATE']}}
+  const ctx={
+    configEditor:{configuration:()=>[{entry:{options,fiber:{state:2}}}]},
+    tools:{getAll:()=>[
+      {name:'mcp__sample__search',description:'Search',parameters:{properties:{q:{default:'PRIVATE'}}}},
+      {name:'mcp__sample__load_tools',guidance:{section:'mcp:sample:tools'}},
+      {name:'mcp__other__search',description:'PRIVATE'},
+    ]},
+  }
+  const view=fallbackServers(ctx)
+  assert.deepEqual(view.catalog[0].tools.map(t=>t.name),['search'])
+  assert.deepEqual(Object.keys(view.catalog[0].tools[0].inputSchema.properties),['q'])
+  assert.doesNotMatch(JSON.stringify(view), /PRIVATE/)
+  ctx.tools.getAll=()=>{throw Error('unavailable')}
+  assert.equal(fallbackServers(ctx).catalog[0].tools.length,0)
+})
+test('DSH stdio credentials are bound to the executable, each argument and working directory', async () => {
+  const ui={}
+  vm.runInNewContext(read('client/src/mcp/connection-form.js')+'\n'+read('client/src/mcp/host-rows.js'),ui)
+  const writes=[]
+  const raw={transport:'stdio',command:'node',args:['a.js','one two'],cwd:'old',env:{API_KEY:'${credential:SAVED_KEY}'}}
+  const initial=ui.dshEditorInitial({name:'local'}, raw, draft=>writes.push(draft))
+  const form={...initial,bearerToken:''}
+  for (const changes of [{args:['b.js','one two']},{args:['a.js','one','two']},{cwd:'new'},{command:'python'}]) {
+    await assert.rejects(initial.dsh.save(form,{...raw,...changes}), /目标已变更/)
+  }
+  assert.equal(writes.length,0)
+  await initial.dsh.save(form,{...raw,args:[...raw.args]})
+  assert.equal(writes[0].env[0].ref,'SAVED_KEY')
+  await initial.dsh.save({...form,envList:[]},{...raw,cwd:'new'})
+  assert.equal(writes[1].env.length,0)
+  await initial.dsh.save({...form,envList:[{...form.envList[0],value:'replacement'}]},{...raw,args:['b.js']})
+  assert.equal(writes[2].env[0].value,'replacement')
+  assert.equal(writes[2].env[0].ref,undefined)
+})
+test('DSH edits keep bearer and header references private and bound to their destination', async () => {
+  const ui={}
+  vm.runInNewContext(read('client/src/mcp/connection-form.js')+'\n'+read('client/src/mcp/host-rows.js'),ui)
+  const writes=[]
+  const raw={transport:'streamable-http',url:'https://example.test/mcp',
+    headers:{Authorization:'Bearer ${credential:SAVED_TOKEN}',Other:'${credential:SAVED_HEADER}'}}
+  const initial=ui.dshEditorInitial({name:'docs'}, raw, draft=>writes.push(draft))
+  const form={...initial,bearer:true,bearerToken:'',oauthScope:''}
+  const data={transport:'http',url:raw.url,args:[]}
+  assert.equal(initial.hasBearer,true)
+  assert.equal(initial.headersList[0].value,'')
+  await initial.dsh.save(form,data)
+  assert.equal(writes[0].tokenRef,'SAVED_TOKEN')
+  assert.equal(writes[0].token,'')
+  assert.equal(writes[0].headers[0].ref,'SAVED_HEADER')
+  await assert.rejects(initial.dsh.save(form,{...data,url:'https://other.test'}),/URL/)
+  assert.equal(writes.length,1)
+})
 test('one server group, stable identities, no redundant labels, one search over both sources', () => {
   const { groupMcpRows } = bridge()
   const hub = [{name:'docs',transport:'stdio'}]
   const host = [{name:'docs',key:'dsh-custom:one',source:'dsh-custom'}, {name:'GitHub',key:'dsh-custom:two',source:'dsh-custom'}, {name:'飞书',key:'dsh-official:fs',source:'dsh-official'}]
   const view = groupMcpRows(host,hub,[], '')
+  assert.deepEqual(Array.from(view.order), ['hub:docs','dsh-custom:one','dsh-custom:two'])
+  const newer = groupMcpRows(host, [...hub,{name:'last'}], [], 'last', view.order)
+  assert.deepEqual(Array.from(newer.order), [...view.order,'hub:last'])
+  assert.deepEqual(Array.from(newer.servers, s=>s.row.name), ['last'])
   assert.equal(view.official.length,1)
   assert.equal(view.servers.length,3)
   assert.deepEqual(Array.from(view.servers,r=>r.badge).sort(),['','DSH','Hub'])
@@ -136,6 +196,25 @@ function fixture() {
 }
 const settle=()=>new Promise(resolve=>setImmediate(resolve))
 const demo={available:true,revision:'rev-1',servers:[{id:'row',name:'docs',state:'off',raw:{transport:'stdio',command:'node'}}]}
+
+test('only a current DSH editor may change its original entry, including delete', async () => {
+  const f=fixture()
+  try {
+    const writes=[]
+    f.remote.connectors.saveServer=async(...args)=>{writes.push(args);return {ok:true}}
+    f.remote.connectors.removeServer=async(...args)=>{writes.push(args);return {ok:true}}
+    f.streams.connectors.emit(demo)
+    await settle()
+    const editor=f.live.editor(f.last().find(r=>r.entryId))
+    await assert.rejects(editor.commit({name:'wrong'}), /变更/)
+    await editor.commit()
+    assert.deepEqual(writes,[['row','rev-1']])
+    f.streams.connectors.emit({...demo,revision:'rev-2'})
+    await settle()
+    await assert.rejects(editor.commit({name:'docs'}),/变更/)
+    assert.equal(writes.length,1)
+  } finally { f.live.dispose() }
+})
 test('expressions, mixed templates, absent serverName and inherited switches are read-only, including a fresh direct request', async () => {
   const {fallbackServers,toggleFallbackServer}=await import('../src/host/connectors.js')
   const base={serverName:'example',transport:'streamable-http',url:'https://example.org/'}
@@ -437,6 +516,56 @@ test('native connector rows and retained 0.2.2 map entries coexist with independ
   assert.deepEqual(f.calls,[['fallback','legacy:mcp-manager:old',true,'legacy-rev'],['server','row',true,'rev-1']])
   f.live.dispose()
 })
+test('native artwork comes from bundle metadata, not remote URLs or unrelated package fields',()=>{
+  const {dshRows}=bridge()
+  const image='data:image/svg+xml;base64,PHN2Zy8+'
+  const iconOf=icon=>dshRows({bundles:[{name:'@deepseek-ai/dsh-notion',installed:true,meta:{icon,error:'private'}}],
+    accounts:[],statuses:[],servers:[]})[0]
+  assert.equal(iconOf(image).icon,image)
+  assert.equal(iconOf('https://example.com/logo.png').icon,undefined)
+  assert.equal(iconOf(undefined).icon,undefined)
+  assert.ok(!JSON.stringify(iconOf(image)).includes('private'))
+})
+test('custom MCP navigation uses the current DSH entry ID once and cancels stale requests',()=>{
+  let tick, timeout, selected=false, failed=0, clicked=0, view
+  let activePanelId='plugins'
+  const layout={panelInfo:{getSnapshot:()=>({activePanelId})}}
+  const doc={
+    body:{},addEventListener(){},removeEventListener(){},
+    querySelector(selector) {
+      assert.match(selector,/data-plugin-header-part.*-connectors/)
+      return {getAttribute:()=>String(selected),click(){clicked++; selected=true}}
+    },
+  }
+  const env={document:doc, MutationObserver:class {constructor(cb){tick=cb} observe(){} disconnect(){}},
+    setTimeout:fn=>{timeout=fn},clearTimeout:()=>{timeout=null}}
+  vm.runInNewContext(read('client/src/mcp/dsh-navigation.js'),env)
+  const router=env.createDshServerNavigation(layout)
+  const open=()=>router.open('ctx7',()=>{},()=>failed++)
+  open()
+  tick()
+  assert.equal(clicked,1)
+  router.receive(next=>{view={...next}})
+  router.receive(()=>assert.fail('opened twice'))
+  assert.deepEqual(view,{kind:'server',id:'ctx7'})
+  assert.equal(timeout,null)
+  open()
+  timeout()
+  assert.equal(failed,1)
+  router.receive(()=>assert.fail('late slot'))
+  open()
+  router.cancel()
+  assert.equal(timeout,null)
+  router.receive(()=>assert.fail('cancelled'))
+  activePanelId='universal-plugin-hub'
+  open()
+  timeout()
+  assert.equal(failed,2,'host ignored openList, tell the user')
+  activePanelId='chat'
+  open()
+  timeout()
+  assert.equal(failed,2,'do not switch the user back from a different panel')
+})
 test('official settings open the installed bundle without adding a second Hub entry',async()=>{
   const f=fixture()
   await settle()
@@ -504,6 +633,12 @@ test('MCP overview renders official-only, mixed and empty results in existing Hu
   assert.doesNotMatch(view(['飞书']),/还没有添加/)
   const mixed=view(['飞书'],['Context7','GitHub'],['Exa'])
   assert.equal(mixed.match(/"服务器"/g).length,1)
-  assert.ok(mixed.indexOf('官方连接器')<mixed.indexOf('服务器') && mixed.indexOf('服务器')<mixed.indexOf('来自插件'))
+  assert.match(mixed,/服务器.*来自插件.*官方连接器/)
+  assert.match(mixed,/calc\(\(100% - 64px\) \/ 3\)/)
+  for (const pair of [view([],['A'],['B']),view(['C'],[],['B']),view(['C'],['A'])]) {
+    assert.match(pair,/calc\(\(100% - 32px\) \/ 2\)/)
+    assert.equal(pair.match(/"section"/g).length,2)
+  }
+  assert.doesNotMatch(view(['C']),/calc\(/)
   assert.match(view([],[],[],true),/没有找到/)
 })

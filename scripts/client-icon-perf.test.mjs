@@ -190,6 +190,7 @@ function loadIconSurfaces() {
   for (const name of ['PluginCard', 'PluginPreviewPopover', 'DetailView', 'InstallDialog']) {
     const start = clientSource.indexOf('\tfunction ' + name + '(')
     const end = clientSource.indexOf('\n\t}\n', start)
+    assert.ok(start >= 0 && end > start, 'cannot locate component ' + name)
     vm.runInContext(clientSource.slice(start, end + 3), context)
   }
   return context
@@ -213,6 +214,23 @@ test('hover, detail and install reuse a prepared listing even after discovery fi
     act(() => tree.update(React.createElement(ui.PluginPreviewPopover, { ...props, iconPlugin: { ...other, icons: { light: [publisher] } } })))
     assert.equal(tree.root.findByType('img').props.src, publisher)
   }
+  act(() => tree.unmount())
+})
+
+test('a preview does not load a competing image while the listing waits for artwork', () => {
+  const ui = loadIconSurfaces()
+  const plugin = { name: 'pending', sourceId: 'demo' }
+  const props = { plugin, catalog: true, displayedIcons: new Map() }
+  const preview = React.createElement(ui.PluginPreviewPopover, {
+    ...props, preview: { plugin, rect: {} }, artwork: { src: '/universal-plugin-hub/api/brand-icon?name=publisher' },
+  })
+  let tree
+  act(() => { tree = create(React.createElement(React.Fragment, null,
+    React.createElement(ui.PluginCard, { ...props, artworkPending: true }), preview)) })
+  assert.equal(tree.root.findAllByType('img').length, 0)
+  assert.equal(tree.root.findAllByProps({ 'data-cpm-icon-waiting': '' }).length, 2)
+  act(() => tree.update(preview))
+  assert.equal(tree.root.findByType('img').props.src, '/universal-plugin-hub/api/brand-icon?name=publisher')
   act(() => tree.unmount())
 })
 

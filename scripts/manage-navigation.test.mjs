@@ -74,6 +74,7 @@ test('normal and grouped installed cards use the same entry for their body and M
     const store = {}, opened = []
     const context = { installedByName: new Map(installed ? [[record.name, record]] : []), useCallback: fn => fn, SESSION_STORE: store,
       gridRef: { current: { scrollTop: 640 } }, activeSourceId: 'a', closePluginHover() {},
+      isSourceBrowse: true, showingUpdates: false, view: { type: 'browse' },
       openManage: value => opened.push(['manage', value]), setView: value => opened.push(['view', value]), p: plugin, plugin }
     vm.runInNewContext('const ' + code(declaration('openPlugin')) + '; globalThis.open = openPlugin;', context)
     const handler = (prop) => prop.type === 'Identifier' ? code(declaration(prop.name).init) : code(prop)
