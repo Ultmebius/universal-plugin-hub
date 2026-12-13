@@ -105,13 +105,16 @@ export function warmInstalledConnectorTools(pluginName, connectors, record, epoc
   const canEnable = () => currentPluginEpoch(pluginName) === epoch && readState().plugins.some(item =>
     item.name === pluginName && item.sourceId === record.sourceId && item.installedAt === record.installedAt && item.enabled !== false)
   for (const connector of connectors) {
-    if (connector.registryOnly) continue
     const entry = getConnectorEntry(pluginName, connector.name)
+    if (connector.registryOnly && !entry) continue
     const saved = readMcpToolsState()[`${pluginName}::${connector.name}`]
-    if (!connectorRequiresAuth(connector) && !saved?.savedConnectorDefinition && !saved?.savedConnectorTemplate && !saved?.savedOAuthRemoteConfig) {
+    if (!entry && saved?.pluginActivation === 'off') continue
+    if (!entry && !connectorRequiresAuth(connector) && !saved?.savedConnectorDefinition && !saved?.savedConnectorTemplate && !saved?.savedOAuthRemoteConfig) {
       // Installation stays responsive. DSH watches the profile patch and loads
       // the connector once its background probe succeeds.
-      void enableConnector(pluginName, connector.name, connector, { pluginOwned: true, rememberDefinition: false, reuseStdioCache: false, canEnable }).catch(() => {})
+      void enableConnector(pluginName, connector.name, connector, {
+        pluginOwned: true, automatic: true, rememberDefinition: false, reuseStdioCache: false, canEnable,
+      }).catch(() => {})
     } else if (entry) {
       void fetchConnectorTools(pluginName, connector.name, true).catch(() => {})
     }

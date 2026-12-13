@@ -187,7 +187,7 @@
 	}
 
 	// ────────────────────────────── Floating Plugin Preview Popover ──────────────────────────────
-	function PluginPreviewPopover({ preview, iconPlugin, artwork, catalog, isDark, session }) {
+	function PluginPreviewPopover({ preview, iconPlugin, artwork, displayedIcons, catalog, isDark, session }) {
 		if (!preview || !preview.plugin || !preview.rect) return null;
 		const p = preview.plugin;
 
@@ -200,7 +200,7 @@
 			className: "cpm-preview-popover",
 		},
 			h("div", { className: "cpm-preview-header" },
-				h(PluginIcon, { plugin: iconPlugin || p, artwork, catalog, isDark, preferPreview: true }),
+				h(PluginIcon, { plugin: iconPlugin || p, artwork, displayedIcons, catalog, isDark, preferPreview: true }),
 				h("div", { className: "cpm-preview-header-info" },
 					h("div", { className: "cpm-preview-title" }, p.displayName || p.name),
 					h("div", { className: "cpm-preview-sub" },

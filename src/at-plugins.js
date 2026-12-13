@@ -125,8 +125,8 @@ function buildAtPluginEntry(rec, marketRow) {
   if (!existsSync(target)) return null
   const manifest = readPluginManifest(target)
   const identity = installedPluginIconIdentity(rec, target, manifest, marketRow)
-  const displayName = rec.displayName || manifest?.displayName || marketRow?.displayName || formatDisplayName(rec.name)
-  const shortDescription = (!rec.skillVariant && rec.shortDescription) || readPluginShortDescription(target) || marketRow?.shortDescription || ''
+  const displayName = identity.displayName || manifest?.displayName || marketRow?.displayName || formatDisplayName(rec.name)
+  const shortDescription = (marketRow?.skillVariant && marketRow.shortDescription) || (!rec.skillVariant && rec.shortDescription) || readPluginShortDescription(target) || marketRow?.shortDescription || ''
   const description = rec.description || manifest?.description || marketRow?.description || ''
   const author = typeof identity.author === 'string' ? identity.author : (identity.author?.name || '')
   return {

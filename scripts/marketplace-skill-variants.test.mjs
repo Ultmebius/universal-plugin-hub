@@ -11,8 +11,8 @@ Object.assign(process.env, {
 })
 after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
 const { readMarketplace, pluginDetail, listConnectors, invalidateMarketplaceCache } = await import('../src/parser.js')
-const { sourceCacheDir, installedDir, dshSkillsDir, readState, writeState } = await import('../src/store.js')
-const {installPlugin,installedPluginDetail,togglePlugin,uninstallPlugin,syncAllInstalledSkillsToDsh}=await import('../src/install.js')
+const { sourceCacheDir, installedDir, dshSkillsDir, readState, writeState, compiledHooksPath } = await import('../src/store.js')
+const {installPlugin,installedPluginDetail,installedPluginIconIdentity,togglePlugin,uninstallPlugin,syncAllInstalledSkillsToDsh}=await import('../src/install.js')
 const {collectPluginCapabilities,listAtPlugins}=await import('../src/at-plugins.js')
 const id = 'test-bundles'
 const root = sourceCacheDir(id)
@@ -51,6 +51,8 @@ test('same directory, distinct descriptions and skill sets even on a single-name
     const a=detail(first)
     const full=detail('hyperframes'), core=detail('core-skills')
     assert.deepEqual([full.skills.length,core.skills.length],[9,6])
+    assert.equal(full.displayName, 'HyperFrames by HeyGen')
+    assert.equal(core.displayName, 'HyperFrames by HeyGen')
     assert.deepEqual(names(a),names(first==='core-skills'?core:full))
     assert.deepEqual(names(core),six)
     assert.match(core.description,/Legacy core-only/)
@@ -60,8 +62,55 @@ test('same directory, distinct descriptions and skill sets even on a single-name
     assert.equal(rowFor('different').skillVariant,undefined)
     assert.match(full.description,/Recommended/)
     assert.deepEqual(names(detail('different')),['a','b'])
-    assert.deepEqual(readMarketplace(id,undefined,{compactCatalog:true}).map(r=>r.name),['hyperframes','core-skills','different'])
+    const cards = readMarketplace(id,undefined,{compactCatalog:true})
+    assert.deepEqual(cards.map(r=>r.name),['hyperframes','core-skills','different'])
+    assert.deepEqual(cards.slice(0, 2).map(r=>r.displayName), ['HyperFrames by HeyGen', 'HyperFrames by HeyGen'])
   }
+})
+test('already distinct default names keep the same spelling when a market adds another alias', () => {
+  const folder = join(root, 'plain-package')
+  write(join(folder, '.claude-plugin/plugin.json'), { name: 'plain' })
+  const normal = { name: 'data-engineering', source: './plain-package' }
+  const labels = plugins => {
+    write(join(root, '.claude-plugin/marketplace.json'), { plugins })
+    invalidateMarketplaceCache(id)
+    return readMarketplace(id).map(r => r.displayName)
+  }
+  assert.deepEqual(labels([normal]), ['Data engineering'])
+  assert.deepEqual(labels([normal, { ...normal, name: 'other-name' }]), ['Data engineering', 'Other name'])
+})
+for (const kind of ['package', 'marketplace']) {
+  test('generated ' + kind + ' titles cannot replace an installed brand on shared entries', () => {
+    const sourceId = 'fallback-' + kind
+    const cache = sourceCacheDir(sourceId)
+    const source = kind === 'package' ? './exa' : './'
+    write(join(cache, '.claude-plugin/marketplace.json'), { plugins: [
+      { name: 'exa-plugin', source },
+      { name: 'exa-alias', source },
+      { name: 'custom', source, displayName: 'Custom search' },
+    ] })
+    if (kind === 'package') write(join(cache, 'exa/package.json'), { name: 'exa-plugin' })
+    const rows = readMarketplace(sourceId)
+    const titles = rows.map(row => installedPluginIconIdentity(
+      { name: row.name, sourceId, displayName: 'Exa' }, undefined, null, row,
+    ).displayName)
+    assert.deepEqual(titles, ['Exa', 'Exa', 'Custom search'])
+  })
+}
+test('a sibling keeps its own title and short description, without changing standalone metadata', () => {
+  write(join(root, '.claude-plugin/marketplace.json'), { plugins: [
+    { name: 'hyperframes', source: './' },
+    { name: 'starter', source: './', interface: { displayName: 'Quick Start', shortDescription: 'Start here' }, skills: paths },
+    { name: 'effects', source: './', meta: { title: 'Video Effects', description: 'Apply effects' }, skills: paths },
+    { name: 'standalone', source: './other' },
+  ] })
+  invalidateMarketplaceCache(id)
+  assert.equal(rowFor('starter').shortDescription, 'Start here')
+  assert.equal(detail('starter').displayName, 'Quick Start')
+  assert.equal(rowFor('effects').displayName, 'Video Effects')
+  assert.equal(rowFor('effects').shortDescription, 'Apply effects')
+  assert.equal(detail('effects').description, 'Apply effects')
+  assert.equal(rowFor('standalone').displayName, 'Standalone')
 })
 test('explicit scope never falls back to all siblings on missing, empty or escaping paths',()=>{
   write(join(dirname(root),'outside','SKILL.md'),'outside')
@@ -74,15 +123,52 @@ test('explicit scope never falls back to all siblings on missing, empty or escap
 })
 
 const install = (pluginName, refresh=false) => installPlugin({sourceId:id,pluginName,refresh})
+test('a short alias inherits its shared brand even when a previous install cached its ID as the title', async () => {
+  const dir = join(root, 'revenuecat')
+  write(join(dir, '.claude-plugin/plugin.json'), { name: 'revenuecat', displayName: 'RevenueCat' })
+  write(join(root, '.claude-plugin/marketplace.json'), { plugins: [
+    { name: 'revenuecat', source: './revenuecat' },
+    { name: 'rc', source: './revenuecat', description: 'Manage subscriptions' },
+    { name: 'custom', source: './revenuecat', displayName: 'Subscription Tools' },
+  ] })
+  invalidateMarketplaceCache(id)
+  try {
+    assert.equal(detail('custom').displayName, 'Subscription Tools')
+    assert.equal(rowFor('rc').displayName, 'RevenueCat')
+    const result = await install('rc')
+    assert.equal(result.plugin.displayName, 'RevenueCat')
+    const state = readState()
+    state.plugins.find(p => p.name === 'rc').displayName = 'Rc'
+    writeState(state)
+    const manifestPath = join(installedDir('rc'), '.claude-plugin/plugin.json')
+    const installed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
+    assert.equal(installed.displayName, 'RevenueCat')
+    write(manifestPath, { ...installed, displayName: 'Rc' })
+    invalidateMarketplaceCache(id)
+    assert.equal(detail('rc').displayName, 'RevenueCat')
+    assert.equal(installedPluginDetail('rc').displayName, 'RevenueCat')
+    assert.equal(listAtPlugins().find(p => p.name === 'rc').displayName, 'RevenueCat')
+    assert.equal(installedPluginDetail('rc').description, 'Manage subscriptions')
+  } finally {
+    if (readState().plugins.some(p => p.name === 'rc')) await uninstallPlugin('rc')
+    fs.rmSync(dir, { recursive: true, force: true })
+    catalog()
+  }
+})
 test('installation, reinstallation and restart use only the selected skills and protect shared providers',async()=>{
   catalog()
   const core='core-skills', full='hyperframes'
   const mirrored=name=>join(dshSkillsDir(),name,'SKILL.md')
   const result=await install(core)
   assert.equal(result.skills.length,6)
+  assert.equal(result.plugin.displayName, 'HyperFrames by HeyGen')
   const oldState=readState()
+  oldState.plugins.find(p=>p.name===core).displayName='Core Skills'
   oldState.plugins.find(p=>p.name===core).shortDescription='旧版核心包 · 6 个技能'
   writeState(oldState)
+  assert.equal(detail(core).displayName,'HyperFrames by HeyGen')
+  assert.equal(installedPluginDetail(core).displayName,'HyperFrames by HeyGen')
+  assert.equal(listAtPlugins().find(p=>p.name===core).displayName,'HyperFrames by HeyGen')
   assert.equal(installedPluginDetail(core).shortDescription,'Write HTML, render video')
   assert.equal(listAtPlugins().find(p=>p.name===core).shortDescription,'Write HTML, render video')
   assert.equal(installedPluginDetail(core).skills.length,6)
@@ -114,6 +200,124 @@ test('installation, reinstallation and restart use only the selected skills and 
   assert.equal(fs.existsSync(mirrored('hyperframes-cli')),true)
   await uninstallPlugin(full)
   assert.equal(fs.readFileSync(mirrored('media-use'),'utf8'),'personal')
+})
+
+test('shared skill keeps its active provider across updates, rollback, restart and fallback', async () => {
+  catalog()
+  const source = join(root, 'skills', 'hyperframes', 'references', 'guide.md')
+  const mirror = join(dshSkillsDir(), 'hyperframes', 'references', 'guide.md')
+  const current = () => fs.readFileSync(mirror, 'utf8')
+  const core = 'core-skills', full = 'hyperframes'
+  const blocker = compiledHooksPath(core)
+  try {
+    write(source, 'core v1')
+    await install(core)
+    write(source, 'full v1')
+    await install(full)
+    assert.equal(current(), 'core v1')
+    write(source, 'full v2')
+    await install(full, true)
+    assert.equal(current(), 'core v1')
+    write(source, 'core v2')
+    await install(core, true)
+    assert.equal(current(), 'core v2')
+    await syncAllInstalledSkillsToDsh()
+    assert.equal(current(), 'core v2')
+    write(source, 'broken update')
+    fs.mkdirSync(blocker, { recursive: true })
+    await assert.rejects(install(core, true), { code: 'EISDIR' })
+    fs.rmdirSync(blocker)
+    assert.equal(current(), 'core v2')
+    await togglePlugin(core, false)
+    assert.equal(current(), 'full v2')
+    await togglePlugin(core, true)
+    await syncAllInstalledSkillsToDsh()
+    assert.equal(current(), 'full v2')
+    fs.rmSync(mirror)
+    await syncAllInstalledSkillsToDsh()
+    assert.equal(current(), 'full v2')
+    await uninstallPlugin(full)
+    assert.equal(current(), 'core v2')
+    await uninstallPlugin(core)
+    assert.equal(fs.existsSync(mirror), false)
+  } finally {
+    if (fs.existsSync(blocker)) fs.rmSync(blocker, { recursive: true })
+    for (const name of [core, full]) {
+      if (readState().plugins.some(p=>p.name===name)) await uninstallPlugin(name)
+    }
+    fs.rmSync(source, { force: true })
+  }
+})
+
+async function withSkillProviders(skills, run) {
+  const names = Object.keys(skills)
+  const plugins = names.map(name => ({ name, source: './' + name }))
+  write(join(root, '.claude-plugin/marketplace.json'), { plugins })
+  invalidateMarketplaceCache(id)
+  try {
+    for (const name of names) {
+      write(join(root, name, '.claude-plugin/plugin.json'), { name })
+      for (const skill of skills[name]) {
+        write(join(root, name, 'skills', skill, 'SKILL.md'), '---\nname: ' + skill + '\ndescription: test\n---\n' + name)
+      }
+      await install(name)
+    }
+    await run()
+  } finally {
+    for (const name of names) {
+      if (readState().plugins.some(p => p.name === name)) await uninstallPlugin(name)
+      fs.rmSync(join(root, name), { recursive: true, force: true })
+    }
+    catalog()
+  }
+}
+
+test('concurrent disables and uninstalls remove the last shared mirror even after startup repair', async () => {
+  await withSkillProviders({ first: ['shared'], second: ['shared'] }, async () => {
+    const shared = join(dshSkillsDir(), 'shared', 'SKILL.md')
+    assert.match(fs.readFileSync(shared, 'utf8'), /first$/)
+    await Promise.all([togglePlugin('first', false), togglePlugin('second', false)])
+    await syncAllInstalledSkillsToDsh()
+    assert.equal(fs.existsSync(shared), false)
+    await Promise.all([togglePlugin('first', true), togglePlugin('second', true)])
+    assert.match(fs.readFileSync(shared, 'utf8'), /first$/)
+    await Promise.all([uninstallPlugin('second'), uninstallPlugin('first')])
+    assert.equal(fs.existsSync(shared), false)
+  })
+})
+
+test('an unrelated plugin can still toggle while a shared skill directory is busy', async () => {
+  const { withSkillMirrorLock } = await import('../src/host/skill-mirror.js')
+  const { setTimeout: delay } = await import('node:timers/promises')
+  await withSkillProviders({ first: ['shared'], second: ['shared'], third: ['other'] }, async () => {
+    let release
+    const hold = new Promise(resolve => { release = resolve })
+    const busy = withSkillMirrorLock('first', () => hold)
+    const shared = togglePlugin('second', false)
+    try {
+      const other = await Promise.race([togglePlugin('third', false), delay(2000, null, { ref: false })])
+      assert.equal(other?.enabled, false)
+      assert.equal(readState().plugins.find(p => p.name === 'second').enabled, true)
+      assert.equal(fs.existsSync(join(dshSkillsDir(), 'other')), false)
+    } finally {
+      release()
+      await Promise.all([busy, shared])
+    }
+    assert.equal(readState().plugins.find(p => p.name === 'second').enabled, false)
+  })
+})
+
+test('legacy agent cleanup never removes a different provider and deduplicates a real hub folder', async () => {
+  for (const owned of [[], ['first-agents']]) {
+    await withSkillProviders({ first: owned, second: ['first-agents'] }, async () => {
+      const hub = join(dshSkillsDir(), 'first-agents', 'SKILL.md')
+      await togglePlugin('first', false)
+      assert.equal(fs.existsSync(hub), true)
+      assert.match(fs.readFileSync(hub, 'utf8'), /second$/)
+      await uninstallPlugin('first')
+      assert.match(fs.readFileSync(hub, 'utf8'), /second$/)
+    })
+  }
 })
 
 const registry = {

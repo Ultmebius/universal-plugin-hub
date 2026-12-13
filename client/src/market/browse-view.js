@@ -1420,6 +1420,7 @@
 		const preparedIcons = refreshedArtwork === null ? readPreparedCatalogScreen(activeSourceId, isDark) : undefined;
 		const catalogKey = JSON.stringify([activeSourceId, isDark, refreshedArtwork ?? artworkRefresh?.acceptedAt]);
 		const presentation = useMemo(() => ({ catalogKey }), [marketGridOpen, catalogKey]);
+		const displayedIcons = useMemo(() => new Map(), [catalogKey, filter]);
 		const [otherArtwork, setOtherArtwork] = useState(() => new Map());
 		const rememberOtherArtwork = useCallback((id, icons) => {
 			setOtherArtwork(previous => {
@@ -1626,6 +1627,7 @@
 				artwork: sourceArtwork?.[plugin.name],
 				artworkPending: wait,
 				presentation: wait ? null : presentation,
+				displayedIcons,
 				preparedIcon,
 				eagerIcon: index < 24,
 				installed: installedNames.has(plugin.name),
@@ -1637,7 +1639,7 @@
 				onManage: onMarketManage,
 				onInstall: onMarketInstall,
 			});
-		}) : null, [marketGridOpen, pagedMarket, visible, sourceArtwork, artworkPending, fallbackNames, localReady, presentation, preparedIcons, resolveMarketplaceIcon, installedNames, installingNames, isDark, onMarketHover, onMarketLeave, onMarketOpen, onMarketManage, onMarketInstall]);
+		}) : null, [marketGridOpen, pagedMarket, visible, sourceArtwork, artworkPending, fallbackNames, localReady, presentation, displayedIcons, preparedIcons, resolveMarketplaceIcon, installedNames, installingNames, isDark, onMarketHover, onMarketLeave, onMarketOpen, onMarketManage, onMarketInstall]);
 		const updateInstalledPlugin = async (name) => {
 			const pending = updatingPluginsRef.current;
 			if (pending.has(name)) return;
@@ -1865,7 +1867,7 @@
 					enabled: state.plugins.find((r) => r.name === currentDetailPlugin.name)?.enabled !== false,
 				},
 				pluginRecord: state.plugins.find((r) => r.name === currentDetailPlugin.name),
-				iconPlugin: iconFor(currentDetailPlugin), artwork: artworkFor(currentDetailPlugin),
+				iconPlugin: iconFor(currentDetailPlugin), artwork: artworkFor(currentDetailPlugin), displayedIcons,
 				scrollState: view,
 				isDark,
 				installing: Boolean(currentDetailPlugin && isPluginInstalling(currentDetailPlugin.name)),
@@ -1901,7 +1903,7 @@
 			!mcpsOpen && view.type === "manage" && h(ManagePage, {
 				key: view.pluginName || manageRecord?.name,
 				record: manageRecord || null, state, rows, isDark, refreshState, patchPluginInState, showToast,
-				iconPlugin: iconFor(manageRecord), artwork: artworkFor(manageRecord),
+				iconPlugin: iconFor(manageRecord), artwork: artworkFor(manageRecord), displayedIcons,
 				updating: updatingPlugins.has(view.pluginName), onUpdate: updateInstalledPlugin,
 				containerRef: detailContainerRef,
 				initialTab: view.initialTab, initialConnector: view.initialConnector,
@@ -1933,7 +1935,7 @@
 								return h(PluginCard, {
 									key: p.id || `${grp.source.id}/${p.name}`,
 									plugin: p,
-									catalog: true, iconPlugin: iconFor(p), artwork: artworkFor(p),
+									catalog: true, iconPlugin: iconFor(p), artwork: artworkFor(p), displayedIcons,
 									installed: true,
 									isDark,
 							onMouseEnter: (e) => handleCardMouseEnter(p, e.currentTarget, { x: e.clientX, y: e.clientY, buttons: e.buttons }),
@@ -1994,7 +1996,7 @@
 
 			hoveredPreview && isBrowse && h(PluginPreviewPopover, {
 				preview: hoveredPreview,
-					iconPlugin: iconFor(hoveredPreview.plugin), artwork: artworkFor(hoveredPreview.plugin),
+					iconPlugin: iconFor(hoveredPreview.plugin), artwork: artworkFor(hoveredPreview.plugin), displayedIcons,
 					catalog: hoveredPreview.plugin.sourceId !== "skills-local",
 				session: pluginHover,
 				isDark,
@@ -2003,7 +2005,7 @@
 
 			installFor && h(InstallDialog, {
 				plugin: installFor,
-				iconPlugin: iconFor(installFor), artwork: artworkFor(installFor),
+				iconPlugin: iconFor(installFor), artwork: artworkFor(installFor), displayedIcons,
 				isDark,
 				onBusyChange: (v) => { installDialogBusyRef.current = !!v; },
 				onCancel: () => { if (!installDialogBusyRef.current) setInstallFor(null); },

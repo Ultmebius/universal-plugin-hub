@@ -116,7 +116,7 @@
 	}
 
 	// ────────────────────────────── Detail View ──────────────────────────────
-	function DetailView({ plugin, pluginRecord, iconPlugin, artwork, isDark, installing = false, canDeleteLocal = false, localSourceName = "Local Plugins", onBack, onInstall, onRemove, onDeleteLocal, onManage, onTogglePlugin, showToast, containerRef, scrollState }) {
+	function DetailView({ plugin, pluginRecord, iconPlugin, artwork, displayedIcons, isDark, installing = false, canDeleteLocal = false, localSourceName = "Local Plugins", onBack, onInstall, onRemove, onDeleteLocal, onManage, onTogglePlugin, showToast, containerRef, scrollState }) {
 		const [busy, setBusy] = useState(false);
 		const [confirmRemove, setConfirmRemove] = useState(false);
 		const [confirmDeleteLocal, setConfirmDeleteLocal] = useState(false);
@@ -215,6 +215,7 @@
 					h("div", { className: "cpm-title-group" },
 						h(PluginIcon, {
 							artwork,
+							displayedIcons,
 							catalog: !!iconPlugin,
 							plugin: iconPlugin || (pluginRecord ? {
 								...pluginRecord,
@@ -291,6 +292,7 @@
 					}
 				})()),
 				h("div", { className: "cpm-desc" }, h(SmartMarkdown, { text: (plugin.detail && plugin.detail.description) || plugin.description || "" })),
+				plugin.detail?.connectorWarning && h("p", { className: "cpm-skill-warning", role: "alert" }, plugin.detail.connectorWarning),
 
 				// Skills section
 				h(ExpandableSection, {

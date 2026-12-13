@@ -217,12 +217,13 @@
 				if (res && Array.isArray(res.disabledTools)) {
 					saveMcpToolsCache(key, { tools: currTools, disabledTools: res.disabledTools });
 					setGlobalToolData((prev) => ({ ...prev, [key]: { ...(prev[key] || {}), disabledTools: res.disabledTools } }));
+						if (owner !== "user-mcp") void refreshState({ quiet: true });
 				}
 			} catch (e) {
 				showToast("操作失败", formatHubError(e), { restart: false });
 				loadGlobalTools(owner, connectorName);
 			}
-		}, [globalToolData, loadGlobalTools, showToast]);
+		}, [globalToolData, loadGlobalTools, showToast, refreshState]);
 
 		const [pendingMcpToggles, setPendingMcpToggles] = useState({});
 		const [optimisticMcp, setOptimisticMcp] = useState({});
@@ -309,11 +310,12 @@
 
 			return h("div", {
 				key,
+				...(ownerPlugin ? { role: "group", "aria-label": `${ownerPlugin.displayName || owner} 的 ${name}` } : {}),
 				onClick: onRowClick,
 				style: {
 					display: "flex", flexDirection: "column", padding: "12px 18px",
 					borderTop: first ? "none" : "1px solid var(--cpm-border)",
-					cursor: canEdit ? undefined : "pointer",
+					cursor: onRowClick ? "pointer" : undefined,
 				},
 			},
 				h("div", { style: { display: "flex", alignItems: "center", gap: 10 } },
@@ -324,7 +326,6 @@
 					// row exactly like the gear and the switch.
 					ownerPlugin && h("span", {
 						className: "cpm-connector-owner-icon",
-						title: ownerPlugin.displayName || ownerPlugin.name || owner,
 					}, h(PluginIcon, { plugin: ownerPlugin, isDark, eager: true, preferPreview: true })),
 					// Baseline alignment, not center: the name is 14px/600 while the
 					// pill and the tool count are 11–11.5px, and centering each box
@@ -339,8 +340,8 @@
 						// instead of the padded box being pushed around as a block.
 						h("span", { style: { display: "inline-flex", alignItems: "center", fontSize: 11, lineHeight: "16px", padding: "2px 8px", borderRadius: 6, background: "var(--cpm-pill-bg)", color: "var(--cpm-text)", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", flexShrink: 0 } }, transport === "stdio" ? "stdio" : "http"),
 						authExpired && h("span", { className: "cpm-mcp-auth-expired" }, "凭证已过期"),
-							enabled && h(McpDiscoveryStatus, { info, expanded: isExpanded,
-								onExpand: () => toggleGlobalExpand(owner, name), onRetry: () => loadGlobalTools(owner, name, true) }),
+						enabled && h(McpDiscoveryStatus, { info, expanded: isExpanded,
+							onExpand: () => toggleGlobalExpand(owner, name), onRetry: () => loadGlobalTools(owner, name, true) }),
 					),
 					h("button", {
 						type: "button",
@@ -359,7 +360,7 @@
 						onClick: onToggleServer,
 					}),
 				),
-						isExpanded && enabled && info && !info.loading && !info.error && h(McpToolsPanel, {
+				isExpanded && enabled && info && !info.loading && !info.error && h(McpToolsPanel, {
 					loading: info?.loading,
 					error: info?.error,
 					tools: toolsList,
@@ -371,6 +372,12 @@
 				}),
 			);
 		};
+
+		const renderPluginConnection = (r, index) => renderMcpServerRow({
+			owner: r.owner, record: r.record, plugin: r.record,
+			name: r.name, transport: r.type, connected: r.connected, conn: r.conn,
+			canEdit: false, first: index === 0,
+		});
 
 		const refreshMcpView = async () => {
 			setIsRefreshing(true);
@@ -422,9 +429,16 @@
 				const failures = [];
 				outcomes.forEach((outcome, idx) => {
 					if (outcome && !outcome.ok && !outcome.superseded) {
-						failures.push({ name: targets[idx].name, error: outcome.error });
+						const { name, owner } = targets[idx];
+						failures.push({ name: owner === "user-mcp" ? name : `${name}（${owner}）`, error: outcome.error });
 					}
 				});
+				// The pre-refresh read predates authentication and tool discovery.
+				// A rejected or recovered probe may change which sources can share a row.
+				if (targets.some(t => t.owner !== "user-mcp")) {
+					await refreshState({ quiet: true, signal: readsRef.current?.signal });
+					if (browseUnmountedRef.current) return;
+				}
 				if (failures.length === 0) {
 					showToast("已刷新", "MCP 工具列表已更新", { restart: false });
 				} else if (failures.length < targets.length) {
@@ -433,7 +447,7 @@
 					showToast("部分 MCP 刷新失败", `${preview}${suffix} 保留了上次解析结果`, { restart: false });
 				} else {
 					const detailMsg = failures.length === 1 && failures[0].error
-						? failures[0].error
+						? `${failures[0].name} · ${failures[0].error}`
 						: `共 ${failures.length} 个已启用 MCP 刷新失败，已保留旧缓存`;
 					showToast("刷新失败", detailMsg, { restart: false });
 				}
@@ -464,17 +478,7 @@
 					canEdit: true,
 					first: i === 0,
 				})),
-				pluginRows: groups.plugins.map((r, i) => renderMcpServerRow({
-					owner: r.owner,
-					record: r.record,
-					plugin: r.record,
-					name: r.name,
-					transport: r.type,
-					connected: r.connected,
-					conn: r.conn,
-					canEdit: false,
-					first: i === 0,
-				})),
+				pluginRows: groups.plugins.map(renderPluginConnection),
 			}),
 
 			globalHoveredTool && mcpsOpen && h(McpToolPopover, {

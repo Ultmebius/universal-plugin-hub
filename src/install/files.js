@@ -1,12 +1,12 @@
 // Filesystem layer used by installation, local overwrite and skill repair.
-import { existsSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { copyFile, lstat, readdir, readFile, readlink, stat, symlink, unlink } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { copyDirAsync } from '../parser.js'
-import { removeManagedDir, quarantineFileToTrash, isSameOrInsidePath } from '../store.js'
+import { removeManagedDir, quarantineFileToTrash, isSameOrInsidePath, safeRmDir } from '../store.js'
 
-async function hasMatchingSkillCopy(source, destination) {
+export async function hasMatchingSkillCopy(source, destination) {
   try {
     // A link must still be repaired, even if its target currently matches.
     if (!(await lstat(destination)).isDirectory()) return false
@@ -53,6 +53,110 @@ export async function retryManagedDirOperation(operation, destination) {
 
 export async function removeManagedDirAsync(dir, options) {
   return retryManagedDirOperation(() => removeManagedDir(dir, options), dir)
+}
+
+/** Only for the synchronous registration step. Never hold shared snapshots across awaits. */
+export function withFileRollback(files, commit) {
+  const read = file => {
+    try { return readFileSync(file) }
+    catch (error) { if (error.code !== 'ENOENT') throw error }
+  }
+  const snapshots = files.map(file => [file, read(file)])
+  try {
+    return commit()
+  } catch (error) {
+    const failures = []
+    for (const [file, original] of snapshots) {
+      try {
+        const current = read(file)
+        if (!original) {
+          if (current) rmSync(file)
+        } else if (!current?.equals(original)) {
+          writeFileSync(file, original)
+        }
+      } catch (failure) { failures.push(failure) }
+    }
+    if (failures.length) throw new AggregateError([error, ...failures], '更新失败，部分插件配置未能恢复')
+    throw error
+  }
+}
+
+// A repair can have a saved record and native skills but no installed copy
+// to restore from. Detach only the mirrors this operation actually replaces.
+export function stageOrphanedMirrors(parent) {
+  const snapshots = new Map()
+  let workspace
+  const discard = () => { if (workspace) safeRmDir(workspace) }
+  return {
+    discard,
+    preserve(path) {
+      if (snapshots.has(path)) return
+      workspace ??= mkdtempSync(join(parent, '.repair-'))
+      const copy = join(workspace, basename(path))
+      try {
+        renameSync(path, copy)
+        snapshots.set(path, copy)
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error
+        snapshots.set(path, null)
+      }
+    },
+    async restore(keep) {
+      for (const [path, copy] of snapshots) {
+        await retryManagedDirOperation(() => {
+          if (keep(path)) return
+          removeManagedDir(path, { deferCleanup: true })
+          if (copy) renameSync(copy, path)
+        }, path)
+      }
+      discard()
+    },
+  }
+}
+
+/** Keep the old installation recoverable until registration and state publication succeed. */
+export async function stagePluginUpdate(from, target) {
+  const workspace = mkdtempSync(join(dirname(target), '.update-'))
+  const next = join(workspace, 'next')
+  const previous = join(workspace, 'previous')
+  const discard = () => {
+    try { removeManagedDir(workspace, { deferCleanup: true }) } catch { safeRmDir(workspace) }
+  }
+  try {
+    await copyDirAsync(from, next, { excludeNames: new Set(['.git']) })
+  } catch (error) {
+    discard()
+    throw error
+  }
+  let backedUp = false
+  let inPlace = false
+  return {
+    discard,
+    async publish() {
+      try {
+        renameSync(target, previous)
+      } catch (err) {
+        // A running Windows connector may hold the installation as its cwd.
+        if (!['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY'].includes(err.code)) throw err
+        await copyDirAsync(target, previous)
+        inPlace = true
+      }
+      backedUp = true
+      if (inPlace) await syncDirInPlaceAsync(next, target)
+      else renameSync(next, target)
+    },
+    async restore() {
+      if (backedUp) {
+        if (inPlace) await syncDirInPlaceAsync(previous, target)
+        else {
+          await removeManagedDirAsync(target, { deferCleanup: true })
+          renameSync(previous, target)
+        }
+      }
+      // Never delete the backup if restoration itself failed.
+      discard()
+    },
+  }
 }
 
 async function clearDirContentsBestEffort(dir) {

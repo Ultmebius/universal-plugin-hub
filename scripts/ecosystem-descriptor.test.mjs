@@ -32,7 +32,7 @@ test('one Claude/Codex descriptor keeps command, auth and agent internals out of
   write(join(dir, '.claude-plugin', 'plugin.json'), {
     name: 'vendor-name', version: 'v2.7.0', author: { name: 'Alice' },
     commands: { build: { content: '---\ndescription: Build it\n---\nInternal command body' } },
-    mcpServers: { api: { command: 'unused', oauth: 'none' } },
+    mcpServers: { api: { url: 'https://example.test', oauth: 'custom', oauthScope: 'read', oauthClientSecret: 'private-value' } },
     hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo example' }] }] },
     lspServers: { sample: { command: 'example', settings: { mode: 'sample' } } },
   })
@@ -43,7 +43,7 @@ test('one Claude/Codex descriptor keeps command, auth and agent internals out of
   write(join(dir, 'skills', 'lint', 'SKILL.md'), '# Lint')
   write(join(dir, 'agents', 'review.md'), '---\nname: review\ndescription: Reviews changes\n---\nPrivate instructions\n')
   write(join(dir, '.mcp.json'), { mcpServers: {
-    api: { url: 'https://example.test', oauth: 'custom', oauthScope: 'read', oauthClientSecret: 'private-value' },
+    api: { command: 'unused', oauth: 'none' },
   } })
   const rowFallback = { sourceId, name: 'alias', source: './', prompts: ['new'], strict: false }
   const plugin = parser.describePlugin(dir, { rowFallback, dataDir: join(root, 'data') })
@@ -66,6 +66,7 @@ test('one Claude/Codex descriptor keeps command, auth and agent internals out of
   assert.deepEqual(plugin.lspServers[0].configuration, { mode: 'sample' })
   assert.match(plugin.agents[0].instructions, /Private instructions/)
   assert.equal(plugin.authentication.get('api').oauth, 'custom')
+  assert.equal(plugin.connectors[0].url, 'https://example.test')
   assert.equal(plugin.authentication.get('api').oauthScope, 'read')
   assert.doesNotMatch(JSON.stringify([...plugin.authentication]), /private-value/)
   assert.deepEqual(plugin.connectors, parser.listConnectors(dir))

@@ -43,3 +43,124 @@ test('MCP browser masks the user list, ignores superseded reads and cancels all 
   assert.equal(await pending, null)
   assert.equal(store.mcps, rows)
 })
+
+// Render the real controller and row actions. Only the surrounding DSH host is stubbed.
+async function renderPluginConnectors(t, plugins, options = {}) {
+  const calls = []
+  const state = { plugins }
+  let browser, renderer
+  const useBrowser = runInNewContext(source + '\nuseMcpBrowser', {
+    ...React, React, h: React.createElement, AbortController,
+    SESSION_STORE: { mcps: [], mcpView: { expandedServers: new Set() } },
+    GLOBAL_MCP_TOOLS_CACHE: {}, useHoverPreview: () => [null, () => {}, {}],
+    useDshConnectors: () => ({ rows: [] }),
+    groupMcpRows: (_, __, rows, query) => ({ official: [], servers: [], plugins: rows.filter(r => r.owner.includes(query)) }),
+    useAutoMcpTools() {}, markMcpRefreshCooldown() {}, bumpMcpToolsSeq() {},
+    runWithConcurrency: (targets, _, load) => Promise.all(targets.map(load)),
+    runMcpToolsLoad: options.load, MCP_TOOLS_MANUAL_CONCURRENCY: 2,
+    McpOverview: ({ pluginRows }) => React.createElement('section', null, pluginRows),
+    IconSettings: () => null, IconArrow: () => null,
+    McpDiscoveryStatus: ({ expanded, onExpand }) => React.createElement('button', { 'aria-expanded': expanded, onClick: onExpand }, 'Tools'),
+    PluginIcon: ({ plugin }) => React.createElement('i', { 'data-owner': plugin.name }),
+    api: async (path, options) => {
+      if (path === '/mcps') return { mcps: [] }
+      calls.push([path, options.json])
+      return { ok: true }
+    },
+  })
+  function Fixture() {
+    browser = useBrowser({ state, view: { type: 'mcp' }, browseUnmountedRef: React.useRef(false),
+      refreshState: options.refresh || (async () => {}), showToast: options.toast || assert.fail, openManage: options.openManage, setIsRefreshing() {} })
+    return browser.renderMcpSurface()
+  }
+  await act(async () => { renderer = create(React.createElement(Fixture)) })
+  t.after(async () => { await act(() => renderer.unmount()) })
+  return {
+    calls, get browser() { return browser },
+    get rows() { return renderer.root.findByType('section').children },
+    change: async plugins => {
+      state.plugins = plugins
+      await act(() => renderer.update(React.createElement(Fixture)))
+    },
+  }
+}
+
+function owner(name, groupKey, enabled = false, extra = {}) {
+  return { name, displayName: 'Plugin ' + name, enabled: true,
+    connectors: [{ name: 'shared', type: 'http', enabled, connected: enabled, groupKey, ...extra }] }
+}
+
+test('plugin connectors stay flat with their own icon, connector name and independent controls', async t => {
+  const waiting = owner('alpha', 'same'), active = owner('beta', 'same', true)
+  const opened = []
+  const view = await renderPluginConnectors(t, [waiting, active, owner('other', 'distinct', true)], {
+    openManage: (record, _, tab) => opened.push([record.name, tab]),
+  })
+  assert.equal(view.rows.length, 3)
+  const [alpha, beta, other] = view.rows
+  for (const [i, name] of ['alpha', 'beta', 'other'].entries()) {
+    const row = view.rows[i]
+    assert.equal(row.props['aria-label'], 'Plugin ' + name + ' 的 shared')
+    const icon = row.findByProps({ className: 'cpm-connector-owner-icon' })
+    assert.equal(icon.findByType('i').props['data-owner'], name)
+    assert.equal(icon.props.title, undefined)
+    assert.equal(icon.props.onMouseEnter, undefined)
+    assert.deepEqual(row.findAllByType('span').flatMap(s => s.children.filter(c => typeof c === 'string')), ['shared', 'http'])
+    row.props.onClick({ target: { closest: () => null } })
+  }
+  assert.deepEqual(opened, [['alpha', 'connectors'], ['beta', 'connectors'], ['other', 'connectors']])
+  const click = async node => act(async () => { await node.props.onClick({ stopPropagation() {} }) })
+  const tools = row => row.findByProps({ children: 'Tools' })
+  await click(tools(beta))
+  assert.equal(tools(beta).props['aria-expanded'], true)
+  assert.equal(tools(other).props['aria-expanded'], false)
+  await click(beta.findByProps({ title: '编辑 MCP 配置' }))
+  assert.equal(view.browser.editMcpOwner, 'beta')
+  await click(alpha.findByProps({ title: '编辑 MCP 配置' }))
+  assert.equal(view.browser.editMcpOwner, 'alpha')
+  await click(alpha.findByProps({ 'aria-label': '启用' }))
+  assert.deepEqual(JSON.parse(JSON.stringify(view.calls)), [['/plugins/alpha/connectors/shared/toggle', { enabled: true }]])
+  await view.change([waiting, owner('beta', 'changed', true)])
+  assert.equal(view.rows.length, 2)
+  await view.change([waiting])
+  assert.equal(view.rows.length, 1)
+  assert.equal(view.rows[0].findByType('i').props['data-owner'], 'alpha')
+})
+
+test('disabled and unverified sources have direct switches while expired credentials still require login', async t => {
+  const view = await renderPluginConnectors(t, [
+    owner('beta', 'same'), owner('alpha', 'same'),
+    owner('unverified-1'), owner('unverified-2'), owner('expired', 'same', false, { authExpired: true }),
+  ])
+  assert.equal(view.rows.length, 5)
+  for (const row of view.rows.slice(0, 4)) assert.equal(row.findAllByProps({ 'aria-label': '启用' }).length, 1)
+  await act(() => view.rows[4].findByProps({ 'aria-label': '重新登录 shared' }).props.onClick())
+  assert.equal(view.browser.editMcpOwner, 'expired')
+  assert.equal(view.calls.length, 0)
+  await act(() => view.browser.setMcpQuery('alpha'))
+  assert.equal(view.rows.length, 1)
+  assert.equal(view.rows[0].findByType('i').props['data-owner'], 'alpha')
+  await act(() => view.rows[0].findByProps({ title: '编辑 MCP 配置' }).props.onClick())
+  assert.equal(view.browser.editMcpOwner, 'alpha')
+})
+
+test('manual MCP refresh reconciles plugin rows after a rejected handshake and identifies its owner', async t => {
+  const plugins = [owner('alpha', 'same', true), owner('beta', 'same', true)]
+  let rejected = false, reconciled = false
+  const notices = []
+  const view = await renderPluginConnectors(t, plugins, {
+    load: async ({owner}) => {
+      if (owner === 'alpha') return { ok: true }
+      rejected = true
+      return { ok: false, error: '403' }
+    },
+    refresh: async () => {
+      if (rejected) reconciled = true
+      return { plugins }
+    },
+    toast: (title, detail) => notices.push(detail),
+  })
+  await act(() => view.browser.refreshMcpView())
+  assert.ok(reconciled)
+  assert.match(notices.at(-1), /beta/i)
+})

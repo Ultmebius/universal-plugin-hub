@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, rmSync, readFileSync, writeFileSync } from 'node
 import { dirname, join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { installedDir, pluginDataDir, compiledHooksPath, marketRoot, readState, writeState, slugify, sourceCacheDir, isSameOrInsidePath } from './store.js'
-import { materializePlugin, pullSource, sourceRepositoryDir, normalizeRemotePluginSource, remoteCheckoutDir, pluginPath } from './market.js'
+import { ensureSourceCloned, materializePlugin, pullSource, sourceRepositoryDir, normalizeRemotePluginSource, remoteCheckoutDir, pluginPath } from './market.js'
 import { normalizeVersion, describePlugin, readPluginManifest, readPluginShortDescription, formatDisplayName, invalidateParserCaches, invalidateMarketplaceCache, readMarketplace, resolvePluginCommand, compileResolvedHooks } from './parser.js'
 import { marketplaceComponentOverrides } from './ecosystems/plugin.js'
 import { SKILL_VARIANT } from './parser.js'
@@ -22,17 +22,18 @@ import {
   canRegisterAnyLsp, registerLspDefinitions, getPluginLspServers, registerLspServer,
   unregisterPluginLsp, registerPluginLsp, isLspActive, getLspServerId,
 } from './host/lsp-registration.js'
-import { syncPluginSkillsToDsh, removePluginSkillsFromDsh } from './host/skill-mirror.js'
+import { syncPluginSkillsToDsh, removePluginSkillsFromDsh, updateSkillOwners, withSkillMirrorLock } from './host/skill-mirror.js'
 import { projectPluginSkills, repairLegacySkillFolders } from './install/skill-projection.js'
-import { removeManagedDirAsync, replaceManagedDirAsync } from './install/files.js'
+import { removeManagedDirAsync, replaceManagedDirAsync, stagePluginUpdate, stageOrphanedMirrors, withFileRollback } from './install/files.js'
+import { isUploadedSkillTarget } from './skill-uploads.js'
 import {
   withSourceLock, withPluginLock, withPluginMutation, isPluginLocked, bumpPluginEpoch, currentPluginEpoch,
 } from './install/transaction.js'
 
-import { getPluginConnectors, getConnectorId } from './mcp/definitions.js'
-import { unregisterConnector, toggleConnector } from './mcp/connectors.js'
+import { getPluginConnectors, getConnectorId, usesScopedConnectorIds } from './mcp/definitions.js'
+import { unregisterConnector } from './mcp/connectors.js'
 import { cancelActivePluginProbes, abortPluginConnectorProbes } from './mcp/transport.js'
-import { readMcpToolsState } from './mcp/tools-state.js'
+import { readMcpToolsState, MCP_TOOLS_STATE_PATH } from './mcp/tools-state.js'
 import { warmInstalledConnectorTools } from './mcp/discovery.js'
 import {
   clearPluginToolCache, invalidateInstalledTools, stopPluginVerifications, unregisterPluginConnectors,
@@ -252,6 +253,7 @@ function installMayWriteCordisPatch(pluginName, dir, row, previous, prevConnecto
   const dataDir = pluginDataDir(pluginName)
   const incoming = describePlugin(dir, { pluginName, rowFallback: row, dataDir })
   const incomingNames = new Set(incoming.ownership.connectors)
+  if (incoming.connectors.warning) throw new Error(incoming.connectors.warning)
   if (prevConnectors.some((name) => !incomingNames.has(name))) return true
   if (hasLegacyHookBridgeEntry(pluginName)) return true
 
@@ -287,7 +289,20 @@ async function installMarketplacePluginFromSourceLocked({ sourceId, pluginName, 
     throw new Error(`插件 ${pluginName} 已从 ${owner?.name || installed.sourceId} 安装，请在管理页操作`)
   }
 
-  let row = await findMarketRow(sourceId, pluginName)
+  // Check ownership before a pull as well as on a fresh install. Local imports
+  // and unpacked catalogs without Git metadata remain usable offline.
+  const cache = sourceCacheDir(sourceId)
+  if (/^https?:\/\//i.test(source.url) && (!existsSync(cache) || existsSync(join(cache, '.git')))) {
+    await ensureSourceCloned(sourceId, source.url, { onCloned() { sourcePulled = true } })
+  }
+  if (refresh && !sourcePulled && existsSync(join(cache, '.git'))) {
+    await pullSource(sourceId)
+    sourcePulled = true
+  }
+  // Read the new catalog after the checkout changes, even inside its normal TTL.
+  if (refresh || sourcePulled) invalidateMarketplaceCache(sourceId)
+  if (refresh && installed) clearPluginToolCache(pluginName)
+  const row = await findMarketRow(sourceId, pluginName)
   if (!row) throw new Error(`plugin not found in marketplace: ${pluginName}`)
 
   let effectiveRefresh = refresh
@@ -317,18 +332,29 @@ async function installMarketplacePluginFromSourceLocked({ sourceId, pluginName, 
     }
   }
 
-  const { dir } = await materializePlugin(sourceId, pluginName, row.source, {
+  return materializePlugin(sourceId, pluginName, row.source, {
     refresh: effectiveRefresh,
     sourcePulled,
     allowStaleFallback,
+    consume: dir => {
+      // The initial catalog may predate a remote clone, update or sparse
+      // checkout. Resolve the actual siblings while the checkout is locked.
+      if (typeof row.source === 'object') {
+        invalidateMarketplaceCache(sourceId)
+        const [current] = readMarketplace(sourceId, new Set([pluginName]))
+        if (!current) throw new Error('插件条目已变更，请刷新市场后重试。')
+        return installFromCheckout({ sourceId, pluginName, row: current, dir, installed, initialEnabled })
+      }
+      return installFromCheckout({ sourceId, pluginName, row, dir, installed, initialEnabled })
+    },
   })
-  // The initial catalog may predate a remote clone, update or sparse checkout.
-  if (typeof row.source === 'object') {
-    invalidateMarketplaceCache(sourceId)
-    const [current] = readMarketplace(sourceId, new Set([pluginName]))
-    if (!current) throw new Error('插件条目已变更，请刷新市场后重试。')
-    row = current
-  }
+}
+
+function installFromCheckout(options) {
+  return withSkillMirrorLock(options.pluginName, () => installFromCheckoutLocked(options), options.dir)
+}
+
+async function installFromCheckoutLocked({ sourceId, pluginName, row, dir, installed, initialEnabled }) {
   const target = installedDir(pluginName)
   if (row[SKILL_VARIANT]?.paths?.length === 0) {
     throw new Error('此市场条目声明的技能路径均无效，已停止安装。')
@@ -337,28 +363,43 @@ async function installMarketplacePluginFromSourceLocked({ sourceId, pluginName, 
   // Reinstalling must not inherit the previous copy's registrations: skills it
   // no longer ships and MCP servers it dropped would otherwise stay visible.
   await abortPluginConnectorProbes(pluginName)
-  const previous = existsSync(target) ? describePlugin(target, { sourceId, pluginName }) : null
+  const previous = existsSync(target) ? describePlugin(target, { sourceId, pluginName, readConnectors: getPluginConnectors }) : null
   const prevConnectors = previous?.ownership.connectors || []
-  if (installMayWriteCordisPatch(pluginName, dir, row, previous, prevConnectors, initialEnabled)) {
-    loadCordisPatch(cordisPatchPath())
-  }
+  const mayWritePatch = installMayWriteCordisPatch(pluginName, dir, row, previous, prevConnectors, initialEnabled)
+  if (mayWritePatch) loadCordisPatch(cordisPatchPath())
 
+  const update = installed && previous ? await stagePluginUpdate(dir, target) : null
+  const recovery = installed && !previous ? stageOrphanedMirrors(marketRoot()) : null
+  // Keep the same shared skills active through both publication and rollback.
+  const preferred = new Set()
+  let published = false
   try {
-    return await materializeAndRegisterPlugin({ sourceId, pluginName, row, dir, target, installed, prevConnectors, initialEnabled })
+    if (previous) {
+      await removePluginSkillsFromDsh(pluginName, { allowQuarantine: true, preserveOtherEnabled: true, deferCleanup: true, preferred })
+    }
+    if (update) await update.publish()
+    else await replaceManagedDirAsync(dir, target, undefined, false, { deferCleanup: true, inPlaceFallback: true, excludeNames: new Set(['.git']) })
+    published = true
+    const result = await materializeAndRegisterPlugin({ sourceId, pluginName, row, target, installed, prevConnectors, initialEnabled, mayWritePatch, preferred, recovery })
+    update?.discard()
+    recovery?.discard()
+    return result
   } catch (error) {
-    if (!installed) await rollbackFreshInstall(pluginName, target)
+    if (update) {
+      if (published) await removePluginSkillsFromDsh(pluginName, { deferCleanup: true }).catch(() => {})
+      await update.restore()
+      invalidateParserCaches()
+      if (installed.enabled !== false) await syncPluginSkillsToDsh(pluginName, undefined, { repairOnly: true, preferred })
+    } else if (recovery) {
+      await recovery.restore(isUploadedSkillTarget)
+      await removeManagedDirAsync(target, { deferCleanup: true })
+      invalidateParserCaches()
+    } else await rollbackFreshInstall(pluginName, target)
     throw error
   }
 }
 
-async function materializeAndRegisterPlugin({ sourceId, pluginName, row, dir, target, installed, prevConnectors, initialEnabled }) {
-  if (existsSync(target)) {
-    await removePluginSkillsFromDsh(pluginName, { allowQuarantine: true, preserveOtherEnabled: true, deferCleanup: true })
-  }
-
-  // Idempotent reinstall: clear the previous copy first (with in-place Windows fallback when locked by a live child process cwd).
-  await replaceManagedDirAsync(dir, target, undefined, false, { deferCleanup: true, inPlaceFallback: true, excludeNames: new Set(['.git']) })
-
+async function materializeAndRegisterPlugin({ sourceId, pluginName, row, target, installed, prevConnectors, initialEnabled, mayWritePatch, preferred, recovery }) {
   // Persist marketplace-declared components into the installed copy's manifest
   // when `strict: false` or when absent on disk, preserving any existing
   // `.codex-plugin/plugin.json` / root `plugin.json` metadata.
@@ -392,6 +433,7 @@ async function materializeAndRegisterPlugin({ sourceId, pluginName, row, dir, ta
   // Commands and other declared components can be read now. Defer the skills
   // projection until generated mirrors and delegates have been written.
   const plugin = describePlugin(target, {
+    readConnectors: getPluginConnectors,
     sourceId, pluginName, source: row.source, dataDir: pluginDataDir(pluginName),
     manifest: keysToPersist.length || variant ? readPluginManifest(target) : existingDiskManifest,
   })
@@ -404,15 +446,14 @@ async function materializeAndRegisterPlugin({ sourceId, pluginName, row, dir, ta
   const { skills, prompts, connectors, hooks } = plugin
 
   // Sync skills and subagent delegates to DSH native skills directory when enabled.
+  const owners = new Map()
   if (initialEnabled && existsSync(skillsDir)) {
-    await syncPluginSkillsToDsh(pluginName)
+    await syncPluginSkillsToDsh(pluginName, undefined, { preferred, owners, recovery })
   }
-
-  if (installed) invalidateInstalledTools(pluginName, connectors)
 
   const lspServers = plugin.lspServers
   const lspErrors = []
-  withCordisPatchBatch(() => {
+  const register = () => {
     for (const name of prevConnectors) {
       if (!connectors.some((c) => c.name === name)) unregisterConnector(pluginName, name)
     }
@@ -435,11 +476,11 @@ async function materializeAndRegisterPlugin({ sourceId, pluginName, row, dir, ta
       registerPluginHooksSync(pluginName, plugin.manifest)
     } else {
       for (const c of connectors) {
-        toggleConnector(pluginName, c.name, false)
+        unregisterConnector(pluginName, c.name, { keepDefinition: true })
       }
       unregisterPluginHooks(pluginName)
     }
-  })
+  }
 
   const record = {
     id: plugin.ownership.id,
@@ -450,19 +491,32 @@ async function materializeAndRegisterPlugin({ sourceId, pluginName, row, dir, ta
     description: row.description || '',
     author: row.author ?? null,
     enabled: initialEnabled,
+    firstInstalledAt: installed?.firstInstalledAt ?? installed?.installedAt ?? Date.now(),
     installedAt: Date.now(),
     skillCount: skills.length,
     agentCount: agents.length,
     promptCount: prompts.length,
     connectorCount: connectors.length,
+    ...(usesScopedConnectorIds(pluginName) ? { mcpScopedIds: true } : {}),
     hookCount: hooks.length,
     lspServerCount: lspServers.length,
     version: plugin.version ?? row.version ?? null,
   }
-  // Materialization can overlap edits to other plugins and to standalone MCPs.
-  const latest = readState()
-  latest.plugins = [...latest.plugins.filter((p) => p.name !== pluginName), record]
-  writeState(latest)
+  // Take the snapshot only after all awaits. Registration and state publication
+  // run synchronously, so an unrelated plugin's changes cannot interleave here.
+  const files = [compiledHooksPath(pluginName)]
+  if (mayWritePatch || (installed && connectors.length)) files.push(cordisPatchPath())
+  if (prevConnectors.length || connectors.length) files.push(MCP_TOOLS_STATE_PATH())
+  withFileRollback(installed ? files : [], () => {
+    withCordisPatchBatch(() => {
+      if (installed) invalidateInstalledTools(pluginName, connectors)
+      register()
+    })
+    const latest = readState()
+    latest.plugins = [...latest.plugins.filter((p) => p.name !== pluginName), record]
+    updateSkillOwners(latest, pluginName, owners)
+    writeState(latest)
+  })
   invalidateParserCaches()
 
   if (initialEnabled) {
@@ -489,7 +543,7 @@ async function materializeAndRegisterPlugin({ sourceId, pluginName, row, dir, ta
 export async function uninstallPlugin(pluginName) {
   bumpPluginEpoch(pluginName)
   cancelActivePluginProbes(pluginName)
-  return withPluginLock(pluginName, () => uninstallPluginUnlocked(pluginName))
+  return withPluginLock(pluginName, () => withSkillMirrorLock(pluginName, () => uninstallPluginUnlocked(pluginName)))
 }
 
 async function uninstallPluginUnlocked(pluginName) {
@@ -503,7 +557,7 @@ async function uninstallPluginUnlocked(pluginName) {
   const target = installedDir(pluginName)
   await removePluginSkillsFromDsh(pluginName, { allowQuarantine: true, preserveOtherEnabled: true })
   const priorToolsState = readMcpToolsState()
-  const plugin = existsSync(target) ? describePlugin(target, { pluginName }) : null
+  const plugin = existsSync(target) ? describePlugin(target, { pluginName, readConnectors: getPluginConnectors }) : null
   const ownedNames = unregisterPluginConnectors(pluginName, plugin, priorToolsState)
   unregisterPluginLsp(pluginName)
   unregisterPluginHooks(pluginName)
@@ -519,6 +573,7 @@ async function uninstallPluginUnlocked(pluginName) {
   // Re-read state after awaits so concurrent mutations to other plugins are preserved.
   const latestState = readState()
   latestState.plugins = latestState.plugins.filter((p) => p.name !== pluginName)
+  updateSkillOwners(latestState, pluginName)
   writeState(latestState)
   invalidateParserCaches()
   return { ok: true }
@@ -528,7 +583,7 @@ async function uninstallPluginUnlocked(pluginName) {
 export async function togglePlugin(pluginName, enabled, options = {}) {
   const epoch = bumpPluginEpoch(pluginName)
   cancelActivePluginProbes(pluginName)
-  return withPluginLock(pluginName, () => togglePluginUnlocked(pluginName, enabled, epoch, options))
+  return withPluginLock(pluginName, () => withSkillMirrorLock(pluginName, () => togglePluginUnlocked(pluginName, enabled, epoch, options)))
 }
 
 async function togglePluginUnlocked(pluginName, enabled, epoch, options = {}) {
@@ -541,6 +596,7 @@ async function togglePluginUnlocked(pluginName, enabled, epoch, options = {}) {
   const lspErrors = []
   const sameInstall = (item) => item.name === pluginName && item.sourceId === rec.sourceId && item.installedAt === rec.installedAt
   const stillCurrent = () => currentPluginEpoch(pluginName) === epoch
+  const owners = new Map()
   const rollbackEnable = async () => {
     try { unregisterPluginHooks(pluginName) } catch {}
     try { unregisterPluginLsp(pluginName) } catch {}
@@ -550,7 +606,7 @@ async function togglePluginUnlocked(pluginName, enabled, epoch, options = {}) {
   if (enabled) {
     try {
       if (existsSync(skillsDir)) {
-        await syncPluginSkillsToDsh(pluginName, () => stillCurrent() && readState().plugins.some(sameInstall))
+        await syncPluginSkillsToDsh(pluginName, () => stillCurrent() && readState().plugins.some(sameInstall), { owners })
       }
       if (!stillCurrent()) {
         if (rec.enabled === false) await rollbackEnable()
@@ -568,11 +624,12 @@ async function togglePluginUnlocked(pluginName, enabled, epoch, options = {}) {
     }
   } else {
     cancelActivePluginProbes(pluginName)
+    const preferred = new Set()
     try {
-      await removePluginSkillsFromDsh(pluginName, { allowQuarantine: true, preserveOtherEnabled: true })
+      await removePluginSkillsFromDsh(pluginName, { allowQuarantine: true, preserveOtherEnabled: true, preferred })
       withCordisPatchBatch(() => {
         for (const c of pluginConnectors) {
-          toggleConnector(pluginName, c.name, false)
+          unregisterConnector(pluginName, c.name, { keepDefinition: true })
         }
         unregisterPluginLsp(pluginName)
         unregisterPluginHooks(pluginName)
@@ -582,7 +639,7 @@ async function togglePluginUnlocked(pluginName, enabled, epoch, options = {}) {
         await syncPluginSkillsToDsh(
           pluginName,
           () => stillCurrent() && readState().plugins.some(item => sameInstall(item) && item.enabled !== false),
-          { repairOnly: true },
+          { repairOnly: true, preferred },
         ).catch(() => {})
       }
       throw err
@@ -594,6 +651,7 @@ async function togglePluginUnlocked(pluginName, enabled, epoch, options = {}) {
     if (rec.enabled === false) await rollbackEnable()
     return { ok: false, error: '插件状态已变更，请刷新后重试' }
   }
+  updateSkillOwners(latest, pluginName, owners)
   writeState({ ...latest, plugins: latest.plugins.map(item => sameInstall(item) ? { ...item, enabled } : item) })
   let pendingConnectorNames = []
   if (enabled && pluginConnectors.length > 0) {
@@ -623,25 +681,11 @@ export async function updatePlugin(pluginName) {
       if (rec.sourceId === 'local' && !readMarketplace('local').some(row => row.name === pluginName)) {
         throw new Error('本地插件的原始来源不可用，请重新导入后再更新')
       }
-      const source = state.sources.find((s) => s.id === rec.sourceId)
-      let sourcePulled = false
-      if (source && typeof source.url === 'string') {
-        const cacheDir = sourceCacheDir(rec.sourceId)
-        if (existsSync(join(cacheDir, '.git'))) {
-          await pullSource(rec.sourceId)
-          sourcePulled = true
-        }
-      }
-      clearPluginToolCache(pluginName)
-      // The marketplace rows are cached for 30s; without this the install below
-      // re-reads the pre-pull catalog and installs the old revision.
-      invalidateMarketplaceCache(rec.sourceId)
       // Freshly materialized install (re-copies, re-registers, re-converts).
       return installMarketplacePluginFromSourceLocked({
         sourceId: rec.sourceId,
         pluginName,
         refresh: true,
-        sourcePulled,
         initialEnabled: rec.enabled !== false,
       })
     })
@@ -667,8 +711,6 @@ export async function refreshInstalledPluginsFromSource(sourceId, pluginNames) {
     await withPluginLock(rec.name, async () => {
       const current = readState().plugins.find((p) => p && p.name === rec.name && p.sourceId === sourceId)
       if (!current) return
-      clearPluginToolCache(current.name)
-      invalidateMarketplaceCache(sourceId)
       invalidateParserCaches()
       await installMarketplacePluginUnlocked({
         sourceId,
@@ -708,6 +750,8 @@ export function installedPluginIconIdentity(rec, target, manifest, marketRow) {
   const declared = buildPluginIcons(manifest, { sourceId: rec.sourceId, name: rec.name, dir: target, source: marketRow?.source })
   return {
     name: rec.name,
+    // Older installs of shared entries cached a title derived from the alias.
+    displayName: marketRow?.[SKILL_VARIANT]?.displayName || rec.displayName,
     sourceId: rec.sourceId,
     author: rec.author || author || marketRow?.author || rec.author,
     homepage: rec.homepage || marketRow?.homepage,
@@ -782,11 +826,9 @@ export function toolCallIconGroups() {
       rowsBySource.set(rec.sourceId, rows)
     }
     for (const name of tools.keys()) claimedTools.set(name, (claimedTools.get(name) || 0) + 1)
+    const identity = installedPluginIconIdentity(rec, target, manifest, rowsBySource.get(rec.sourceId).get(rec.name))
     groups.push({
-      plugin: {
-        ...installedPluginIconIdentity(rec, target, manifest, rowsBySource.get(rec.sourceId).get(rec.name)),
-        displayName: rec.displayName || rec.name,
-      },
+      plugin: { ...identity, displayName: identity.displayName || rec.name },
       tools: Array.from(tools, ([name, rawName]) => ({ name, rawName })),
     })
   }
@@ -829,7 +871,7 @@ function buildInstalledPluginDetail(rec, shared = {}) {
   const target = installedDir(rec.name)
   const installed = existsSync(target)
   if (installed && !rec.scopedSkills && !isPluginLocked(rec.name)) repairLegacySkillFolders(target)
-  const plugin = installed ? describePlugin(target, { pluginName: rec.name, sourceId: rec.sourceId }) : null
+  const plugin = installed ? describePlugin(target, { pluginName: rec.name, sourceId: rec.sourceId, readConnectors: getPluginConnectors }) : null
   const targetManifest = plugin?.manifest ?? null
   const connectors = installed ? installedConnectorDetails(rec, target, plugin.connectors, getPatchEntries, getToolsState) : []
   let lspServers = plugin?.lspServers || []
@@ -876,6 +918,7 @@ function buildInstalledPluginDetail(rec, shared = {}) {
   const identity = installedPluginIconIdentity(rec, installed ? target : undefined, targetManifest, marketRow)
   const detail = installed ? {
     icons: identity.icons,
+    ...(plugin.connectors.warning ? { connectorWarning: plugin.connectors.warning } : {}),
     skills: plugin.skills,
     agents: plugin.agents,
     prompts: plugin.prompts,
@@ -884,11 +927,11 @@ function buildInstalledPluginDetail(rec, shared = {}) {
     lspServers,
     version: targetManifest?.version ?? rec.version ?? null,
   } : { skills: [], agents: [], prompts: [], connectors: [], hooks: [], lspServers: [], version: rec.version ?? null }
-  const shortDescription = (!rec.skillVariant && rec.shortDescription) || (installed ? readPluginShortDescription(target) : '') || marketRow?.shortDescription || ''
+  const shortDescription = (marketRow?.skillVariant && marketRow.shortDescription) || (!rec.skillVariant && rec.shortDescription) || (installed ? readPluginShortDescription(target) : '') || marketRow?.shortDescription || ''
   return {
     ...rec,
     ...detail,
-    displayName: rec.displayName || targetManifest?.displayName || marketRow?.displayName || formatDisplayName(rec.name),
+    displayName: identity.displayName || targetManifest?.displayName || marketRow?.displayName || formatDisplayName(rec.name),
     description: rec.description || targetManifest?.description || marketRow?.description || '',
     ...(shortDescription || rec.skillVariant ? { shortDescription } : {}),
     author: identity.author,

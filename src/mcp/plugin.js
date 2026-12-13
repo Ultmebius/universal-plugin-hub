@@ -1,6 +1,6 @@
 // Connector ownership rules for plugin install, refresh, toggle and removal.
 // The installer controls ordering relative to Skills, LSP, Hooks and files.
-import { readState, pluginDataDir } from '../store.js'
+import { installedDir, readState, pluginDataDir } from '../store.js'
 import { expandPluginVars, connectorTransport, resolveConnectorDisplay } from '../parser.js'
 import { readSavedOAuthClient, cancelPluginOAuthVerifications, standaloneOAuthConnectorNames } from '../oauth.js'
 import { remoteConfigFromEntry, oauthCredentialKey } from '../oauth-config.js'
@@ -8,10 +8,11 @@ import { deleteOAuthRecord } from '../oauth-store.js'
 import { resolveCommandPath } from '../host/command.js'
 import { withCordisPatchBatch } from '../host/patch.js'
 import {
-  getConnectorId, getConnectorEntry, connectorDefinition, stdioConfigFingerprint, connectorRequiresAuth,
+  getConnectorId, getConnectorEntry, connectorDefinition, stdioConfigFingerprint, connectorRequiresAuth, canonicalConnectorSpec,
   connectorAuthenticated, connectorActive, stripSyntheticRuntimeEnv, oauthConnectorStatus,
 } from './definitions.js'
 import { enableConnector, unregisterConnector, saveConnectorAuth } from './connectors.js'
+import { equivalentPluginStartingOrEnabled, pluginConnectorGroupKey } from './equivalence.js'
 import { readMcpToolsState, writeMcpToolsState, MCP_ACTIVATIONS, MEMORY_TOOLS_CACHE, MCP_TOOLS_INFLIGHT } from './tools-state.js'
 
 export function clearPluginToolCache(pluginName) {
@@ -30,6 +31,20 @@ export function invalidateInstalledTools(pluginName, connectors) {
     MCP_TOOLS_INFLIGHT.delete(key)
     const saved = toolsState[key]
     if (!saved) continue
+    // Only replace defaults that Hub itself enabled. Re-probing an obsolete
+    // registration would keep using its old endpoint, even after an update
+    // introduced a login requirement or another owner of the new endpoint.
+    if (saved.pluginActivation === 'auto' && !saved.savedConnectorDefinition
+      && !saved.savedConnectorTemplate && !saved.savedOAuthRemoteConfig) {
+      const live = getConnectorEntry(pluginName, connector.name)?.config
+      if (live && !remoteConfigFromEntry(live)) {
+        const spec = definition => canonicalConnectorSpec(definition, pluginName, installedDir(pluginName))
+        if (connector.registryOnly || connectorRequiresAuth(connector) ||
+          spec(live) !== spec(connectorDefinition(pluginName, connector.name, connector, true))) {
+          unregisterConnector(pluginName, connector.name)
+        }
+      }
+    }
     for (const field of ['cachedTools', 'cachedToolsResolved', 'verifiedStdioConfig', 'verifiedRemoteConfig']) {
       if (Object.hasOwn(saved, field)) {
         delete saved[field]
@@ -119,10 +134,17 @@ export function restorePluginConnectors(pluginName, pluginConnectors, canEnable,
       if (!canEnable()) break
       if (getConnectorEntry(pluginName, c.name)) continue
       const savedState = toolsState[`${pluginName}::${c.name}`]
+      if (savedState?.pluginActivation === 'off') continue
       const savedDef = savedState?.savedConnectorTemplate || savedState?.savedConnectorDefinition || savedState?.savedOAuthRemoteConfig || null
       if (!savedDef && (c.registryOnly || connectorRequiresAuth(c))) continue
       const input = savedDef || {}
       const def = connectorDefinition(pluginName, c.name, input, true)
+      // Keep explicit and legacy registrations independent. Only a new default
+      // or one known to have been started automatically can be suppressed.
+      const automatic = savedState?.pluginActivation === 'auto' || (!savedState?.pluginActivation &&
+        !savedDef && !savedState?.pluginConnectorOwned && !savedState?.verifiedStdioConfig && !savedState?.verifiedRemoteConfig)
+      if (automatic && equivalentPluginStartingOrEnabled(pluginName, c.name,
+        pluginConnectorGroupKey(pluginName, c, null, savedState, def), toolsState)) continue
       const isStdio = def.transport === 'stdio'
       const hasCachedTools = savedState?.cachedToolsResolved === true
         || (Array.isArray(savedState?.cachedTools) && savedState.cachedTools.length > 0)
@@ -135,11 +157,12 @@ export function restorePluginConnectors(pluginName, pluginConnectors, canEnable,
       if (verifiedBefore) {
         saveConnectorAuth(pluginName, c.name, input, {
           pluginOwned: true,
+          automatic,
           rememberDefinition,
           probe: { ok: true, tools: savedState.cachedTools || [], definition: def },
         })
       } else {
-        pendingConnectors.push({ name: c.name, rememberDefinition })
+        pendingConnectors.push({ name: c.name, automatic, rememberDefinition, input: savedDef || c })
       }
     }
   })
@@ -147,7 +170,9 @@ export function restorePluginConnectors(pluginName, pluginConnectors, canEnable,
   for (const item of pendingConnectors) {
     if (!canEnable()) break
     // Probe unverified connectors asynchronously so plugin switches return immediately.
-    void enableConnector(pluginName, item.name, undefined, { pluginOwned: true, rememberDefinition: item.rememberDefinition, canEnable })
+    void enableConnector(pluginName, item.name, item.input, {
+      pluginOwned: true, automatic: item.automatic, rememberDefinition: item.rememberDefinition, canEnable,
+    })
       .then((res) => {
         if (res?.ok && canEnable()) options.onConnectorReady?.(getConnectorId(pluginName, item.name))
       })
@@ -169,7 +194,10 @@ export function installedConnectorDetails(rec, target, connectors, getPatchEntri
     const storedDefinition = toolStateObj?.savedConnectorDefinition
     const savedConfig = savedEntry?.config || storedDefinition || {}
     const remote = remoteConfigFromEntry(savedConfig) || (!savedEntry ? toolStateObj?.savedOAuthRemoteConfig : null)
-    const editableUrl = remote ? remote.url : (storedTemplate?.url ?? storedDefinition?.url ?? c.url ?? savedConfig.url ?? null)
+    // A registration created from an older default may have no saved
+    // template. Its endpoint and headers must be displayed as one unit.
+    const liveHttp = savedEntry && !remote && savedConfig.url && !storedTemplate && !storedDefinition
+    const editableUrl = remote ? remote.url : (storedTemplate?.url ?? storedDefinition?.url ?? savedConfig.url ?? c.url ?? null)
     const editableCmd = remote ? null : (storedTemplate?.command ?? storedDefinition?.command ?? c.command ?? savedConfig.command ?? null)
     const editableArgs = remote ? [] : (storedTemplate?.args ?? storedDefinition?.args ?? c.args ?? savedConfig.args ?? [])
     const hasStoredTplCwd = !!(storedTemplate && 'cwd' in storedTemplate)
@@ -193,6 +221,7 @@ export function installedConnectorDetails(rec, target, connectors, getPatchEntri
     )
     const editableHeaders = remote
       ? remote.headers
+      : liveHttp && savedConfig.url !== c.url ? (savedConfig.headers ?? {})
       : (storedTemplate?.headers ?? storedDefinition?.headers ?? (hasCustomPatchHeaders ? savedConfig.headers : undefined) ?? c.headers ?? {})
     const savedTransport = remote ? 'http' : connectorTransport(
       storedTemplate?.transport || storedTemplate?.type || savedConfig.transport || savedConfig.type,
@@ -201,6 +230,7 @@ export function installedConnectorDetails(rec, target, connectors, getPatchEntri
     )
     const savedClient = remote?.oauth === 'custom' ? readSavedOAuthClient(rec.name, c.name, editableUrl, remote.oauth) : null
     const oauthStatus = oauthConnectorStatus(rec.name, c.name, remote, getToolsState())
+    const groupKey = pluginConnectorGroupKey(rec.name, c, savedEntry, toolStateObj)
     const disp = resolveConnectorDisplay({
       url: editableUrl,
       command: editableCmd,
@@ -210,6 +240,7 @@ export function installedConnectorDetails(rec, target, connectors, getPatchEntri
 
     return {
       ...c,
+      ...(groupKey ? { groupKey } : {}),
       type: savedTransport,
       command: editableCmd,
       url: editableUrl,

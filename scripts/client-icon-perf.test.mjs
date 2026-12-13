@@ -180,6 +180,124 @@ test('catalog opens with saved artwork and only publishes the newest complete sn
   act(() => tree.unmount())
 })
 
+function loadIconSurfaces() {
+  const { context } = loadIconRuntime({
+    SmartHoverPopover: ({ children }) => children, SmartMarkdown: () => null,
+    IconChevronLeft: () => null, ExpandableSection: () => null,
+    useDetailScrollMask: () => ({}), useDialogEscape() {}, backdropDismissProps: () => ({}),
+    api: () => assert.fail('opening another icon surface must not fetch artwork'),
+  })
+  for (const name of ['PluginCard', 'PluginPreviewPopover', 'DetailView', 'InstallDialog']) {
+    const start = clientSource.indexOf('\tfunction ' + name + '(')
+    const end = clientSource.indexOf('\n\t}\n', start)
+    vm.runInContext(clientSource.slice(start, end + 3), context)
+  }
+  return context
+}
+
+test('hover, detail and install reuse a prepared listing even after discovery finds a publisher image', () => {
+  const ui = loadIconSurfaces()
+  const plugin = { name: 'aws-data-analytics', sourceId: 'aws', version: '1' }
+  const tile = 'data:image/svg+xml;base64,dGlsZQ=='
+  const publisher = '/universal-plugin-hub/api/brand-icon?name=publisher'
+  const props = { plugin, iconPlugin: plugin, catalog: true, displayedIcons: new Map(),
+    artwork: { src: publisher, publisher: true }, preview: { plugin, rect: {} } }
+  let tree
+  act(() => { tree = create(React.createElement(ui.PluginCard, { ...props, preparedIcon: tile })) })
+  assert.equal(tree.root.findByType('img').props.src, tile)
+  for (const surface of [ui.PluginPreviewPopover, ui.DetailView, ui.InstallDialog]) {
+    act(() => tree.update(React.createElement(surface, props)))
+    assert.equal(tree.root.findByType('img').props.src, tile, surface.name)
+  }
+  for (const other of [{ ...plugin, sourceId: 'other' }, { ...plugin, version: '2' }, { ...plugin, name: 'sibling' }]) {
+    act(() => tree.update(React.createElement(ui.PluginPreviewPopover, { ...props, iconPlugin: { ...other, icons: { light: [publisher] } } })))
+    assert.equal(tree.root.findByType('img').props.src, publisher)
+  }
+  act(() => tree.unmount())
+})
+
+test('an open hover follows a retained image, a new theme and a failed listing without late decode regressions', async () => {
+  const ui = loadIconSurfaces()
+  const plugin = { name: 'fixture', sourceId: 'demo' }
+  const light = 'data:image/svg+xml;base64,bGlnaHQ='
+  const slow = 'data:image/svg+xml;base64,c2xvdw=='
+  const dark = 'data:image/svg+xml;base64,ZGFyaw=='
+  const image = (src, decode) => ({ src, complete: true, naturalWidth: 38, hasAttribute: () => false, setAttribute() {}, decode })
+  const unrelated = '/universal-plugin-hub/api/brand-icon?name=publisher'
+  const requested = new Set()
+  const render = (preparedIcon, catalogKey, isDark = false) => {
+    const props = { plugin, catalog: true, isDark, displayedIcons: new Map(), artwork: { src: unrelated } }
+    return React.createElement(React.Fragment, null,
+      React.createElement(ui.PluginCard, { ...props, preparedIcon, presentation: { catalogKey } }),
+      React.createElement(ui.PluginPreviewPopover, { ...props, preview: { plugin, rect: {} } }))
+  }
+  let tree, finish
+  const card = () => tree.root.findByType(ui.PluginCard).findAllByType('img').at(-1)
+  const popup = () => tree.root.findByType(ui.PluginPreviewPopover)
+  const shown = () => popup().findByType('img').props.src
+  act(() => { tree = create(render(light, 'initial'), { createNodeMock(node) {
+    if (node.type === 'img') requested.add(node.props.src)
+    return null
+  } }) })
+  act(() => card().props.onLoad({ currentTarget: image(light) }))
+  act(() => tree.update(render(slow, 'refresh')))
+  act(() => card().props.onLoad({ currentTarget: image(slow, () => new Promise(resolve => { finish = resolve })) }))
+  assert.equal(shown(), light)
+  act(() => tree.update(render(dark, 'new-theme', true)))
+  assert.equal(shown(), light)
+  act(() => card().props.onLoad({ currentTarget: image(dark) }))
+  assert.equal(shown(), dark)
+  await act(async () => finish())
+  assert.equal(shown(), dark)
+  assert.ok(!requested.has(unrelated), 'a simultaneous refresh must not mount a different publisher image')
+  act(() => tree.unmount())
+  act(() => { tree = create(render(slow, 'fresh')) })
+  act(() => card().props.onError({ currentTarget: image(slow) }))
+  assert.equal(popup().findAllByType('img').length, 0)
+  const badges = tree.root.findAll(node => typeof node.props?.['data-cpm-graphic'] === 'string')
+  assert.equal(badges.length, 2)
+  assert.equal(badges[0].props['data-cpm-graphic'], badges[1].props['data-cpm-graphic'])
+  act(() => tree.unmount())
+})
+
+test('an in-flight decode that fails after a refresh advances the current candidate list', async () => {
+  const ui = loadIconSurfaces()
+  const first = '/universal-plugin-hub/api/plugin-icon?path=first.svg'
+  const second = '/universal-plugin-hub/api/plugin-icon?path=second.svg'
+  const plugin = { name: 'fixture', sourceId: 'demo', icons: { light: [first, second] } }
+  const render = catalogKey => React.createElement(ui.PluginCard, { plugin, catalog: true, presentation: { catalogKey } })
+  let tree, reject
+  const attrs = new Set()
+  const img = { src: first, complete: true, naturalWidth: 38,
+    hasAttribute: key => attrs.has(key), setAttribute: key => attrs.add(key),
+    decode: () => new Promise((_, fail) => { reject = fail }) }
+  act(() => { tree = create(render('first'), { createNodeMock: node => node.props.src === first ? img : null }) })
+  act(() => tree.update(render('refresh')))
+  await act(async () => reject(new Error('invalid SVG')))
+  assert.equal(tree.root.findByType('img').props.src, second)
+  act(() => tree.unmount())
+})
+
+test('a lazy listing shares the pending replacement without retrying the failed URL on hover', () => {
+  const ui = loadIconSurfaces()
+  const first = '/universal-plugin-hub/api/plugin-icon?path=first.svg'
+  const second = '/universal-plugin-hub/api/plugin-icon?path=second.svg'
+  const plugin = { name: 'fixture', sourceId: 'demo', icons: { light: [first, second] } }
+  const props = { plugin, catalog: true, displayedIcons: new Map() }
+  let card, popup
+  act(() => { card = create(React.createElement(ui.PluginCard, props)) })
+  act(() => card.root.findByType('img').props.onError({ currentTarget: { setAttribute() {} } }))
+  assert.equal(card.root.findByType('img').props.src, second)
+  const mounted = new Set()
+  act(() => { popup = create(React.createElement(ui.PluginPreviewPopover, { ...props, preview: { plugin, rect: {} } }), {
+    createNodeMock(node) { if (node.type === 'img') mounted.add(node.props.src); return null },
+  }) })
+  assert.deepEqual([...mounted], [second])
+  act(() => card.root.findByType('img').props.onError({ currentTarget: { setAttribute() {} } }))
+  assert.equal(popup.root.findAllByType('img').length, 0)
+  act(() => { popup.unmount(); card.unmount() })
+})
+
 test('background discovery keeps a visible listing stable and the next visit uses the latest artwork', () => {
   const { context } = loadIconRuntime()
   const plugin = { name: 'unlisted-fixture', sourceId: 'new-market' }

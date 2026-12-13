@@ -26,7 +26,7 @@ export function resolveMarketplacePluginSource(rawSource, pluginRootMeta, normal
     if (trimmed.startsWith('./'))
         return trimmed;
     if (/^https?:\/\//i.test(trimmed) || /^git@/i.test(trimmed))
-        return trimmed;
+        return normalizeRemote(trimmed);
     if (trimmed.startsWith('/') || trimmed.includes('..') || /^[a-z]:/i.test(trimmed))
         return null;
     const rawBase = typeof pluginRootMeta === 'string' ? pluginRootMeta.trim() : '';
@@ -48,13 +48,18 @@ export function mergeManifestWithRow(manifest, row) {
         base[key] = row[key];
     return Object.keys(base).length > 0 ? base : null;
 }
+// Preserve the normal fallback for display without treating it as an author's title.
+export const GENERATED_DISPLAY_NAME = Symbol('generated display name');
+function titleMetadata(name, displayName) {
+    return displayName ? { displayName } : { displayName: formatDisplayName(name), [GENERATED_DISPLAY_NAME]: true };
+}
 function packageMetadata(raw) {
     const claude = raw['claude-plugin'];
     if (claude)
         return { ...claude, version: normalizeVersion(claude.version) || normalizeVersion(raw.version) };
     return {
         name: raw.name,
-        displayName: raw.displayName || formatDisplayName(raw.name),
+        ...titleMetadata(raw.name, raw.displayName),
         description: raw.description,
         version: normalizeVersion(raw.version),
         author: raw.author,
@@ -65,7 +70,7 @@ function packageMetadata(raw) {
 function marketplaceMetadata(raw, matched) {
     return {
         name: matched.name || raw.name,
-        displayName: matched.displayName || formatDisplayName(matched.name || raw.name),
+        ...titleMetadata(matched.name || raw.name, matched.displayName),
         description: matched.description || raw.metadata?.description || '',
         version: normalizeVersion(matched.version)
             || normalizeVersion(matched.interface?.version)

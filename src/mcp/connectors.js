@@ -10,11 +10,13 @@ import { readCordisPatch, writeCordisPatch } from '../host/patch.js'
 import { resolveCommandPath } from '../host/command.js'
 import {
   getConnectorId, getConnectorEntry, getPluginConnectors, connectorRequiresAuth, registerConnector,
+  connectorIdConflict, CONNECTOR_ID_CONFLICT,
   canonicalConnectorSpec, stripSyntheticRuntimeEnv, userMcpConfig, savedConnectorDefinition,
   connectorTemplateDefinition, connectorDefinition, oauthConnectorRegistration,
   remoteConfigFingerprint, stdioConfigFingerprint, setRemoteVerification,
 } from './definitions.js'
 import { probeConnectorDefinition, cancelActivePluginProbes, MCP_AUTH_TIMEOUT_MS } from './transport.js'
+import { equivalentPluginStartingOrEnabled, pluginConnectorGroupKey } from './equivalence.js'
 import {
   readMcpToolsState, writeMcpToolsState, rememberPluginOAuthUrls,
   MEMORY_TOOLS_CACHE, MCP_TOOLS_INFLIGHT, MCP_ACTIVATIONS,
@@ -60,6 +62,7 @@ export function unregisterConnector(pluginName, connectorName, { keepDefinition 
       : null
     const matchesDefault = Boolean(
       manifestDefault
+      && !manifestDefault.registryOnly
       && !connectorRequiresAuth(manifestDefault)
       && !prevSaved?.savedConnectorDefinition
       && !prevSaved?.savedConnectorTemplate
@@ -255,7 +258,14 @@ export function renameUserMcp(oldName, newName, payload, { enable = false, probe
 }
 
 export function toggleConnector(pluginName, connectorName, enabled, { canEnable } = {}) {
-  if (!enabled) return unregisterConnector(pluginName, connectorName, { keepDefinition: true })
+  if (!enabled) {
+    const result = unregisterConnector(pluginName, connectorName, { keepDefinition: true })
+    const state = readMcpToolsState()
+    const saved = state[`${pluginName}::${connectorName}`] ||= {}
+    saved.pluginActivation = 'off'
+    writeMcpToolsState(state, { required: true })
+    return result
+  }
   const saved = readMcpToolsState()[`${pluginName}::${connectorName}`]
   const rememberDefinition = Boolean(
     saved?.savedConnectorDefinition || saved?.savedConnectorTemplate || saved?.savedOAuthRemoteConfig,
@@ -368,14 +378,23 @@ export function probeUserMcpUpdate(oldName, newName, payload) {
 }
 
 export async function enableConnector(pluginName, connectorName, payload, options = {}) {
+  if (connectorIdConflict(pluginName, connectorName)) return { ok: false, error: CONNECTOR_ID_CONFLICT }
   const key = `${pluginName}::${connectorName}`
-  const attempt = Symbol()
-  MCP_ACTIVATIONS.set(key, attempt)
+  const attempt = {}
   const input = payload ?? savedConnectorDefinition(pluginName, connectorName) ?? {}
   try {
     const definition = connectorDefinition(pluginName, connectorName, input, options.pluginOwned)
     const toolsState = readMcpToolsState()
     const savedState = toolsState[key]
+    attempt.groupKey = pluginConnectorGroupKey(pluginName, { name: connectorName, env: input.env }, null, savedState, definition)
+    // Reserve synchronously, before the first await. A manual enable always
+    // wins, including one started while an automatic probe was outstanding.
+    const duplicate = state => options.automatic &&
+      equivalentPluginStartingOrEnabled(pluginName, connectorName, attempt.groupKey, state)
+    if (options.automatic && (MCP_ACTIVATIONS.has(key) || savedState?.pluginActivation === 'off' || duplicate(toolsState))) {
+      return { ok: false, skipped: true }
+    }
+    MCP_ACTIVATIONS.set(key, attempt)
     const hasCachedTools = savedState?.cachedToolsResolved === true
       || (Array.isArray(savedState?.cachedTools) && savedState.cachedTools.length > 0)
     if (options.reuseStdioCache !== false && hasCachedTools && definition.transport === 'stdio') {
@@ -402,13 +421,14 @@ export async function enableConnector(pluginName, connectorName, payload, option
       }
       return { ok: false, error: probe.error, ...(probe.authExpired ? { authExpired: true } : {}) }
     }
+    if (options.automatic && duplicate(readMcpToolsState())) return { ok: false, skipped: true }
     return saveConnectorAuth(pluginName, connectorName, input, { ...options, probe })
   } finally {
     if (MCP_ACTIVATIONS.get(key) === attempt) MCP_ACTIVATIONS.delete(key)
   }
 }
 
-export function saveConnectorAuth(pluginName, connectorName, payload, { pluginOwned = pluginName !== 'user-mcp', rememberDefinition = true, probe } = {}) {
+export function saveConnectorAuth(pluginName, connectorName, payload, { pluginOwned = pluginName !== 'user-mcp', rememberDefinition = true, automatic = false, probe } = {}) {
   const definition = probe?.definition || connectorDefinition(pluginName, connectorName, payload, pluginOwned)
   const { transport, url, oauth } = definition
   const isStdio = transport === 'stdio'
@@ -427,6 +447,7 @@ export function saveConnectorAuth(pluginName, connectorName, payload, { pluginOw
     const state = readMcpToolsState()
     const prevEntryJson = state[key] ? JSON.stringify(state[key]) : null
     const saved = state[key] ||= {}
+    if (pluginOwned) saved.pluginActivation = automatic ? 'auto' : 'manual'
     if (pluginOwned && !isOAuthMode(oauth)) {
       if (rememberDefinition) {
         saved.savedConnectorDefinition = definition

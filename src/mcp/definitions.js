@@ -2,8 +2,9 @@
 // Configuration lookup and registration must derive the same ID and fingerprint.
 import { existsSync, mkdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { basename, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
-import { installedDir, pluginDataDir, slugify } from '../store.js'
+import { installedDir, pluginDataDir, readState, slugify, statePath, stateRevision } from '../store.js'
 import {
   listConnectors, connectorTransport, isRemoteTransportName, PLUGIN_RUNTIME_ENV_KEYS,
   hasUnresolvedVarPlaceholder, expandPluginVars, resolvePluginCommand, resolvePluginCwd,
@@ -15,8 +16,66 @@ import { readMcpToolsState, writeMcpToolsState } from './tools-state.js'
 
 const OAUTH_BRIDGE_PATH = fileURLToPath(new URL('../oauth-bridge.js', import.meta.url))
 
+// Old plugin IDs use a lossy slug. Reserve a separate namespace for a new
+// owner on collision, and keep it on that owner's record after either removal.
+// Build the index at most once per Hub state revision, not per displayed row.
+let namespaces
+function connectorNamespaces() {
+  const path = statePath()
+  const revision = stateRevision()
+  if (namespaces?.path === path && namespaces.revision === revision) return namespaces
+  const owners = new Map()
+  const scoped = new Set()
+  const conflicts = new Set()
+  for (const plugin of existsSync(path) ? readState().plugins : []) {
+    if (plugin.mcpScopedIds) {
+      scoped.add(plugin.name)
+      continue
+    }
+    const slug = slugify(plugin.name)
+    if (!owners.has(slug)) owners.set(slug, new Set())
+    owners.get(slug).add(plugin.name)
+  }
+  // Pre-existing ambiguous records have no namespace marker. Only inspect
+  // manifests for actual colliding owners. Never show another owner's patch.
+  for (const group of owners.values()) {
+    if (group.size < 2) continue
+    const claims = new Map()
+    for (const owner of group) {
+      for (const c of listConnectors(installedDir(owner), undefined, undefined, () => true)) {
+        const slug = slugify(c.name)
+        if (!claims.has(slug)) claims.set(slug, [])
+        claims.get(slug).push(owner + '::' + c.name)
+      }
+    }
+    for (const keys of claims.values()) {
+      if (keys.length < 2) continue
+      const state = readMcpToolsState()
+      const known = keys.filter(key => state[key]?.pluginConnectorOwned || state[key]?.pluginOAuthOwned)
+      for (const key of keys) if (known.length !== 1 || key !== known[0]) conflicts.add(key)
+    }
+  }
+  return namespaces = { path, revision, owners, scoped, conflicts }
+}
+
+export function usesScopedConnectorIds(pluginName) {
+  if (pluginName === 'user-mcp') return false
+  const { owners, scoped } = connectorNamespaces()
+  const group = owners.get(slugify(pluginName))
+  return scoped.has(pluginName) || Boolean(group && !group.has(pluginName))
+}
+
+export function connectorIdConflict(pluginName, connectorName) {
+  return pluginName !== 'user-mcp' && connectorNamespaces().conflicts.has(pluginName + '::' + connectorName)
+}
+
+export const CONNECTOR_ID_CONFLICT = '旧版连接器标识冲突，无法安全确认所属插件。请移除冲突的副本后重新安装。'
+
 export function getConnectorId(pluginName, connectorName) {
-  return `mcp-${slugify(pluginName)}-${slugify(connectorName)}`
+  const slug = slugify(pluginName) + '-' + slugify(connectorName)
+  if (!usesScopedConnectorIds(pluginName) && !connectorIdConflict(pluginName, connectorName)) return 'mcp-' + slug
+  const suffix = createHash('sha256').update(JSON.stringify([pluginName, connectorName])).digest('hex').slice(0, 16)
+  return `mcp-${suffix}--${slug}`
 }
 
 export function getConnectorEntry(pluginName, connectorName) {
@@ -33,6 +92,7 @@ export function getConnectorEntry(pluginName, connectorName) {
 
 export function connectorRequiresAuth(cfg) {
   if (!cfg) return true
+  if (isOAuthMode(cfg.oauth)) return true
   const isHttp = (connectorTransport(cfg.type, cfg.url, cfg.command) === 'http')
 
   // 1. If HTTP / SSE connector has NO valid URL or empty placeholder URL, it ALWAYS requires configuration/auth!
@@ -206,7 +266,19 @@ export function connectorActive(entry, authenticated, toolState) {
   return toolState()?.verifiedRemoteConfig === remoteConfigFingerprint(remote || entry.config)
 }
 
-export const getPluginConnectors = listConnectors
+// Only the managed copy can retain a secondary source. Marketplace previews
+// must never consult host entries or expose local configuration.
+export function getPluginConnectors(dir, manifest, authentication) {
+  const pluginName = basename(dir)
+  if (resolve(dir) !== resolve(installedDir(pluginName))) return listConnectors(dir, manifest, authentication)
+  let state
+  return listConnectors(dir, manifest, authentication, name => {
+    state ??= readMcpToolsState()
+    const saved = state[pluginName + '::' + name]
+    return Boolean(saved?.savedConnectorDefinition || saved?.savedConnectorTemplate ||
+      saved?.savedOAuthRemoteConfig || getConnectorEntry(pluginName, name))
+  })
+}
 
 export function substitutePluginRoot(val, pluginRoot, explicitDataDir) {
   return expandPluginVars(val, pluginRoot, explicitDataDir)
@@ -243,6 +315,7 @@ function pluginRuntimeEnv(pluginName, pluginRoot, existingEnv = {}, pluginOwned 
 }
 
 export function registerConnector(pluginName, connectorName, connectorConfig) {
+  if (connectorIdConflict(pluginName, connectorName)) return { ok: false, error: CONNECTOR_ID_CONFLICT }
   const patch = readCordisPatch()
   const id = getConnectorId(pluginName, connectorName)
   const pluginOwned = pluginName !== 'user-mcp'
@@ -381,6 +454,7 @@ export function connectorTemplateDefinition(pluginName, connectorName, payload =
   const headers = new Map()
   const headerSource = (payload?.headers && typeof payload.headers === 'object' && !Array.isArray(payload.headers))
     ? payload.headers
+    : payload?.url && payload.url !== found.url ? {}
     : Object.fromEntries(Object.entries(found.headers || {}).filter(([, value]) =>
       typeof value !== 'string' || !hasUnresolvedVarPlaceholder(value)))
   for (const [key, value] of Object.entries(headerSource)) {
@@ -397,6 +471,7 @@ export function connectorTemplateDefinition(pluginName, connectorName, payload =
   return {
     transport,
     type: transport,
+    ...(found.declaredTransport === 'sse' || payload.transport === 'sse' || payload.type === 'sse' ? { declaredTransport: 'sse' } : {}),
     url: transport === 'http' ? (payload.url ?? found.url ?? (connectorName === 'notion' ? 'https://mcp.notion.com/mcp' : null))?.trim() : null,
     command: payload.command ?? found.command ?? null,
     args: Array.isArray(payload.args) ? payload.args : (found.args || []),
@@ -414,6 +489,13 @@ export function connectorDefinition(pluginName, connectorName, payload = {}, plu
   const rawTpl = connectorTemplateDefinition(pluginName, connectorName, payload, pluginOwned)
   const target = pluginOwned ? installedDir(pluginName) : ''
   const dataDir = pluginOwned ? pluginDataDir(pluginName) : ''
+  const resolved = resolveConnectorTemplate(rawTpl, target, dataDir)
+  if (resolved.transport === 'stdio' && pluginOwned) resolved.env = pluginRuntimeEnv(pluginName, target, resolved.env, true)
+  return resolved
+}
+
+// Reading connector details must not create plugin data directories.
+export function resolveConnectorTemplate(rawTpl, target, dataDir) {
   const resolved = substitutePluginRoot(rawTpl, target, dataDir)
   if (resolved.transport === 'stdio') {
     resolved.command = resolvePluginCommand(rawTpl.command, target, dataDir)
@@ -423,7 +505,6 @@ export function connectorDefinition(pluginName, connectorName, payload = {}, plu
     })
     if (resolvedCwd) resolved.cwd = resolvedCwd
     else delete resolved.cwd
-    if (pluginOwned) resolved.env = pluginRuntimeEnv(pluginName, target, resolved.env, true)
   } else {
     delete resolved.cwd
   }

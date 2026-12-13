@@ -9,7 +9,7 @@ import vm from 'node:vm'
 import { mountRoutes } from '../src/routes.js'
 import { installedDir, sourceCacheDir, writeState } from '../src/store.js'
 import { readMarketplace } from '../src/parser.js'
-import { getConnectorId, writeCordisPatch, writeMcpToolsState } from '../src/install.js'
+import { getConnectorId, toolCallIconGroups, writeCordisPatch, writeMcpToolsState } from '../src/install.js'
 import { apply as applyHub } from '../src/index.js'
 
 test('tool-call icon API exposes only unambiguous, installed plugin tool names and public icon data', async () => {
@@ -96,6 +96,34 @@ test('tool-call icon API exposes only unambiguous, installed plugin tool names a
     }
   } finally {
     await new Promise(resolve => server.close(resolve))
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('tool calls use the shared marketplace brand instead of a cached alias title', () => {
+  const root = mkdtempSync(join(tmpdir(), 'uph-tool-brand-'))
+  const previous = process.env.DSH_HOME
+  process.env.DSH_HOME = root
+  try {
+    const dir = join(sourceCacheDir('brand-fixture'), '.claude-plugin')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'marketplace.json'), JSON.stringify({
+      plugins: [{ name: 'revenuecat', source: './' }, { name: 'rc', source: './' }],
+    }))
+    writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ name: 'revenuecat', displayName: 'RevenueCat' }))
+    mkdirSync(installedDir('rc'), { recursive: true })
+    writeFileSync(join(installedDir('rc'), '.mcp.json'), JSON.stringify({
+      mcpServers: { billing: { url: 'https://fixture.invalid/mcp' } },
+    }))
+    writeState({ sources: [], plugins: [{ name: 'rc', displayName: 'Rc', sourceId: 'brand-fixture', enabled: true }] })
+    writeCordisPatch([{ insert: [{
+      id: getConnectorId('rc', 'billing'), name: '@deepseek-ai/dsh-mcp-client', config: { serverName: 'billing' },
+    }] }])
+    writeMcpToolsState({ 'rc::billing': { cachedTools: [{ name: 'search' }] } })
+    assert.deepEqual(toolCallIconGroups().map(g => [g.plugin.name, g.plugin.displayName]), [['rc', 'RevenueCat']])
+  } finally {
     if (previous === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = previous
     rmSync(root, { recursive: true, force: true })

@@ -156,7 +156,42 @@
 		].filter(isCatalogImageSource))];
 	}
 
-	function CatalogPluginIcon({ plugin, artwork, artworkPending, presentation, preparedIcon, eager, isDark }) {
+	// Keep the last painted source across navigation. Only the open preview,
+	// detail or install dialog subscribes, never the grid or its other cards.
+	function catalogIconDisplay(displays, key) {
+		if (!displays) return;
+		if (displays.has(key)) return displays.get(key);
+		let current, listeners;
+		const display = {
+			read: () => current,
+			subscribe(listener) {
+				(listeners ??= new Set()).add(listener);
+				return () => listeners.delete(listener);
+			},
+			publish(src) {
+				if (current === src) return;
+				current = src;
+				listeners?.forEach(listener => listener());
+			},
+		};
+		displays.set(key, display);
+		return display;
+	}
+
+	function SharedCatalogIcon({ display, ...props }) {
+		const src = React.useSyncExternalStore(display.subscribe, display.read);
+		// On a theme change the card publishes in this same layout pass.
+		// Avoid mounting a competing image before that commit finishes.
+		const [checked, setChecked] = useState(null);
+		useLayoutEffect(() => {
+			if (src === undefined) setChecked(display);
+		}, [display, src]);
+		if (src === undefined && checked !== display) return null;
+		// null is a deliberate badge. Only undefined needs normal discovery.
+		return h(CatalogPluginIcon, { ...props, key: src, preparedIcon: src });
+	}
+
+	function CatalogPluginIcon({ plugin, artwork, artworkPending, presentation, preparedIcon, eager, isDark, publish }) {
 		const [shown, setShown] = useState(null);
 		const [failures, setFailures] = useState(null);
 		// Preserve a painted listing until its identity, theme or explicit
@@ -168,17 +203,27 @@
 		const sameCatalog = presentation?.catalogKey && previous?.visit.catalogKey === presentation.catalogKey;
 		const reuse = previous && (presentation === null || previous.visit === presentation || (sameCatalog && shown));
 		const candidates = reuse ? previous.candidates : fresh;
-		useLayoutEffect(() => {
-			if (presentation) committed.current = { visit: presentation, candidates };
-		}, [presentation, candidates]);
 		const failureScope = presentation || previous?.visit;
 		const failed = failures?.scope === failureScope ? failures?.urls : null;
 		const image = candidates.find(src => !failed?.has(src));
+		const request = useMemo(() => ({ active: true, scope: failureScope }), [image]);
+		useLayoutEffect(() => {
+			if (presentation) committed.current = { visit: presentation, candidates };
+			// The same DOM image can still be decoding across a refresh.
+			// Its eventual failure belongs to the visit that still uses it.
+			request.scope = failureScope;
+		}, [presentation, candidates, request, failureScope]);
+		useLayoutEffect(() => {
+			request.active = true;
+			return () => { request.active = false; };
+		}, [request]);
 		const rejectImage = (img, src, pending) => {
+			if (!request.active) return;
 			img.setAttribute("data-failed", "");
+			const { scope } = request;
 			if (pending) setFailures(last => {
-				const urls = last?.scope === failureScope ? last?.urls : null;
-				return urls?.has(src) ? last : { scope: failureScope, urls: new Set([...(urls || []), src]) };
+				const urls = last?.scope === scope ? last?.urls : null;
+				return urls?.has(src) ? last : { scope, urls: new Set([...(urls || []), src]) };
 			});
 		};
 		const renderImage = (src, pending) => h("img", {
@@ -194,7 +239,7 @@
 		});
 		function finishImage(img, src, pending) {
 			decodeArtwork(img, () => {
-				if (pending && shown !== src) setShown(src);
+				if (request.active && pending && shown !== src) setShown(src);
 			}, () => rejectImage(img, src, pending));
 		}
 		const keepShown = shown && (artworkPending || candidates.length);
@@ -202,6 +247,10 @@
 		// mounted image fires load. Both layers reference the same resource.
 		const immediate = (preparedIcon && image === preparedIcon) || eager || image?.startsWith("data:image/");
 		const underlay = keepShown ? shown : (immediate ? image : null);
+		// Before the first paint, share the pending candidate too, so a
+		// preview cannot restart from a URL the listing has already rejected.
+		const displayed = underlay || image || (artworkPending ? undefined : null);
+		useLayoutEffect(() => { publish?.(displayed); }, [publish, displayed]);
 		return h("span", { className: "cpm-card-icon cpm-market-artwork", "aria-hidden": true,
 			"data-cpm-icon-theme": isDark ? "dark" : "light",
 			"data-cpm-icon-pending": (!keepShown && !reuse && artworkPending) || (image && shown !== image) ? "" : undefined,
@@ -395,11 +444,16 @@
 		defer(persistLoadedAvatars);
 	}
 
-	function PluginIcon({ plugin, isDark, eager = false, preferPreview = false, composer = false, artwork, artworkPending, presentation, preparedIcon, catalog = false }) {
+	function PluginIcon({ plugin, isDark, eager = false, preferPreview = false, composer = false, artwork, artworkPending, presentation, preparedIcon, catalog = false, displayedIcons, listing = false }) {
 		const candidates = useMemo(() => catalog ? [] : getPluginIconCandidates(plugin, isDark, composer), [plugin, isDark, composer, catalog]);
-		if (catalog) return h(CatalogPluginIcon, {
-			key: catalogIconIdentity(plugin), plugin: plugin || {}, artwork, artworkPending, presentation, preparedIcon, eager, isDark,
-		});
+		if (catalog) {
+			const key = catalogIconIdentity(plugin);
+			const display = catalogIconDisplay(displayedIcons, key);
+			if (display && !listing) return h(SharedCatalogIcon, { key, display, plugin, artwork, eager, isDark });
+			return h(CatalogPluginIcon, {
+				key, plugin: plugin || {}, artwork, artworkPending, presentation, preparedIcon, eager, isDark, publish: display?.publish,
+			});
+		}
 		const first = candidates[0];
 		if (!first) return h(PluginIconFallback, { plugin, isDark, eager });
 		const preview = plugin?.icons?.previews?.[first];

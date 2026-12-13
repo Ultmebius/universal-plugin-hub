@@ -1,6 +1,7 @@
 import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawn, execFileSync } from 'node:child_process'
+import childProcess, { spawn, execFileSync } from 'node:child_process'
+import { syncBuiltinESMExports } from 'node:module'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import {
@@ -141,6 +142,62 @@ function createGitHttpServer(bareMap, { onUploadPack } = {}) {
   })
   return server
 }
+
+test('marketplace clone and pull write files beyond the Windows path limit', async () => {
+  const { work } = initWorkRepo('long-paths')
+  git(work, 'config', 'core.longpaths', 'true')
+  const nested = join('fixtures', 'a'.repeat(90), 'b'.repeat(90), 'data.txt')
+  write(join(work, nested), 'first')
+  commitAll(work)
+
+  const id = 'long-paths'
+  const checkout = await market.ensureSourceCloned(id, work)
+  assert.ok(join(checkout, nested).length > 260)
+  assert.equal(readFileSync(join(checkout, nested), 'utf8'), 'first')
+
+  // Existing caches may have long paths explicitly disabled.
+  git(checkout, 'config', 'core.longpaths', 'false')
+  write(join(work, nested), 'updated')
+  commitAll(work, 'update nested file')
+  await market.pullSource(id)
+  assert.equal(readFileSync(join(checkout, nested), 'utf8'), 'updated')
+  assert.equal(git(checkout, 'config', '--local', 'core.longpaths'), 'false')
+})
+
+test('marketplace reports the Git failure before checkout recovery hints', async (t) => {
+  // Replay Git for Windows stderr on every platform, including the trailing advice.
+  const advice = [
+    'fatal: unable to checkout working tree',
+    'warning: Clone succeeded, but checkout failed.',
+    "You can inspect what was checked out with 'git status'",
+    "and retry with 'git restore --source=HEAD :/'",
+  ].join('\r\n')
+  let stderr
+  const gitProcess = t.mock.method(childProcess, 'execFile', (_cmd, _args, _opts, done) => {
+    done(new Error('git failed'), '', stderr)
+  })
+  syncBuiltinESMExports()
+  try {
+    for (const [output, reason] of [
+      [`error: unable to create file fixtures/blobs/17: Filename too long\r\n${advice}`, /路径过长/],
+      [`error: unable to create file ${'a'.repeat(260)}.txt: Invalid argument\n${advice}`, /文件名或路径无效/],
+      [`error: unable to create file ${'b'.repeat(80)}.txt: Permission denied\n${advice}`, /Permission denied/i],
+      [`error: invalid path 'bad:dir'\n${advice}`, /invalid path/i],
+      ['fatal: https://user:secret@example.org/repo.git is not valid', /^(?!.*secret).*not valid/],
+      [advice, /检出/],
+      ["and retry with 'git restore --source=HEAD :/'", /检出/],
+      ['fatal: Authentication failed', /无访问权限/],
+      ['fatal: unable to access remote', /网络连接失败/],
+      ['remote: Repository not found.', /仓库未找到/],
+    ]) {
+      stderr = output
+      await assert.rejects(market.ensureSourceCloned('failed-preview', 'https://example.org/repo.git'), reason)
+    }
+  } finally {
+    gitProcess.mock.restore()
+    syncBuiltinESMExports()
+  }
+})
 
 test('self-referential git-subdir reuses source clone and preserves metadata.version across install, detail reads, and update', async () => {
   const { work, bare } = initWorkRepo('ppt-mirror')

@@ -35,7 +35,7 @@ type Source = string | Record<string, unknown>
 export function resolveMarketplacePluginSource(
   rawSource: Source | undefined,
   pluginRootMeta: unknown,
-  normalizeRemote: (source: Record<string, unknown>) => Source,
+  normalizeRemote: (source: Source) => Source,
 ) {
   if (rawSource && typeof rawSource === 'object') {
     if (rawSource.source !== 'local') return normalizeRemote(rawSource)
@@ -46,7 +46,7 @@ export function resolveMarketplacePluginSource(
   const trimmed = rawSource.trim()
   if (!trimmed || trimmed === '.' || trimmed === './') return './'
   if (trimmed.startsWith('./')) return trimmed
-  if (/^https?:\/\//i.test(trimmed) || /^git@/i.test(trimmed)) return trimmed
+  if (/^https?:\/\//i.test(trimmed) || /^git@/i.test(trimmed)) return normalizeRemote(trimmed)
   if (trimmed.startsWith('/') || trimmed.includes('..') || /^[a-z]:/i.test(trimmed)) return null
   const rawBase = typeof pluginRootMeta === 'string' ? pluginRootMeta.trim() : ''
   if (rawBase && (rawBase.includes('..') || rawBase.startsWith('/') || /^[a-z]:/i.test(rawBase))) return null
@@ -69,12 +69,18 @@ export function mergeManifestWithRow(manifest: Metadata | null, row?: Metadata) 
   return Object.keys(base).length > 0 ? base : null
 }
 
+// Preserve the normal fallback for display without treating it as an author's title.
+export const GENERATED_DISPLAY_NAME = Symbol('generated display name')
+function titleMetadata(name?: string, displayName?: string) {
+  return displayName ? { displayName } : { displayName: formatDisplayName(name), [GENERATED_DISPLAY_NAME]: true }
+}
+
 function packageMetadata(raw: Metadata) {
   const claude = raw['claude-plugin']
   if (claude) return { ...claude, version: normalizeVersion(claude.version) || normalizeVersion(raw.version) }
   return {
     name: raw.name,
-    displayName: raw.displayName || formatDisplayName(raw.name),
+    ...titleMetadata(raw.name, raw.displayName),
     description: raw.description,
     version: normalizeVersion(raw.version),
     author: raw.author,
@@ -86,7 +92,7 @@ function packageMetadata(raw: Metadata) {
 function marketplaceMetadata(raw: Metadata, matched: Metadata) {
   return {
     name: matched.name || raw.name,
-    displayName: matched.displayName || formatDisplayName(matched.name || raw.name),
+    ...titleMetadata(matched.name || raw.name, matched.displayName),
     description: matched.description || raw.metadata?.description || '',
     version: normalizeVersion(matched.version)
       || normalizeVersion(matched.interface?.version)

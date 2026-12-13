@@ -6,6 +6,7 @@
  *   market/<sourceId>/  — per-source git clone cache
  *   installed/<name>/   — installed plugin copies
  */
+import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, statSync, lstatSync, rmSync, rmdirSync, unlinkSync, readdirSync } from 'node:fs'
@@ -376,8 +377,13 @@ export function writeState(state) {
   const seq = (STATE_TMP_SEQ = (STATE_TMP_SEQ + 1) & 0xffffff).toString(36)
   const tmp = join(dirname(file), `.state.${process.pid}.${Date.now().toString(36)}.${seq}.tmp`)
   const snapshot = structuredClone(state)
-  writeFileSync(tmp, JSON.stringify(snapshot, null, 2), 'utf8')
-  renameSync(tmp, file)
+  try {
+    writeFileSync(tmp, JSON.stringify(snapshot, null, 2), 'utf8')
+    renameSync(tmp, file)
+  } catch (error) {
+    try { rmSync(tmp, { force: true }) } catch {}
+    throw error
+  }
   STATE_REVISION += 1
   STATE_CACHE = snapshot
   STATE_CACHE_PATH = file
@@ -460,7 +466,10 @@ export function sourceIdFromGitUrl(url) {
   const norm = normalizeGitRepoUrl(url)
   if (norm.toLowerCase().replace(/^http:/, 'https:') === ANTHROPIC_MARKETPLACE_URL) return 'anthropic'
   const repo = parseGitUrl(norm)
-  return slugify(repo ? `${repo.owner}-${repo.repo}` : norm)
+  const id = slugify(repo ? `${repo.owner}-${repo.repo}` : norm)
+  // Git long-path support does not raise the limit on a single filename.
+  if (id.length <= 255) return id
+  return id.slice(0, 100) + '-' + createHash('sha256').update(norm).digest('hex').slice(0, 16)
 }
 
 function formatMarketLabel(name) {

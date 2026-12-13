@@ -1153,6 +1153,13 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
         // so opening a connector's settings reflects the saved configuration
         // instead of silently reverting it to `None` and the manifest URL.
         const installedConnectors = new Map(((findInstalled()?.connectors) || []).map((c) => [c.name, c]))
+        if (installed?.sourceId === sourceId) {
+          for (const connector of installedConnectors.values()) {
+            if (connector.registryOnly && connector.configured && !detail.connectors.some(c => c.name === connector.name)) {
+              detail.connectors.push(connector)
+            }
+          }
+        }
         detail.connectors = detail.connectors.map((c) => ({
           ...c,
           ...(installedConnectors.get(c.name) || {}),

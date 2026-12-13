@@ -19,7 +19,7 @@ import { buildPluginIcons, supportsRemoteIconManifest, touchLru, setLru } from '
 
 import {
   adaptManifest, connectorAuthentication, createPluginDescriptor, formatDisplayName,
-  MARKETPLACE_COMPONENT_KEYS, mergeManifestWithRow, normalizeVersion, resolveMarketplacePluginSource,
+  GENERATED_DISPLAY_NAME, MARKETPLACE_COMPONENT_KEYS, mergeManifestWithRow, normalizeVersion, resolveMarketplacePluginSource,
 } from './ecosystems/plugin.js'
 
 export { formatDisplayName, MARKETPLACE_COMPONENT_KEYS, mergeManifestWithRow, normalizeVersion }
@@ -280,6 +280,9 @@ function normalizeRow(row, sourceId, dir, { skipIcons = false, compactCatalog = 
   const source = resolveMarketplacePluginSource(row.source, pluginRootMeta, normalizeRemotePluginSource)
   if (source === null) return null
   const artworkDir = skipIcons ? null : exactArtworkDirectory(dir, source)
+  const staleCheckout = compactCatalog && !artworkDir && (
+    !!dir || Boolean(source?.sha && source.url && existsSync(remoteCheckoutDir(source.url, source.ref)))
+  )
 
   return {
     id: `${sourceId}/${cleanName}`,
@@ -300,7 +303,7 @@ function normalizeRow(row, sourceId, dir, { skipIcons = false, compactCatalog = 
     ...(row.strict !== undefined ? { strict: row.strict } : {}),
     ...Object.fromEntries(MARKETPLACE_COMPONENT_KEYS.filter((k) => row[k] !== undefined).map((k) => [k, row[k]])),
     // Keep the inputs to the on-demand lookup on the row without sending them in JSON.
-    ...(compactCatalog ? { iconsDeferred: true, [CATALOG_ICON_INPUT]: { metadata: row, dir: artworkDir, staleCheckout: !!dir && !artworkDir } }
+    ...(compactCatalog ? { iconsDeferred: true, [CATALOG_ICON_INPUT]: { metadata: row, dir: artworkDir, staleCheckout } }
       : skipIcons ? {} : { icons: buildPluginIcons(row, { sourceId, name: cleanName, dir: artworkDir, source, marketplace: true }) }),
   }
 }
@@ -389,14 +392,19 @@ export function readMarketplaceIconRows(sourceId, names) {
 }
 
 function resolveCaseAEntryDir(sourceId, cache, r, pluginRootMeta, resolveOwnCheckout) {
+  if (!r || typeof r !== 'object' || Array.isArray(r)) return { source: null, dir: null }
+  if (typeof r.name === 'string' && !VALID_PLUGIN_NAME.test(r.name)) return { source: null, dir: null }
   const source = resolveMarketplacePluginSource(r.source, pluginRootMeta, normalizeRemotePluginSource)
   let dir = null
   if (typeof source === 'string' && source.startsWith('./')) {
     try { dir = pluginPath(cache, source) } catch { return { source: null, dir: null } }
   }
   if (source && typeof source === 'object' && r.name) {
-    const own = resolveOwnCheckout ? resolveOwnCheckout(source) : sourceRepositoryDir(cache, source)
-    dir = own || pluginContentDir(sourceId, r.name, source, false, { skipOwnCheckout: cache === sourceCacheDir(sourceId) })
+    if (typeof r.name !== 'string') return { source: null, dir: null }
+    try {
+      const own = resolveOwnCheckout ? resolveOwnCheckout(source) : sourceRepositoryDir(cache, source)
+      dir = own || pluginContentDir(sourceId, r.name, source, false, { skipOwnCheckout: cache === sourceCacheDir(sourceId) })
+    } catch { return { source: null, dir: null } }
   }
   return { source, dir }
 }
@@ -733,7 +741,7 @@ function validSkillPaths(dir, paths) {
 
 function resolveSkillVariant(row, siblings, dir) {
   if (!dir || !siblings || siblings.length < 2 || !existsSync(dir) ||
-      !siblings.some(other => other.name !== row.name) || !siblings.some(declaredPaths)) return null
+      !siblings.some(other => other.name !== row.name)) return null
   const declared = declaredPaths(row)
   return declared ? validSkillPaths(dir, declared) : {paths:null, missing:0}
 }
@@ -785,6 +793,20 @@ export function parseMarketplaceFromDisk(sourceId, cache, names, options = {}) {
             if (variant) {
               row[SKILL_VARIANT] = variant
               row.skillVariant = true
+              // An alias identifies the entry. Only an explicit title overrides the shared brand.
+              const brand = manifest?.[GENERATED_DISPLAY_NAME] ? undefined : manifest?.displayName
+              const title = [r.displayName, r.interface?.displayName, r.meta?.title, brand]
+                .find(value => typeof value === 'string' && value.trim())
+              if (title) {
+                // The ID-based fallback in normalizeRow must not replace an installed title.
+                variant.displayName = title.trim()
+                row.displayName = variant.displayName
+              }
+              if (!r.description && !r.interface?.shortDescription && typeof r.meta?.description === 'string') {
+                row.description = r.meta.description
+              }
+              const summary = r.shortDescription || r.interface?.shortDescription || r.meta?.description
+              if (typeof summary === 'string' && summary.trim()) row.shortDescription = summary.trim()
               if (variant.missing) row.description += '\n\n' + variant.missing + ' 个技能路径无效，已忽略。'
             }
             return row
@@ -912,7 +934,14 @@ export function pluginContentDir(sourceId, pluginName, source, preferInstalled =
     if (typeof remoteSrc.url === 'string' && remoteSrc.url) {
       const ownDir = !skipOwnCheckout && sourceRepositoryDir(sourceCacheDir(sourceId), remoteSrc)
       if (ownDir) return ownDir
-      const checkout = remoteCheckoutDir(remoteSrc.url, remoteSrc.ref)
+      const checkout = remoteCheckoutDir(remoteSrc.url, remoteSrc.ref, remoteSrc.sha)
+      if (remoteSrc.sha) {
+        // Older Hub versions stored pins in the unpinned cache. Reuse only
+        // an exact match, never the metadata of a different revision.
+        const pinned = { ...remoteSrc, ref: undefined }
+        return sourceRepositoryDir(checkout, pinned)
+          || sourceRepositoryDir(remoteCheckoutDir(remoteSrc.url, remoteSrc.ref), pinned)
+      }
       const dir = remoteSrc.path ? pluginPath(checkout, remoteSrc.path) : checkout
       return existsSync(dir) ? dir : null
     }
@@ -922,6 +951,10 @@ export function pluginContentDir(sourceId, pluginName, source, preferInstalled =
   const fallback = sourceCacheDir(sourceId)
   return existsSync(fallback) ? fallback : null
 }
+
+// Keep MCP provenance through shallow marketplace merges, outside JSON.
+const INVALID_PLUGIN_MANIFEST = Symbol('invalid plugin manifest')
+const CODEX_MCP_OVERLAY = Symbol('Codex MCP overlay')
 
 /** Read plugin metadata with Claude/portable precedence and Codex overlay merge. */
 export function readPluginManifest(dir, includeParent = true) {
@@ -944,11 +977,13 @@ export function readPluginManifest(dir, includeParent = true) {
     join(dir, '..', 'manifest.json')] : []),
   ]
 
+  let brokenManifest = false
   for (const p of candidates) {
     if (existsSync(p)) {
       try {
         const raw = JSON.parse(readFileSync(p, 'utf8'))
-        return adaptManifest(raw, {
+        let overlayServers
+        const manifest = adaptManifest(raw, {
           isPackage: p.endsWith('package.json'),
           matches: (name) => name === basename(dir) || name === basename(join(dir, '..')),
           readPackageVersion: () => readPackageVersion(manifestRootDir(p)),
@@ -958,14 +993,22 @@ export function readPluginManifest(dir, includeParent = true) {
             if (!existsSync(codexPath)) return
             try {
               const overlay = JSON.parse(readFileSync(codexPath, 'utf8'))
-              if (overlay && typeof overlay === 'object') return overlay
+              if (overlay && typeof overlay === 'object') {
+                if (raw.mcpServers === undefined) overlayServers = overlay.mcpServers
+                return overlay
+              }
             } catch {}
           },
         })
-      } catch {}
+        if (brokenManifest) manifest[INVALID_PLUGIN_MANIFEST] = true
+        if (overlayServers !== undefined) manifest[CODEX_MCP_OVERLAY] = overlayServers
+        return manifest
+      } catch {
+        if (p === candidates[0] || p === join(dir, '.codex-plugin', 'plugin.json')) brokenManifest = true
+      }
     }
   }
-  return null
+  return brokenManifest ? { [INVALID_PLUGIN_MANIFEST]: true } : null
 }
 
 function scanCommandDirectory(cmdRoot, seenFiles, addCommandEntry, prefix = '') {
@@ -1791,17 +1834,17 @@ function extractConnectorDict(mcp) {
   return Object.keys(direct).length > 0 ? direct : null
 }
 
-function loadMcpEntry(entry, dir, add, seenFiles, registry) {
-  if (!entry) return
+function loadMcpEntry(entry, dir, add, files, registry, invalid) {
+  if (entry === undefined) return
   if (typeof entry === 'string') {
     const resolved = resolvePluginSpecPath(dir, entry)
-    if (!resolved || !existsSync(resolved)) return
+    if (!resolved) return invalid()
     const key = resolve(resolved)
-    if (seenFiles.has(key)) return
-    seenFiles.add(key)
     try {
-      entry = JSON.parse(readFileSync(resolved, 'utf8'))
-    } catch { return }
+      // A later reference to the same file still participates in precedence.
+      if (!files.has(key)) files.set(key, JSON.parse(readFileSync(resolved, 'utf8')))
+      entry = files.get(key)
+    } catch { return invalid() }
     // An MCP Registry document describes one server. repository.url is
     // project metadata, not a dictionary entry named "repository".
     if (basename(resolved).toLowerCase() === 'server.json' && entry &&
@@ -1819,30 +1862,96 @@ function loadMcpEntry(entry, dir, add, seenFiles, registry) {
         }
       }
       entry = resolveMcpDict(entry)
+      if (!entry) return
     }
   } else if (Array.isArray(entry)) {
-    for (const item of entry) loadMcpEntry(item, dir, add, seenFiles, registry)
+    for (const item of entry) loadMcpEntry(item, dir, add, files, registry, invalid)
     return
   }
-  for (const [name, cfg] of Object.entries(extractConnectorDict(entry) || {})) {
-    if (cfg && typeof cfg === 'object' && !Array.isArray(cfg)) add(name, cfg)
+  const dict = extractConnectorDict(entry)
+  if (!dict || Array.isArray(dict)) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || Object.keys(entry).some(k => k !== '$schema')) invalid()
+    return
+  }
+  for (const [name, cfg] of Object.entries(dict)) {
+    if (!name.trim() || !cfg || typeof cfg !== 'object' || Array.isArray(cfg) ||
+        ![cfg.url, cfg.command].some(v => typeof v === 'string' && v.trim())) {
+      invalid()
+      continue
+    }
+    add(name, cfg)
   }
 }
 
 /** Connector-ish entries: .mcp.json, mcp.json, server.json, or plugin.json "mcpServers" / "connectors". */
-export function listConnectors(dir, manifest = readPluginManifest(dir), authentication) {
+export function listConnectors(dir, manifest = readPluginManifest(dir), authentication, keepConfigured) {
   const connectors = []
-  const seen = new Set()
-  const seenFiles = new Set()
+  const files = new Map()
   const registry = []
+  const selected = new Map()
+  const legacy = new Map()
+  const invalid = () => { connectors.warning = 'MCP 配置无效或文件缺失，请检查插件的连接器声明。' }
+  if (manifest?.[INVALID_PLUGIN_MANIFEST]) {
+    invalid()
+    return connectors
+  }
+  function read(entry, target, onError = invalid) {
+    loadMcpEntry(entry, dir, (name, cfg) => target.set(name, cfg), files, registry, onError)
+  }
+  function file(path, target, onError) {
+    if (existsSync(join(dir, path))) read('./' + path, target, onError)
+  }
+
+  // Claude loads the root file first. A Codex manifest with an explicit
+  // server map or path replaces its default file instead.
+  const codexOnly = existsSync(join(dir, '.codex-plugin', 'plugin.json')) &&
+    !existsSync(join(dir, '.claude-plugin', 'plugin.json')) && !isPortableRootManifest(dir)
+  const root = new Map()
+  if (!codexOnly || manifest?.mcpServers === undefined) {
+    file('.mcp.json', root)
+    for (const [name, cfg] of root) selected.set(name, cfg)
+  } else if (keepConfigured) file('.mcp.json', root, () => {})
+
+  if (manifest) {
+    if (root.size && manifest[CODEX_MCP_OVERLAY] !== undefined && manifest[CODEX_MCP_OVERLAY] === manifest.mcpServers) {
+      if (keepConfigured) read(manifest.mcpServers, legacy, () => {})
+    } else {
+      read(manifest.mcpServers, selected)
+    }
+    read(manifest.servers, selected)
+    if (manifest.mcp && typeof manifest.mcp === 'object') read(manifest.mcp, selected)
+    if (Array.isArray(manifest.connectors)) {
+      for (const c of manifest.connectors) {
+        const name = typeof c === 'string' ? c : c?.name
+        if (name) selected.set(name, typeof c === 'object' ? c : {})
+      }
+    }
+  }
+  const portable = new Map()
+  const usePortable = !selected.size && !connectors.warning
+  if (usePortable || keepConfigured) file('mcp.json', portable, usePortable ? invalid : () => {})
+  if (usePortable) for (const [name, cfg] of portable) selected.set(name, cfg)
+
+  // Ordinary server dictionaries are explicit definitions. Registry remotes
+  // are only discovery metadata and never supplement an explicit configuration.
+  const other = new Map()
+  file('server.json', other)
+  file('mcp-servers.json', other)
+  for (const [name, cfg] of other) if (!selected.has(name)) selected.set(name, cfg)
+  const useRegistry = !selected.size && !connectors.warning
+  // Reconstruct pre-upgrade names before filtering (including numbered
+  // remotes). Never let an unused earlier candidate renumber a saved one.
+  for (const source of [root, portable, other, selected]) {
+    for (const [name, cfg] of source) if (!legacy.has(name)) legacy.set(name, cfg)
+  }
   const add = (name, cfg, registryOnly = false) => {
-    if (seen.has(name)) return
-    seen.add(name)
     authentication?.set(name, connectorAuthentication(cfg))
     connectors.push({
       name,
       ...(registryOnly ? {registryOnly: true} : {}),
       type: connectorTransport(cfg.type, cfg.url, cfg.command),
+      ...(cfg.type === 'sse' || cfg.transport === 'sse' ? { declaredTransport: 'sse' } : {}),
+      ...(cfg.oauth === 'custom' || cfg.oauth === 'auto_register' ? { oauth: cfg.oauth } : {}),
       url: cfg.url || null,
       command: cfg.command || null,
       args: Array.isArray(cfg.args) ? cfg.args : [],
@@ -1852,29 +1961,15 @@ export function listConnectors(dir, manifest = readPluginManifest(dir), authenti
     })
   }
 
-  for (const mcpFile of ['.mcp.json', 'mcp.json', 'server.json', 'mcp-servers.json']) {
-    const mcpPath = join(dir, mcpFile)
-    if (existsSync(mcpPath)) {
-      loadMcpEntry(`./${mcpFile}`, dir, add, seenFiles, registry)
+  for (const [name, cfg] of selected) add(name, cfg)
+  if (keepConfigured) {
+    for (const [name, cfg] of legacy) {
+      if (!selected.has(name) && keepConfigured(name)) add(name, cfg, true)
     }
   }
-
-  if (manifest) {
-    loadMcpEntry(manifest.mcpServers, dir, add, seenFiles, registry)
-    loadMcpEntry(manifest.servers, dir, add, seenFiles, registry)
-    if (manifest.mcp && typeof manifest.mcp === 'object') {
-      loadMcpEntry(manifest.mcp.mcpServers || manifest.mcp, dir, add, seenFiles, registry)
-    }
-    if (Array.isArray(manifest.connectors)) {
-      for (const c of manifest.connectors) {
-        const name = typeof c === 'string' ? c : c?.name
-        if (name) add(name, typeof c === 'object' ? c : {})
-      }
-    }
-  }
-  // Explicit plugin definitions win, even if they use a different name.
-  if (registry.length) {
-    const urls = new Set(connectors.flatMap(c => {
+  if (registry.length && (useRegistry || keepConfigured)) {
+    const seen = new Set(legacy.keys())
+    const urls = new Set([...legacy.values()].flatMap(c => {
       try { return c.url ? [new URL(c.url).href] : [] } catch { return [] }
     }))
     for (const remote of registry.sort((a,b) => a.url.localeCompare(b.url))) {
@@ -1882,7 +1977,8 @@ export function listConnectors(dir, manifest = readPluginManifest(dir), authenti
       urls.add(remote.url)
       let name = remote.name
       for (let n = 2; seen.has(name); n++) name = remote.name + '-' + n
-      add(name, remote, true)
+      seen.add(name)
+      if (useRegistry || keepConfigured(name)) add(name, remote, true)
     }
   }
   return connectors
@@ -1968,6 +2064,7 @@ export function describePlugin(dir, {
   source = rowFallback?.source ?? './',
   dataDir,
   manifest = readPluginManifest(dir),
+  readConnectors = listConnectors,
 } = {}) {
   const variant = rowFallback?.[SKILL_VARIANT]
   const effective = mergeManifestWithRow(manifest, rowFallback) || (variant ? {} : null)
@@ -1987,7 +2084,7 @@ export function describePlugin(dir, {
     skills: (commands) => listSkills(dir, effective, commands, variant?.paths),
     agents: () => listAgents(dir, effective),
     prompts: () => listPrompts(dir, effective),
-    connectors: (auth) => listConnectors(dir, effective, auth),
+    connectors: (auth) => readConnectors(dir, effective, auth),
     hooks: () => listHooks(dir, effective),
     lspServers: () => listLspServers(dir, effective ?? {}),
   })
@@ -2000,11 +2097,12 @@ export function pluginDetail(sourceId, pluginName, source, rowFallback) {
   // Installed variants carry their own manifest and projection. A catalog
   // refresh alone must not change what an already installed copy advertises.
   const variant = rowFallback?.[SKILL_VARIANT]
+  const entryTitle = variant?.displayName
   if (variant && dir === installedDir(pluginName)) rowFallback = undefined
   const plugin = describePlugin(dir, { sourceId, pluginName, source, rowFallback })
   const { name, displayName, description, author, version, icons, skills, prompts, hooks, lspServers } = plugin
   return {
-    name, displayName, description, author, version, icons, skills,
+    name, displayName: entryTitle || displayName, description, author, version, icons, skills,
     agents: plugin.agents.map((a) => ({
       file: a.file,
       name: a.name,
@@ -2018,6 +2116,7 @@ export function pluginDetail(sourceId, pluginName, source, rowFallback) {
       ...c,
       ...resolveConnectorDisplay(c, dir, plugin.dataDir),
     })),
+    ...(plugin.connectors.warning ? { connectorWarning: plugin.connectors.warning } : {}),
     hooks,
     lspServers: !lspServers.length && rowFallback ? listLspServers(rowFallback) : lspServers,
   }

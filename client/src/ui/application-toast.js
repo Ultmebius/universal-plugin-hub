@@ -72,7 +72,10 @@
 			clearMcpToolsCache((key) => key.startsWith(`${name}::`));
 			if (result.plugin) patchPluginInState?.(result.plugin);
 			await refreshState({ quiet: true });
-			void showApplicationToast(showToast, result, "更新完成", `${(result.skills || []).length} 个技能已实时重新就绪并生效。`);
+			const summary = result.plugin?.enabled === false
+				? "插件已更新，仍处于关闭状态。"
+				: `${(result.skills || []).length} 个技能已实时重新就绪并生效。`;
+			void showApplicationToast(showToast, result, "更新完成", summary);
 		} catch (error) {
 			showToast("更新失败", error.message, { restart: false });
 		}

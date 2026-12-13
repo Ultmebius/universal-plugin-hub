@@ -356,7 +356,10 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			clearMcpToolsCache((key) => key.startsWith(`${name}::`));
 			if (result.plugin) patchPluginInState?.(result.plugin);
 			await refreshState({ quiet: true });
-			void showApplicationToast(showToast, result, "更新完成", `${(result.skills || []).length} 个技能已实时重新就绪并生效。`);
+			const summary = result.plugin?.enabled === false
+				? "插件已更新，仍处于关闭状态。"
+				: `${(result.skills || []).length} 个技能已实时重新就绪并生效。`;
+			void showApplicationToast(showToast, result, "更新完成", summary);
 		} catch (error) {
 			showToast("更新失败", error.message, { restart: false });
 		}
@@ -5972,7 +5975,42 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		].filter(isCatalogImageSource))];
 	}
 
-	function CatalogPluginIcon({ plugin, artwork, artworkPending, presentation, preparedIcon, eager, isDark }) {
+	// Keep the last painted source across navigation. Only the open preview,
+	// detail or install dialog subscribes, never the grid or its other cards.
+	function catalogIconDisplay(displays, key) {
+		if (!displays) return;
+		if (displays.has(key)) return displays.get(key);
+		let current, listeners;
+		const display = {
+			read: () => current,
+			subscribe(listener) {
+				(listeners ??= new Set()).add(listener);
+				return () => listeners.delete(listener);
+			},
+			publish(src) {
+				if (current === src) return;
+				current = src;
+				listeners?.forEach(listener => listener());
+			},
+		};
+		displays.set(key, display);
+		return display;
+	}
+
+	function SharedCatalogIcon({ display, ...props }) {
+		const src = React.useSyncExternalStore(display.subscribe, display.read);
+		// On a theme change the card publishes in this same layout pass.
+		// Avoid mounting a competing image before that commit finishes.
+		const [checked, setChecked] = useState(null);
+		useLayoutEffect(() => {
+			if (src === undefined) setChecked(display);
+		}, [display, src]);
+		if (src === undefined && checked !== display) return null;
+		// null is a deliberate badge. Only undefined needs normal discovery.
+		return h(CatalogPluginIcon, { ...props, key: src, preparedIcon: src });
+	}
+
+	function CatalogPluginIcon({ plugin, artwork, artworkPending, presentation, preparedIcon, eager, isDark, publish }) {
 		const [shown, setShown] = useState(null);
 		const [failures, setFailures] = useState(null);
 		// Preserve a painted listing until its identity, theme or explicit
@@ -5984,17 +6022,27 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		const sameCatalog = presentation?.catalogKey && previous?.visit.catalogKey === presentation.catalogKey;
 		const reuse = previous && (presentation === null || previous.visit === presentation || (sameCatalog && shown));
 		const candidates = reuse ? previous.candidates : fresh;
-		useLayoutEffect(() => {
-			if (presentation) committed.current = { visit: presentation, candidates };
-		}, [presentation, candidates]);
 		const failureScope = presentation || previous?.visit;
 		const failed = failures?.scope === failureScope ? failures?.urls : null;
 		const image = candidates.find(src => !failed?.has(src));
+		const request = useMemo(() => ({ active: true, scope: failureScope }), [image]);
+		useLayoutEffect(() => {
+			if (presentation) committed.current = { visit: presentation, candidates };
+			// The same DOM image can still be decoding across a refresh.
+			// Its eventual failure belongs to the visit that still uses it.
+			request.scope = failureScope;
+		}, [presentation, candidates, request, failureScope]);
+		useLayoutEffect(() => {
+			request.active = true;
+			return () => { request.active = false; };
+		}, [request]);
 		const rejectImage = (img, src, pending) => {
+			if (!request.active) return;
 			img.setAttribute("data-failed", "");
+			const { scope } = request;
 			if (pending) setFailures(last => {
-				const urls = last?.scope === failureScope ? last?.urls : null;
-				return urls?.has(src) ? last : { scope: failureScope, urls: new Set([...(urls || []), src]) };
+				const urls = last?.scope === scope ? last?.urls : null;
+				return urls?.has(src) ? last : { scope, urls: new Set([...(urls || []), src]) };
 			});
 		};
 		const renderImage = (src, pending) => h("img", {
@@ -6010,7 +6058,7 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		});
 		function finishImage(img, src, pending) {
 			decodeArtwork(img, () => {
-				if (pending && shown !== src) setShown(src);
+				if (request.active && pending && shown !== src) setShown(src);
 			}, () => rejectImage(img, src, pending));
 		}
 		const keepShown = shown && (artworkPending || candidates.length);
@@ -6018,6 +6066,10 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		// mounted image fires load. Both layers reference the same resource.
 		const immediate = (preparedIcon && image === preparedIcon) || eager || image?.startsWith("data:image/");
 		const underlay = keepShown ? shown : (immediate ? image : null);
+		// Before the first paint, share the pending candidate too, so a
+		// preview cannot restart from a URL the listing has already rejected.
+		const displayed = underlay || image || (artworkPending ? undefined : null);
+		useLayoutEffect(() => { publish?.(displayed); }, [publish, displayed]);
 		return h("span", { className: "cpm-card-icon cpm-market-artwork", "aria-hidden": true,
 			"data-cpm-icon-theme": isDark ? "dark" : "light",
 			"data-cpm-icon-pending": (!keepShown && !reuse && artworkPending) || (image && shown !== image) ? "" : undefined,
@@ -6211,11 +6263,16 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		defer(persistLoadedAvatars);
 	}
 
-	function PluginIcon({ plugin, isDark, eager = false, preferPreview = false, composer = false, artwork, artworkPending, presentation, preparedIcon, catalog = false }) {
+	function PluginIcon({ plugin, isDark, eager = false, preferPreview = false, composer = false, artwork, artworkPending, presentation, preparedIcon, catalog = false, displayedIcons, listing = false }) {
 		const candidates = useMemo(() => catalog ? [] : getPluginIconCandidates(plugin, isDark, composer), [plugin, isDark, composer, catalog]);
-		if (catalog) return h(CatalogPluginIcon, {
-			key: catalogIconIdentity(plugin), plugin: plugin || {}, artwork, artworkPending, presentation, preparedIcon, eager, isDark,
-		});
+		if (catalog) {
+			const key = catalogIconIdentity(plugin);
+			const display = catalogIconDisplay(displayedIcons, key);
+			if (display && !listing) return h(SharedCatalogIcon, { key, display, plugin, artwork, eager, isDark });
+			return h(CatalogPluginIcon, {
+				key, plugin: plugin || {}, artwork, artworkPending, presentation, preparedIcon, eager, isDark, publish: display?.publish,
+			});
+		}
 		const first = candidates[0];
 		if (!first) return h(PluginIconFallback, { plugin, isDark, eager });
 		const preview = plugin?.icons?.previews?.[first];
@@ -6678,6 +6735,7 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		artworkPending,
 		presentation,
 		preparedIcon,
+		displayedIcons,
 		paged = false,
 		catalog = false,
 	}) {
@@ -6689,7 +6747,7 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 			onMouseLeave: onMouseLeave ? (event) => onMouseLeave(event, plugin) : undefined,
 			onClick: onClick ? (event) => onClick(event, plugin) : undefined,
 		},
-			h(PluginIcon, { plugin: iconPlugin, artwork, artworkPending, presentation, preparedIcon, catalog, isDark, eager: eagerIcon, preferPreview: true }),
+			h(PluginIcon, { plugin: iconPlugin, artwork, artworkPending, presentation, preparedIcon, displayedIcons, listing: true, catalog, isDark, eager: eagerIcon, preferPreview: true }),
 			h(action ? "button" : "div", { className: "cpm-card-body" + (action ? " cpm-card-open" : ""), type: action ? "button" : undefined,
 			onClick: action ? (event) => { event.stopPropagation(); onClick?.(event, plugin); } : undefined },
 				h("div", { className: "cpm-card-name" },
@@ -8994,7 +9052,7 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 	}
 
 	// ────────────────────────────── Floating Plugin Preview Popover ──────────────────────────────
-	function PluginPreviewPopover({ preview, iconPlugin, artwork, catalog, isDark, session }) {
+	function PluginPreviewPopover({ preview, iconPlugin, artwork, displayedIcons, catalog, isDark, session }) {
 		if (!preview || !preview.plugin || !preview.rect) return null;
 		const p = preview.plugin;
 
@@ -9007,7 +9065,7 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 			className: "cpm-preview-popover",
 		},
 			h("div", { className: "cpm-preview-header" },
-				h(PluginIcon, { plugin: iconPlugin || p, artwork, catalog, isDark, preferPreview: true }),
+				h(PluginIcon, { plugin: iconPlugin || p, artwork, displayedIcons, catalog, isDark, preferPreview: true }),
 				h("div", { className: "cpm-preview-header-info" },
 					h("div", { className: "cpm-preview-title" }, p.displayName || p.name),
 					h("div", { className: "cpm-preview-sub" },
@@ -9903,12 +9961,13 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 				if (res && Array.isArray(res.disabledTools)) {
 					saveMcpToolsCache(key, { tools: currTools, disabledTools: res.disabledTools });
 					setGlobalToolData((prev) => ({ ...prev, [key]: { ...(prev[key] || {}), disabledTools: res.disabledTools } }));
+						if (owner !== "user-mcp") void refreshState({ quiet: true });
 				}
 			} catch (e) {
 				showToast("操作失败", formatHubError(e), { restart: false });
 				loadGlobalTools(owner, connectorName);
 			}
-		}, [globalToolData, loadGlobalTools, showToast]);
+		}, [globalToolData, loadGlobalTools, showToast, refreshState]);
 
 		const [pendingMcpToggles, setPendingMcpToggles] = useState({});
 		const [optimisticMcp, setOptimisticMcp] = useState({});
@@ -9995,11 +10054,12 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 
 			return h("div", {
 				key,
+				...(ownerPlugin ? { role: "group", "aria-label": `${ownerPlugin.displayName || owner} 的 ${name}` } : {}),
 				onClick: onRowClick,
 				style: {
 					display: "flex", flexDirection: "column", padding: "12px 18px",
 					borderTop: first ? "none" : "1px solid var(--cpm-border)",
-					cursor: canEdit ? undefined : "pointer",
+					cursor: onRowClick ? "pointer" : undefined,
 				},
 			},
 				h("div", { style: { display: "flex", alignItems: "center", gap: 10 } },
@@ -10010,7 +10070,6 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 					// row exactly like the gear and the switch.
 					ownerPlugin && h("span", {
 						className: "cpm-connector-owner-icon",
-						title: ownerPlugin.displayName || ownerPlugin.name || owner,
 					}, h(PluginIcon, { plugin: ownerPlugin, isDark, eager: true, preferPreview: true })),
 					// Baseline alignment, not center: the name is 14px/600 while the
 					// pill and the tool count are 11–11.5px, and centering each box
@@ -10025,8 +10084,8 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 						// instead of the padded box being pushed around as a block.
 						h("span", { style: { display: "inline-flex", alignItems: "center", fontSize: 11, lineHeight: "16px", padding: "2px 8px", borderRadius: 6, background: "var(--cpm-pill-bg)", color: "var(--cpm-text)", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", flexShrink: 0 } }, transport === "stdio" ? "stdio" : "http"),
 						authExpired && h("span", { className: "cpm-mcp-auth-expired" }, "凭证已过期"),
-							enabled && h(McpDiscoveryStatus, { info, expanded: isExpanded,
-								onExpand: () => toggleGlobalExpand(owner, name), onRetry: () => loadGlobalTools(owner, name, true) }),
+						enabled && h(McpDiscoveryStatus, { info, expanded: isExpanded,
+							onExpand: () => toggleGlobalExpand(owner, name), onRetry: () => loadGlobalTools(owner, name, true) }),
 					),
 					h("button", {
 						type: "button",
@@ -10045,7 +10104,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 						onClick: onToggleServer,
 					}),
 				),
-						isExpanded && enabled && info && !info.loading && !info.error && h(McpToolsPanel, {
+				isExpanded && enabled && info && !info.loading && !info.error && h(McpToolsPanel, {
 					loading: info?.loading,
 					error: info?.error,
 					tools: toolsList,
@@ -10057,6 +10116,12 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 				}),
 			);
 		};
+
+		const renderPluginConnection = (r, index) => renderMcpServerRow({
+			owner: r.owner, record: r.record, plugin: r.record,
+			name: r.name, transport: r.type, connected: r.connected, conn: r.conn,
+			canEdit: false, first: index === 0,
+		});
 
 		const refreshMcpView = async () => {
 			setIsRefreshing(true);
@@ -10108,9 +10173,16 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 				const failures = [];
 				outcomes.forEach((outcome, idx) => {
 					if (outcome && !outcome.ok && !outcome.superseded) {
-						failures.push({ name: targets[idx].name, error: outcome.error });
+						const { name, owner } = targets[idx];
+						failures.push({ name: owner === "user-mcp" ? name : `${name}（${owner}）`, error: outcome.error });
 					}
 				});
+				// The pre-refresh read predates authentication and tool discovery.
+				// A rejected or recovered probe may change which sources can share a row.
+				if (targets.some(t => t.owner !== "user-mcp")) {
+					await refreshState({ quiet: true, signal: readsRef.current?.signal });
+					if (browseUnmountedRef.current) return;
+				}
 				if (failures.length === 0) {
 					showToast("已刷新", "MCP 工具列表已更新", { restart: false });
 				} else if (failures.length < targets.length) {
@@ -10119,7 +10191,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 					showToast("部分 MCP 刷新失败", `${preview}${suffix} 保留了上次解析结果`, { restart: false });
 				} else {
 					const detailMsg = failures.length === 1 && failures[0].error
-						? failures[0].error
+						? `${failures[0].name} · ${failures[0].error}`
 						: `共 ${failures.length} 个已启用 MCP 刷新失败，已保留旧缓存`;
 					showToast("刷新失败", detailMsg, { restart: false });
 				}
@@ -10150,17 +10222,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 					canEdit: true,
 					first: i === 0,
 				})),
-				pluginRows: groups.plugins.map((r, i) => renderMcpServerRow({
-					owner: r.owner,
-					record: r.record,
-					plugin: r.record,
-					name: r.name,
-					transport: r.type,
-					connected: r.connected,
-					conn: r.conn,
-					canEdit: false,
-					first: i === 0,
-				})),
+				pluginRows: groups.plugins.map(renderPluginConnection),
 			}),
 
 			globalHoveredTool && mcpsOpen && h(McpToolPopover, {
@@ -11643,6 +11705,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 		const preparedIcons = refreshedArtwork === null ? readPreparedCatalogScreen(activeSourceId, isDark) : undefined;
 		const catalogKey = JSON.stringify([activeSourceId, isDark, refreshedArtwork ?? artworkRefresh?.acceptedAt]);
 		const presentation = useMemo(() => ({ catalogKey }), [marketGridOpen, catalogKey]);
+		const displayedIcons = useMemo(() => new Map(), [catalogKey, filter]);
 		const [otherArtwork, setOtherArtwork] = useState(() => new Map());
 		const rememberOtherArtwork = useCallback((id, icons) => {
 			setOtherArtwork(previous => {
@@ -11849,6 +11912,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 				artwork: sourceArtwork?.[plugin.name],
 				artworkPending: wait,
 				presentation: wait ? null : presentation,
+				displayedIcons,
 				preparedIcon,
 				eagerIcon: index < 24,
 				installed: installedNames.has(plugin.name),
@@ -11860,7 +11924,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 				onManage: onMarketManage,
 				onInstall: onMarketInstall,
 			});
-		}) : null, [marketGridOpen, pagedMarket, visible, sourceArtwork, artworkPending, fallbackNames, localReady, presentation, preparedIcons, resolveMarketplaceIcon, installedNames, installingNames, isDark, onMarketHover, onMarketLeave, onMarketOpen, onMarketManage, onMarketInstall]);
+		}) : null, [marketGridOpen, pagedMarket, visible, sourceArtwork, artworkPending, fallbackNames, localReady, presentation, displayedIcons, preparedIcons, resolveMarketplaceIcon, installedNames, installingNames, isDark, onMarketHover, onMarketLeave, onMarketOpen, onMarketManage, onMarketInstall]);
 		const updateInstalledPlugin = async (name) => {
 			const pending = updatingPluginsRef.current;
 			if (pending.has(name)) return;
@@ -12088,7 +12152,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 					enabled: state.plugins.find((r) => r.name === currentDetailPlugin.name)?.enabled !== false,
 				},
 				pluginRecord: state.plugins.find((r) => r.name === currentDetailPlugin.name),
-				iconPlugin: iconFor(currentDetailPlugin), artwork: artworkFor(currentDetailPlugin),
+				iconPlugin: iconFor(currentDetailPlugin), artwork: artworkFor(currentDetailPlugin), displayedIcons,
 				scrollState: view,
 				isDark,
 				installing: Boolean(currentDetailPlugin && isPluginInstalling(currentDetailPlugin.name)),
@@ -12124,7 +12188,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			!mcpsOpen && view.type === "manage" && h(ManagePage, {
 				key: view.pluginName || manageRecord?.name,
 				record: manageRecord || null, state, rows, isDark, refreshState, patchPluginInState, showToast,
-				iconPlugin: iconFor(manageRecord), artwork: artworkFor(manageRecord),
+				iconPlugin: iconFor(manageRecord), artwork: artworkFor(manageRecord), displayedIcons,
 				updating: updatingPlugins.has(view.pluginName), onUpdate: updateInstalledPlugin,
 				containerRef: detailContainerRef,
 				initialTab: view.initialTab, initialConnector: view.initialConnector,
@@ -12156,7 +12220,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 								return h(PluginCard, {
 									key: p.id || `${grp.source.id}/${p.name}`,
 									plugin: p,
-									catalog: true, iconPlugin: iconFor(p), artwork: artworkFor(p),
+									catalog: true, iconPlugin: iconFor(p), artwork: artworkFor(p), displayedIcons,
 									installed: true,
 									isDark,
 							onMouseEnter: (e) => handleCardMouseEnter(p, e.currentTarget, { x: e.clientX, y: e.clientY, buttons: e.buttons }),
@@ -12217,7 +12281,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 
 			hoveredPreview && isBrowse && h(PluginPreviewPopover, {
 				preview: hoveredPreview,
-					iconPlugin: iconFor(hoveredPreview.plugin), artwork: artworkFor(hoveredPreview.plugin),
+					iconPlugin: iconFor(hoveredPreview.plugin), artwork: artworkFor(hoveredPreview.plugin), displayedIcons,
 					catalog: hoveredPreview.plugin.sourceId !== "skills-local",
 				session: pluginHover,
 				isDark,
@@ -12226,7 +12290,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 
 			installFor && h(InstallDialog, {
 				plugin: installFor,
-				iconPlugin: iconFor(installFor), artwork: artworkFor(installFor),
+				iconPlugin: iconFor(installFor), artwork: artworkFor(installFor), displayedIcons,
 				isDark,
 				onBusyChange: (v) => { installDialogBusyRef.current = !!v; },
 				onCancel: () => { if (!installDialogBusyRef.current) setInstallFor(null); },
@@ -12432,7 +12496,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 	}
 
 	// ────────────────────────────── Modern Install Dialog ──────────────────────────────
-	function InstallDialog({ plugin, iconPlugin, artwork, isDark, onCancel, onConfirm, onBusyChange }) {
+	function InstallDialog({ plugin, iconPlugin, artwork, displayedIcons, isDark, onCancel, onConfirm, onBusyChange }) {
 		const [busy, setBusyState] = useState(false);
 		const busyRef = useRef(false);
 		const unmountedRef = useRef(false);
@@ -12468,7 +12532,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 				onClick: (e) => e.stopPropagation(),
 			},
 				h("div", { className: "cpm-install-dialog-header" },
-					h(PluginIcon, { plugin: iconPlugin || plugin, artwork, catalog: !!iconPlugin, isDark }),
+					h(PluginIcon, { plugin: iconPlugin || plugin, artwork, displayedIcons, catalog: !!iconPlugin, isDark }),
 					h("div", { className: "cpm-install-dialog-header-info" },
 						h("div", { id: titleId, className: "cpm-install-dialog-title" }, `安装 ${plugin.displayName || plugin.name}`),
 						plugin.author && h("div", { className: "cpm-install-dialog-sub" }, `by ${plugin.author}`),
@@ -14530,7 +14594,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 	}
 
 	// ────────────────────────────── Detail View ──────────────────────────────
-	function DetailView({ plugin, pluginRecord, iconPlugin, artwork, isDark, installing = false, canDeleteLocal = false, localSourceName = "Local Plugins", onBack, onInstall, onRemove, onDeleteLocal, onManage, onTogglePlugin, showToast, containerRef, scrollState }) {
+	function DetailView({ plugin, pluginRecord, iconPlugin, artwork, displayedIcons, isDark, installing = false, canDeleteLocal = false, localSourceName = "Local Plugins", onBack, onInstall, onRemove, onDeleteLocal, onManage, onTogglePlugin, showToast, containerRef, scrollState }) {
 		const [busy, setBusy] = useState(false);
 		const [confirmRemove, setConfirmRemove] = useState(false);
 		const [confirmDeleteLocal, setConfirmDeleteLocal] = useState(false);
@@ -14629,6 +14693,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 					h("div", { className: "cpm-title-group" },
 						h(PluginIcon, {
 							artwork,
+							displayedIcons,
 							catalog: !!iconPlugin,
 							plugin: iconPlugin || (pluginRecord ? {
 								...pluginRecord,
@@ -14705,6 +14770,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 					}
 				})()),
 				h("div", { className: "cpm-desc" }, h(SmartMarkdown, { text: (plugin.detail && plugin.detail.description) || plugin.description || "" })),
+				plugin.detail?.connectorWarning && h("p", { className: "cpm-skill-warning", role: "alert" }, plugin.detail.connectorWarning),
 
 				// Skills section
 				h(ExpandableSection, {
@@ -15356,7 +15422,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 		return "";
 	}
 
-	function ManagePageContent({ record, state, rows, iconPlugin, artwork, isDark, refreshState, patchPluginInState, showToast, onBack, onClose, initialTab, initialConnector, containerRef, scrollState, updating = false, onUpdate }) {
+	function ManagePageContent({ record, state, rows, iconPlugin, artwork, displayedIcons, isDark, refreshState, patchPluginInState, showToast, onBack, onClose, initialTab, initialConnector, containerRef, scrollState, updating = false, onUpdate }) {
 		const dark = typeof isDark === "boolean" ? isDark : (typeof isDarkMode === "function" ? isDarkMode() : false);
 		const [tab, setTabRaw] = useState(scrollState?.manageTab || initialTab || "skills");
 		const setTab = (next) => { if (scrollState) scrollState.manageTab = next; setTabRaw(next); };
@@ -15700,12 +15766,14 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 							disabledTools: res.disabledTools,
 						},
 					}));
+					// Tool permissions participate in the source group identity.
+					void refreshState({ quiet: true });
 				}
 			} catch (e) {
 				showToast("操作失败", e.message, { restart: false });
 				loadConnectorTools(connectorName);
 			}
-		}, [record?.name, connectorToolsData, loadConnectorTools]);
+		}, [record?.name, connectorToolsData, loadConnectorTools, refreshState, showToast]);
 
 		const sourceRows = rows?.[record.sourceId];
 		const source = state.sources.find((item) => item.id === record.sourceId);
@@ -16084,6 +16152,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 				h("div", { className: "cpm-title-group" },
 					h(PluginIcon, {
 						artwork,
+						displayedIcons,
 						catalog: !!iconPlugin,
 						plugin: iconPlugin || (marketPlugin ? {
 							...marketPlugin,
@@ -16140,6 +16209,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			record.description && h("div", { className: "cpm-section" },
 				h("div", { className: "cpm-section-title" }, "Description"),
 				h("div", { className: "cpm-desc", style: { marginTop: 6 } }, h(SmartMarkdown, { text: record.description })),
+				record.connectorWarning && h("p", { className: "cpm-skill-warning", role: "alert" }, record.connectorWarning),
 			),
 
 			// Capability Tabs

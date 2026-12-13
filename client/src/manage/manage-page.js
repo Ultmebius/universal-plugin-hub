@@ -18,7 +18,7 @@
 		return "";
 	}
 
-	function ManagePageContent({ record, state, rows, iconPlugin, artwork, isDark, refreshState, patchPluginInState, showToast, onBack, onClose, initialTab, initialConnector, containerRef, scrollState, updating = false, onUpdate }) {
+	function ManagePageContent({ record, state, rows, iconPlugin, artwork, displayedIcons, isDark, refreshState, patchPluginInState, showToast, onBack, onClose, initialTab, initialConnector, containerRef, scrollState, updating = false, onUpdate }) {
 		const dark = typeof isDark === "boolean" ? isDark : (typeof isDarkMode === "function" ? isDarkMode() : false);
 		const [tab, setTabRaw] = useState(scrollState?.manageTab || initialTab || "skills");
 		const setTab = (next) => { if (scrollState) scrollState.manageTab = next; setTabRaw(next); };
@@ -362,12 +362,14 @@
 							disabledTools: res.disabledTools,
 						},
 					}));
+					// Tool permissions participate in the source group identity.
+					void refreshState({ quiet: true });
 				}
 			} catch (e) {
 				showToast("操作失败", e.message, { restart: false });
 				loadConnectorTools(connectorName);
 			}
-		}, [record?.name, connectorToolsData, loadConnectorTools]);
+		}, [record?.name, connectorToolsData, loadConnectorTools, refreshState, showToast]);
 
 		const sourceRows = rows?.[record.sourceId];
 		const source = state.sources.find((item) => item.id === record.sourceId);
@@ -746,6 +748,7 @@
 				h("div", { className: "cpm-title-group" },
 					h(PluginIcon, {
 						artwork,
+						displayedIcons,
 						catalog: !!iconPlugin,
 						plugin: iconPlugin || (marketPlugin ? {
 							...marketPlugin,
@@ -802,6 +805,7 @@
 			record.description && h("div", { className: "cpm-section" },
 				h("div", { className: "cpm-section-title" }, "Description"),
 				h("div", { className: "cpm-desc", style: { marginTop: 6 } }, h(SmartMarkdown, { text: record.description })),
+				record.connectorWarning && h("p", { className: "cpm-skill-warning", role: "alert" }, record.connectorWarning),
 			),
 
 			// Capability Tabs

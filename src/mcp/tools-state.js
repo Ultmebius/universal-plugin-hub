@@ -9,7 +9,7 @@ export const MEMORY_TOOLS_CACHE = new Map()
 export const MCP_TOOLS_INFLIGHT = new Map()
 
 /** MCP Tools Cache & State store */
-const MCP_TOOLS_STATE_PATH = () => join(dshHome(), '.mcp-tools-state.json')
+export const MCP_TOOLS_STATE_PATH = () => join(dshHome(), '.mcp-tools-state.json')
 let MCP_TOOLS_STATE_CACHE = null
 
 function cloneMcpToolsEntry(v) {
