@@ -277,6 +277,22 @@ export function getPluginConnectors(dir, manifest, authentication) {
     const saved = state[pluginName + '::' + name]
     return Boolean(saved?.savedConnectorDefinition || saved?.savedConnectorTemplate ||
       saved?.savedOAuthRemoteConfig || getConnectorEntry(pluginName, name))
+  }, function* savedRegistry(base) {
+    state ??= readMcpToolsState()
+    const registrations = readCordisPatch()
+    const prefix = pluginName + '::'
+    const names = new Set(Object.keys(state).filter(key => key.startsWith(prefix)).map(key => key.slice(prefix.length)))
+    for (const block of registrations) {
+      if (Array.isArray(block?.insert)) for (const item of block.insert) names.add(item?.config?.serverName)
+    }
+    for (const name of names) {
+      if (typeof name !== 'string' || !name.startsWith(base + '-') || !/^(?:[2-9]|[1-9]\d+)$/.test(name.slice(base.length + 1))) continue
+      const saved = state[prefix + name]
+      const entry = getConnectorEntry(pluginName, name, registrations)
+      const cfg = remoteConfigFromEntry(entry?.config) || entry?.config || saved?.savedOAuthRemoteConfig ||
+        saved?.savedConnectorTemplate || saved?.savedConnectorDefinition
+      if (cfg?.url) yield { name, type: 'http', url: cfg.url }
+    }
   })
 }
 

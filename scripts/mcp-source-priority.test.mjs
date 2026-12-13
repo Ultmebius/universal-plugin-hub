@@ -196,3 +196,52 @@ test('an active pre-upgrade URL with no saved template is displayed without inhe
   assert.equal(row.url, base)
   assert.deepEqual(row.headers, {})
 })
+
+for (const claude of [true, false]) {
+  test('marketplace field persistence keeps ' + (claude ? 'Claude root' : 'Codex explicit') + ' precedence', async () => {
+    const name = claude ? 'sidecar' : 'codex-only'
+    const dir = sourceCacheDir(name)
+    write(dir, '.claude-plugin/marketplace.json', { name, plugins: [{ name, source: './', skills: ['./skills'] }] })
+    if (claude) write(dir, '.claude-plugin/plugin.json', { name })
+    write(dir, '.mcp.json', { mcpServers: { main: endpoint('root'), extra: endpoint('extra') } })
+    write(dir, '.codex-plugin/plugin.json', { name, mcpServers: { main: endpoint('code') } })
+    const state = readState()
+    state.sources.push({ id: name, name, url: 'offline' })
+    writeState(state)
+    await installPlugin({ sourceId: name, pluginName: name, initialEnabled: false })
+    assert.deepEqual(installedPluginDetail(name).connectors.map(c => c.url),
+      claude ? [base + '?client=root', base + '?client=extra'] : [base + '?client=code'])
+  })
+}
+
+test('a configured numbered registry connector survives an update to the same explicit URL', () => {
+  const name = 'same-url'
+  const dir = installedDir(name)
+  mixed(dir)
+  const state = readState()
+  state.plugins.push({ name, sourceId: 'original', enabled: true })
+  writeState(state)
+  assert.ok(saveConnectorAuth(name, 'exa-2', { url: base, headers: { 'x-source': 'saved' } }).ok)
+  write(dir, 'mcp.json', { mcpServers: { exa: { url: base } } })
+  write(dir, '.claude-plugin/plugin.json', { name, mcpServers: { exa: { url: base } } })
+  const rows = installedPluginDetail(name).connectors
+  assert.deepEqual(rows.map(c => c.name), ['exa', 'exa-2'])
+  assert.equal(rows[1].headers['x-source'], 'saved')
+  assert.deepEqual(listConnectors(dir).map(c => c.name), ['exa'])
+})
+
+test('marketplace preflight retains invalid-only manifest and rejects broken overlays and mixed maps', async t => {
+  const { describePlugin } = await import('../src/parser.js')
+  for (const [key, files] of Object.entries({
+    single: { '.claude-plugin/plugin.json': '{' },
+    sidecar: { '.claude-plugin/plugin.json': { name: 'bad' }, '.codex-plugin/plugin.json': '{' },
+    mixed: { '.mcp.json': { api: endpoint('root') }, '.claude-plugin/plugin.json': { name: 'bad', mcpServers: { api: null, other: endpoint('valid') } } },
+  })) await t.test(key, () => {
+    const dir = join(home, 'bad', key)
+    for (const [path, data] of Object.entries(files)) write(dir, path, data)
+    write(dir, 'mcp.json', { fallback: endpoint('agent') })
+    const rows = describePlugin(dir, { rowFallback: { name: 'bad', source: './' } }).connectors
+    assert.match(rows.warning || '', /MCP/)
+    assert.ok(!rows.some(c => c.name === 'fallback' || c.name === 'api'))
+  })
+})

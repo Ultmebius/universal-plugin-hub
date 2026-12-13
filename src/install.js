@@ -11,7 +11,7 @@ import { installedDir, pluginDataDir, compiledHooksPath, marketRoot, readState, 
 import { ensureSourceCloned, materializePlugin, pullSource, sourceRepositoryDir, normalizeRemotePluginSource, remoteCheckoutDir, pluginPath } from './market.js'
 import { normalizeVersion, describePlugin, readPluginManifest, readPluginShortDescription, formatDisplayName, invalidateParserCaches, invalidateMarketplaceCache, readMarketplace, resolvePluginCommand, compileResolvedHooks } from './parser.js'
 import { marketplaceComponentOverrides } from './ecosystems/plugin.js'
-import { SKILL_VARIANT } from './parser.js'
+import { SKILL_VARIANT, usesCodexManifest } from './parser.js'
 import { cleanupLegacyPresets } from './agents-map.js'
 import { buildPluginIcons } from './icons.js'
 import { invalidateHooksCache } from './hooks.js'
@@ -408,15 +408,13 @@ async function materializeAndRegisterPlugin({ sourceId, pluginName, row, target,
   const keysToPersist = marketplaceComponentOverrides(existingDiskManifest, row)
   const variant = row[SKILL_VARIANT]
   if (keysToPersist.length > 0 || variant) {
-    const manifestDir = join(target, '.claude-plugin')
+    const manifestDir = join(target, usesCodexManifest(target) ? '.codex-plugin' : '.claude-plugin')
     mkdirSync(manifestDir, { recursive: true })
     const manifestPath = join(manifestDir, 'plugin.json')
     let installedManifest = existingDiskManifest && typeof existingDiskManifest === 'object' ? { ...existingDiskManifest } : {}
-    try {
-      if (existsSync(manifestPath)) installedManifest = { ...installedManifest, ...JSON.parse(readFileSync(manifestPath, 'utf8')) }
-    } catch {
-      // ignore malformed existing manifest
-    }
+    // Don't serialize merged metadata into the native manifest. Doing so
+    // promotes a Codex fallback into an explicit Claude declaration.
+    if (existsSync(manifestPath)) installedManifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
     if (!installedManifest.name) installedManifest.name = row.name
     if (!installedManifest.version && row.version) installedManifest.version = row.version
     if (!installedManifest.description && row.description) installedManifest.description = row.description

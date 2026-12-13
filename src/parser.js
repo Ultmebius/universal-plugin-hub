@@ -955,6 +955,12 @@ export function pluginContentDir(sourceId, pluginName, source, preferInstalled =
 // Keep MCP provenance through shallow marketplace merges, outside JSON.
 const INVALID_PLUGIN_MANIFEST = Symbol('invalid plugin manifest')
 const CODEX_MCP_OVERLAY = Symbol('Codex MCP overlay')
+const INVALID_CODEX_OVERLAY = Symbol('invalid Codex overlay')
+
+export function usesCodexManifest(dir) {
+  return existsSync(join(dir, '.codex-plugin', 'plugin.json')) &&
+    !existsSync(join(dir, '.claude-plugin', 'plugin.json')) && !isPortableRootManifest(dir)
+}
 
 /** Read plugin metadata with Claude/portable precedence and Codex overlay merge. */
 export function readPluginManifest(dir, includeParent = true) {
@@ -983,6 +989,7 @@ export function readPluginManifest(dir, includeParent = true) {
       try {
         const raw = JSON.parse(readFileSync(p, 'utf8'))
         let overlayServers
+        let brokenOverlay = false
         const manifest = adaptManifest(raw, {
           isPackage: p.endsWith('package.json'),
           matches: (name) => name === basename(dir) || name === basename(join(dir, '..')),
@@ -993,14 +1000,16 @@ export function readPluginManifest(dir, includeParent = true) {
             if (!existsSync(codexPath)) return
             try {
               const overlay = JSON.parse(readFileSync(codexPath, 'utf8'))
-              if (overlay && typeof overlay === 'object') {
+              if (overlay && typeof overlay === 'object' && !Array.isArray(overlay)) {
                 if (raw.mcpServers === undefined) overlayServers = overlay.mcpServers
                 return overlay
               }
             } catch {}
+            brokenOverlay = true
           },
         })
         if (brokenManifest) manifest[INVALID_PLUGIN_MANIFEST] = true
+        if (brokenOverlay) manifest[INVALID_CODEX_OVERLAY] = true
         if (overlayServers !== undefined) manifest[CODEX_MCP_OVERLAY] = overlayServers
         return manifest
       } catch {
@@ -1823,15 +1832,8 @@ function extractConnectorDict(mcp) {
   if (mcp.mcpServers && typeof mcp.mcpServers === 'object') return mcp.mcpServers
   if (mcp.servers && typeof mcp.servers === 'object') return mcp.servers
   if (mcp.name && (mcp.url || mcp.command || mcp.type)) return { [mcp.name]: mcp }
-  const direct = {}
-  for (const [k, v] of Object.entries(mcp)) {
-    if (v && typeof v === 'object' && !Array.isArray(v)) {
-      if (v.url || v.command || v.type || v.args || v.headers || v.env || v.cwd !== undefined) {
-        direct[k] = v
-      }
-    }
-  }
-  return Object.keys(direct).length > 0 ? direct : null
+  // Validate every entry, including malformed overrides of earlier names.
+  return Object.fromEntries(Object.entries(mcp).filter(([name]) => name !== '$schema'))
 }
 
 function loadMcpEntry(entry, dir, add, files, registry, invalid) {
@@ -1876,7 +1878,7 @@ function loadMcpEntry(entry, dir, add, files, registry, invalid) {
   for (const [name, cfg] of Object.entries(dict)) {
     if (!name.trim() || !cfg || typeof cfg !== 'object' || Array.isArray(cfg) ||
         ![cfg.url, cfg.command].some(v => typeof v === 'string' && v.trim())) {
-      invalid()
+      invalid(name)
       continue
     }
     add(name, cfg)
@@ -1884,7 +1886,7 @@ function loadMcpEntry(entry, dir, add, files, registry, invalid) {
 }
 
 /** Connector-ish entries: .mcp.json, mcp.json, server.json, or plugin.json "mcpServers" / "connectors". */
-export function listConnectors(dir, manifest = readPluginManifest(dir), authentication, keepConfigured) {
+export function listConnectors(dir, manifest = readPluginManifest(dir), authentication, keepConfigured, savedRegistry) {
   const connectors = []
   const files = new Map()
   const registry = []
@@ -1896,7 +1898,10 @@ export function listConnectors(dir, manifest = readPluginManifest(dir), authenti
     return connectors
   }
   function read(entry, target, onError = invalid) {
-    loadMcpEntry(entry, dir, (name, cfg) => target.set(name, cfg), files, registry, onError)
+    loadMcpEntry(entry, dir, (name, cfg) => target.set(name, cfg), files, registry, name => {
+      if (name) target.delete(name)
+      onError()
+    })
   }
   function file(path, target, onError) {
     if (existsSync(join(dir, path))) read('./' + path, target, onError)
@@ -1904,8 +1909,7 @@ export function listConnectors(dir, manifest = readPluginManifest(dir), authenti
 
   // Claude loads the root file first. A Codex manifest with an explicit
   // server map or path replaces its default file instead.
-  const codexOnly = existsSync(join(dir, '.codex-plugin', 'plugin.json')) &&
-    !existsSync(join(dir, '.claude-plugin', 'plugin.json')) && !isPortableRootManifest(dir)
+  const codexOnly = usesCodexManifest(dir)
   const root = new Map()
   if (!codexOnly || manifest?.mcpServers === undefined) {
     file('.mcp.json', root)
@@ -1928,6 +1932,7 @@ export function listConnectors(dir, manifest = readPluginManifest(dir), authenti
     }
   }
   const portable = new Map()
+  if (!selected.size && manifest?.[INVALID_CODEX_OVERLAY]) invalid()
   const usePortable = !selected.size && !connectors.warning
   if (usePortable || keepConfigured) file('mcp.json', portable, usePortable ? invalid : () => {})
   if (usePortable) for (const [name, cfg] of portable) selected.set(name, cfg)
@@ -1969,6 +1974,18 @@ export function listConnectors(dir, manifest = readPluginManifest(dir), authenti
   }
   if (registry.length && (useRegistry || keepConfigured)) {
     const seen = new Set(legacy.keys())
+    // A later manifest may now use the same URL as a previously independent
+    // numbered registration. Its identity and authorization are still distinct.
+    const retained = new Set()
+    if (savedRegistry) {
+      for (const base of new Set(registry.map(remote => remote.name))) {
+        for (const cfg of savedRegistry(base)) {
+          if (seen.has(cfg.name) || retained.has(cfg.name)) continue
+          add(cfg.name, cfg, true)
+          retained.add(cfg.name)
+        }
+      }
+    }
     const urls = new Set([...legacy.values()].flatMap(c => {
       try { return c.url ? [new URL(c.url).href] : [] } catch { return [] }
     }))
@@ -1978,7 +1995,7 @@ export function listConnectors(dir, manifest = readPluginManifest(dir), authenti
       let name = remote.name
       for (let n = 2; seen.has(name); n++) name = remote.name + '-' + n
       seen.add(name)
-      if (useRegistry || keepConfigured(name)) add(name, remote, true)
+      if (!retained.has(name) && (useRegistry || keepConfigured(name))) add(name, remote, true)
     }
   }
   return connectors
@@ -2067,7 +2084,7 @@ export function describePlugin(dir, {
   readConnectors = listConnectors,
 } = {}) {
   const variant = rowFallback?.[SKILL_VARIANT]
-  const effective = mergeManifestWithRow(manifest, rowFallback) || (variant ? {} : null)
+  const effective = mergeManifestWithRow(manifest, rowFallback) || (manifest?.[INVALID_PLUGIN_MANIFEST] ? manifest : variant ? {} : null)
   if (variant) {
     effective.name = pluginName
     effective.description = rowFallback.description
