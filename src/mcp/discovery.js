@@ -105,6 +105,7 @@ export function warmInstalledConnectorTools(pluginName, connectors, record, epoc
   const canEnable = () => currentPluginEpoch(pluginName) === epoch && readState().plugins.some(item =>
     item.name === pluginName && item.sourceId === record.sourceId && item.installedAt === record.installedAt && item.enabled !== false)
   for (const connector of connectors) {
+    if (connector.registryOnly) continue
     const entry = getConnectorEntry(pluginName, connector.name)
     const saved = readMcpToolsState()[`${pluginName}::${connector.name}`]
     if (!connectorRequiresAuth(connector) && !saved?.savedConnectorDefinition && !saved?.savedConnectorTemplate && !saved?.savedOAuthRemoteConfig) {

@@ -11,6 +11,7 @@ import { installedDir, pluginDataDir, compiledHooksPath, marketRoot, readState, 
 import { materializePlugin, pullSource, sourceRepositoryDir, normalizeRemotePluginSource, remoteCheckoutDir, pluginPath } from './market.js'
 import { normalizeVersion, describePlugin, readPluginManifest, readPluginShortDescription, formatDisplayName, invalidateParserCaches, invalidateMarketplaceCache, readMarketplace, resolvePluginCommand, compileResolvedHooks } from './parser.js'
 import { marketplaceComponentOverrides } from './ecosystems/plugin.js'
+import { SKILL_VARIANT } from './parser.js'
 import { cleanupLegacyPresets } from './agents-map.js'
 import { buildPluginIcons } from './icons.js'
 import { invalidateHooksCache } from './hooks.js'
@@ -286,7 +287,7 @@ async function installMarketplacePluginFromSourceLocked({ sourceId, pluginName, 
     throw new Error(`插件 ${pluginName} 已从 ${owner?.name || installed.sourceId} 安装，请在管理页操作`)
   }
 
-  const row = await findMarketRow(sourceId, pluginName)
+  let row = await findMarketRow(sourceId, pluginName)
   if (!row) throw new Error(`plugin not found in marketplace: ${pluginName}`)
 
   let effectiveRefresh = refresh
@@ -321,7 +322,17 @@ async function installMarketplacePluginFromSourceLocked({ sourceId, pluginName, 
     sourcePulled,
     allowStaleFallback,
   })
+  // The initial catalog may predate a remote clone, update or sparse checkout.
+  if (typeof row.source === 'object') {
+    invalidateMarketplaceCache(sourceId)
+    const [current] = readMarketplace(sourceId, new Set([pluginName]))
+    if (!current) throw new Error('插件条目已变更，请刷新市场后重试。')
+    row = current
+  }
   const target = installedDir(pluginName)
+  if (row[SKILL_VARIANT]?.paths?.length === 0) {
+    throw new Error('此市场条目声明的技能路径均无效，已停止安装。')
+  }
 
   // Reinstalling must not inherit the previous copy's registrations: skills it
   // no longer ships and MCP servers it dropped would otherwise stay visible.
@@ -353,7 +364,8 @@ async function materializeAndRegisterPlugin({ sourceId, pluginName, row, dir, ta
   // `.codex-plugin/plugin.json` / root `plugin.json` metadata.
   const existingDiskManifest = readPluginManifest(target)
   const keysToPersist = marketplaceComponentOverrides(existingDiskManifest, row)
-  if (keysToPersist.length > 0) {
+  const variant = row[SKILL_VARIANT]
+  if (keysToPersist.length > 0 || variant) {
     const manifestDir = join(target, '.claude-plugin')
     mkdirSync(manifestDir, { recursive: true })
     const manifestPath = join(manifestDir, 'plugin.json')
@@ -368,6 +380,12 @@ async function materializeAndRegisterPlugin({ sourceId, pluginName, row, dir, ta
     if (!installedManifest.description && row.description) installedManifest.description = row.description
     if (row.strict !== undefined) installedManifest.strict = row.strict
     for (const k of keysToPersist) installedManifest[k] = row[k]
+    if (variant) {
+      installedManifest.name = pluginName
+      installedManifest.displayName = row.displayName
+      installedManifest.description = row.description
+      if (variant.paths) installedManifest.skills = variant.paths
+    }
     writeFileSync(manifestPath, JSON.stringify(installedManifest, null, 2), 'utf8')
   }
 
@@ -375,10 +393,10 @@ async function materializeAndRegisterPlugin({ sourceId, pluginName, row, dir, ta
   // projection until generated mirrors and delegates have been written.
   const plugin = describePlugin(target, {
     sourceId, pluginName, source: row.source, dataDir: pluginDataDir(pluginName),
-    manifest: keysToPersist.length ? readPluginManifest(target) : existingDiskManifest,
+    manifest: keysToPersist.length || variant ? readPluginManifest(target) : existingDiskManifest,
   })
   const { skillsDir, agents, validAgents, subagentsHub, convertErrors } =
-    await projectPluginSkills(plugin, target, pluginName, row.displayName)
+    await projectPluginSkills(plugin, target, pluginName, row.displayName, variant?.paths)
 
   // Clean any legacy preset directories left by prior versions
   cleanupLegacyPresets(pluginName)
@@ -428,6 +446,7 @@ async function materializeAndRegisterPlugin({ sourceId, pluginName, row, dir, ta
     sourceId,
     name: pluginName,
     displayName: row.displayName || pluginName,
+    ...(variant ? { skillVariant: true, shortDescription: row.shortDescription, scopedSkills: Boolean(variant.paths) } : {}),
     description: row.description || '',
     author: row.author ?? null,
     enabled: initialEnabled,
@@ -809,7 +828,7 @@ function buildInstalledPluginDetail(rec, shared = {}) {
 
   const target = installedDir(rec.name)
   const installed = existsSync(target)
-  if (installed && !isPluginLocked(rec.name)) repairLegacySkillFolders(target)
+  if (installed && !rec.scopedSkills && !isPluginLocked(rec.name)) repairLegacySkillFolders(target)
   const plugin = installed ? describePlugin(target, { pluginName: rec.name, sourceId: rec.sourceId }) : null
   const targetManifest = plugin?.manifest ?? null
   const connectors = installed ? installedConnectorDetails(rec, target, plugin.connectors, getPatchEntries, getToolsState) : []

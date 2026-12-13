@@ -534,3 +534,32 @@ test('deleting the last local plugin preserves active staged uploads in .temp an
   assert.equal(finalDel.body.sourceRemoved, true)
   assert.equal(existsSync(store.sourceCacheDir('local')), false)
 })
+
+test('market variants retain their own scope from each card to detail and install confirmation', async () => {
+  const rows = [9,6].map((count,i) => ({
+    name: i ? 'core-skills' : 'hyperframes', sourceId: 'anthropic',
+    id: 'anthropic/' + (i ? 'core-skills' : 'hyperframes'),
+    displayName:'HyperFrames by HeyGen', author:'HeyGen', skillVariant:true,
+    shortDescription: i ? '旧版核心包 · 6 个技能' : '完整版 · 9 个技能',
+    description: i ? 'Legacy core-only installation' : 'Recommended: all published skills',
+    detail:{ skills:Array.from({length:count},(_,n)=>({command:'/demo-'+n})) },
+  }))
+  const hub=mountHub({initialSources:[{id:'anthropic',name:'Anthropic',builtin:true}],initialRows:{anthropic:rows}})
+  try {
+    const renderer=await hub.render()
+    const find=cls=>renderer.root.findAll(n=>n.props?.className===cls)
+    const click=async node=>{await act(async()=>{node.props.onClick({stopPropagation(){}})});await hub.flush()}
+    for (const row of [rows[1],rows[0],rows[1]]) {
+      const card=find('cpm-card').find(n=>textOf(n).includes(row.shortDescription))
+      assert.ok(card,row.shortDescription)
+      await click(card)
+      assert.ok(textOf(find('cpm-by')).includes(row.shortDescription), 'detail '+row.name)
+      assert.ok(textOf(find('cpm-desc')).includes(row.description))
+      assert.equal(find('cpm-pill').filter(n=>textOf(n).startsWith('/demo-')).length,row.detail.skills.length)
+      await click(find('cpm-title-row')[0].findAllByType('button').find(b=>textOf(b)==='Install'))
+      assert.ok(textOf(find('cpm-install-dialog-sub')).includes(row.shortDescription),'confirm '+row.name)
+      await click(hub.getButtons().find(b=>textOf(b)==='取消'))
+      await click(find('cpm-back')[0])
+    }
+  } finally {await hub.unmount()}
+})

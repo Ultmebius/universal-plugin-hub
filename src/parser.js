@@ -12,7 +12,7 @@ import { existsSync, readFileSync, readdirSync, statSync, realpathSync, mkdirSyn
 import { readdir, mkdir, copyFile, stat, realpath } from 'node:fs/promises'
 import { join, basename, dirname, isAbsolute, relative, resolve } from 'node:path'
 import { load as parseYaml } from 'js-yaml'
-import { sourceCacheDir, installedDir, pluginDataDir } from './store.js'
+import { sourceCacheDir, installedDir, pluginDataDir, isSameOrInsidePath } from './store.js'
 import { safeSegment, pluginPath, sourceRepositoryDir, snapshotSourceRepository, normalizeRemotePluginSource, remoteCheckoutDir } from './market.js'
 import { parseAgentDefinition } from './agents-map.js'
 import { buildPluginIcons, supportsRemoteIconManifest, touchLru, setLru } from './icons.js'
@@ -685,6 +685,65 @@ export function resolveMarketplacePluginDir(sourceId, pluginName) {
   return null
 }
 
+// Keep the selection on the resolved row, never on the shared root manifest.
+// This also prevents a manifest from supplying the hub's internal scope.
+export const SKILL_VARIANT = Symbol('marketplace skill variant')
+
+function declaredPaths(row) {
+  const paths = Array.isArray(row.skills) ? row.skills : isDotRelativePath(row.skills) ? [row.skills] : null
+  if (!paths || paths.some(p => typeof p === 'string' && /^(?:\.|\.\/skills|skills)\/?$/.test(p.trim().replaceAll('\\','/')))) return null
+  return paths
+}
+
+function validSkillPaths(dir, paths) {
+  const valid = new Set()
+  const root = realpathSync.native(dir)
+  const add = file => {
+    if (!file || !statSync(file).isFile()) return false
+    const real = realpathSync.native(file)
+    if (!isSameOrInsidePath(real, root)) return false
+    valid.add('./' + relative(root, real).replaceAll('\\', '/'))
+    return true
+  }
+  const skillFile = folder => ['SKILL.md', 'skill.md'].map(name => join(folder, name)).find(existsSync)
+  let missing = 0
+  for (const spec of paths) {
+    missing++
+    const path = resolvePluginSpecPath(dir, spec)
+    if (!path || path === resolve(dir)) continue
+    try {
+      if (!isSameOrInsidePath(realpathSync.native(path), root)) continue
+      if (!statSync(path).isDirectory()) {
+        if (/\.md$/i.test(path) && add(path)) missing--
+      } else if (add(skillFile(path))) {
+        missing--
+      } else {
+        // A declared collection owns its children, never their siblings in skills/.
+        let found = false
+        for (const child of readdirSync(path, {withFileTypes:true})) {
+          if (!child.isDirectory() || child.name.startsWith('.') || child.name === 'node_modules') continue
+          if (add(skillFile(join(path,child.name)))) found = true
+        }
+        if (found) missing--
+      }
+    } catch { /* an unavailable entry must not broaden the selection */ }
+  }
+  return {paths:[...valid], missing}
+}
+
+function resolveSkillVariant(row, siblings, dir, manifest) {
+  if (!dir || !siblings || siblings.length < 2 || !existsSync(dir) ||
+      !siblings.some(other => other.name !== row.name) || !siblings.some(declaredPaths)) return null
+  const declared = declaredPaths(row)
+  const {paths, missing} = declared ? validSkillPaths(dir, declared) : {paths:null, missing:0}
+  const label = paths === null ? '完整版'
+    : /\blegacy\b/i.test(row.description || '') && /\bcore\b/i.test(row.description || '')
+      ? '旧版核心包' : row.displayName || formatDisplayName(row.name)
+  const effective = mergeManifestWithRow(manifest, row)
+  const count = listSkills(dir, effective, undefined, paths).length
+  return { label, paths, count, missing }
+}
+
 export function parseMarketplaceFromDisk(sourceId, cache, names, options = {}) {
   // 1. Check Multi-Plugin Manifest Candidates
   for (const parts of MANIFEST_CANDIDATE_PARTS) {
@@ -693,13 +752,24 @@ export function parseMarketplaceFromDisk(sourceId, cache, names, options = {}) {
       try {
         const content = JSON.parse(readFileSync(manifestPath, 'utf8'))
         const resolveOwnCheckout = snapshotSourceRepository(cache)
-        // Case A: Claude / standard manifest with plugins array
-        if (Array.isArray(content.plugins)) {
+        // Claude / standard manifest, or a direct array of plugin descriptors.
+        const plugins = Array.isArray(content) ? content : content.plugins
+        if (Array.isArray(plugins)) {
           let skipped = false
           const pluginRootMeta = content.metadata?.pluginRoot
           const marketVersion = normalizeVersion(content.metadata?.version) || normalizeVersion(content.version)
-          const rows = content.plugins.map((r) => {
-            const { source, dir } = resolveCaseAEntryDir(sourceId, cache, r, pluginRootMeta, resolveOwnCheckout)
+          // Group before filtering names, including cold single-entry detail reads.
+          const groups = new Map()
+          const entries = plugins.map(r => {
+            const entry = resolveCaseAEntryDir(sourceId, cache, r, pluginRootMeta, resolveOwnCheckout)
+            if (entry.dir) {
+              if (!groups.has(entry.dir)) groups.set(entry.dir, [])
+              groups.get(entry.dir).push(r)
+            }
+            return entry
+          })
+          const rows = plugins.map((r, index) => {
+            const { source, dir } = entries[index]
             if (source === null) return null
             if (names && typeof r.name === 'string' && !names.has(r.name.toLowerCase())) {
               skipped = true
@@ -712,30 +782,23 @@ export function parseMarketplaceFromDisk(sourceId, cache, names, options = {}) {
               || normalizeVersion(r.extensions?.['com.openai']?.version)
               || normalizeVersion(manifest?.version)
               || marketVersion
-            return normalizeRow({ ...manifest, ...r,
+            const row = normalizeRow({ ...manifest, ...r,
               version: resolvedVersion,
               displayName: r.displayName || r.interface?.displayName || manifest?.displayName,
               description: r.description || r.interface?.shortDescription || manifest?.description,
             }, sourceId, dir, { ...options, pluginRootMeta })
+            const variant = row && resolveSkillVariant(r, groups.get(dir), dir, manifest)
+            if (variant) {
+              row[SKILL_VARIANT] = variant
+              row.skillVariant = true
+              row.shortDescription = variant.label + ' · ' + variant.count + ' 个技能'
+              if (variant.missing) row.description += '\n\n' + variant.missing + ' 个技能路径无效，已忽略。'
+            }
+            return row
           }).filter(Boolean)
           if (rows.length > 0) return rows
           // Preserve manifest precedence and discovery fallbacks on a miss.
           if (skipped) return parseMarketplaceFromDisk(sourceId, cache, undefined, options)
-        }
-        // Case B: Direct array of plugin descriptors
-        if (Array.isArray(content)) {
-          const rows = content.map((r) => {
-            const { source, dir } = resolveCaseAEntryDir(sourceId, cache, r, undefined, resolveOwnCheckout)
-            if (source === null) return null
-            const manifest = dir ? readPluginManifest(dir, false) : null
-            const resolvedVersion =
-              normalizeVersion(r?.version)
-              || normalizeVersion(r?.interface?.version)
-              || normalizeVersion(r?.extensions?.['com.openai']?.version)
-              || normalizeVersion(manifest?.version)
-            return normalizeRow({ ...manifest, ...r, version: resolvedVersion }, sourceId, dir, options)
-          }).filter(Boolean)
-          if (rows.length > 0) return rows
         }
         // Case C: MCP Servers dictionary (mcpServers or servers object)
         const mcpDict = resolveMcpDict(content)
@@ -1057,7 +1120,7 @@ export function resolvePluginCommandEntries(dir, manifest = readPluginManifest(d
 }
 
 /** List skill & command directories/files (skills/*, commands/*, root SKILL.md, manifest declarations). */
-export function listSkills(dir, manifest = readPluginManifest(dir), resolvedCommands) {
+export function listSkills(dir, manifest = readPluginManifest(dir), resolvedCommands, selectedPaths = null) {
   const out = []
   const seen = new Set()
 
@@ -1082,15 +1145,18 @@ export function listSkills(dir, manifest = readPluginManifest(dir), resolvedComm
   ])
 
   // 1. Check skills/ and manifest.skills paths (including '.' and './...')
-  const rawSkills = typeof manifest?.skills === 'string' ? [manifest.skills] : (Array.isArray(manifest?.skills) ? manifest.skills : [])
+  const rawSkills = selectedPaths ?? (typeof manifest?.skills === 'string' ? [manifest.skills] : (Array.isArray(manifest?.skills) ? manifest.skills : []))
   const declaredSkillPaths = rawSkills
     .filter((s) => typeof s === 'string' && isDotRelativePath(s))
     .map((p) => resolvePluginSpecPath(dir, p))
     .filter(Boolean)
   const candidateSkillRoots = []
   const seenSkillRoots = new Set()
-  const skillRoots = [...declaredSkillPaths, join(dir, 'skills')]
-  if (!existsSync(join(dir, '.claude-plugin', 'plugin.json'))) skillRoots.push(join(dir, '..', 'skills'))
+  const skillRoots = [...declaredSkillPaths]
+  if (!selectedPaths) {
+    skillRoots.push(join(dir, 'skills'))
+    if (!existsSync(join(dir, '.claude-plugin', 'plugin.json'))) skillRoots.push(join(dir, '..', 'skills'))
+  }
   for (const rootCandidate of skillRoots) {
     const resolvedRoot = resolve(rootCandidate)
     if (seenSkillRoots.has(resolvedRoot)) continue
@@ -1102,7 +1168,10 @@ export function listSkills(dir, manifest = readPluginManifest(dir), resolvedComm
     if (!existsSync(sRoot)) continue
     try {
       if (statSync(sRoot).isFile()) {
-        if (/^skill\.md$/i.test(basename(sRoot))) addSkill(basename(dirname(sRoot)), sRoot)
+        if (/^skill\.md$/i.test(basename(sRoot))) {
+          const rootName = dirname(sRoot) === resolve(dir) && manifest?.name
+          addSkill(rootName || basename(dirname(sRoot)), sRoot)
+        }
         else if (/\.md$/i.test(sRoot)) addSkill(basename(sRoot).replace(/\.md$/i, ''), sRoot)
         continue
       }
@@ -1135,7 +1204,7 @@ export function listSkills(dir, manifest = readPluginManifest(dir), resolvedComm
   }
 
   // 4. Single-skill repository fallback: if no skills/ or commands/ exist, check root SKILL.md
-  if (out.length === 0) {
+  if (!selectedPaths && out.length === 0) {
     const rootSkillMd = ['SKILL.md', 'skill.md'].map((f) => join(dir, f)).find(existsSync)
     if (rootSkillMd) {
       let skillName = basename(dir)
@@ -1150,7 +1219,7 @@ export function listSkills(dir, manifest = readPluginManifest(dir), resolvedComm
 
   // 5. Fallback for non-path entries declared in manifest.skills / manifest.commands
   if (manifest && out.length === 0) {
-    if (Array.isArray(manifest.skills)) {
+    if (!selectedPaths && Array.isArray(manifest.skills)) {
       for (const item of manifest.skills) {
         const rawName = typeof item === 'string' ? item : item?.name
         if (rawName) {
@@ -1729,7 +1798,7 @@ function extractConnectorDict(mcp) {
   return Object.keys(direct).length > 0 ? direct : null
 }
 
-function loadMcpEntry(entry, dir, add, seenFiles) {
+function loadMcpEntry(entry, dir, add, seenFiles, registry) {
   if (!entry) return
   if (typeof entry === 'string') {
     const resolved = resolvePluginSpecPath(dir, entry)
@@ -1740,8 +1809,26 @@ function loadMcpEntry(entry, dir, add, seenFiles) {
     try {
       entry = JSON.parse(readFileSync(resolved, 'utf8'))
     } catch { return }
+    // An MCP Registry document describes one server. repository.url is
+    // project metadata, not a dictionary entry named "repository".
+    if (basename(resolved).toLowerCase() === 'server.json' && entry &&
+        typeof entry.name === 'string' && (Array.isArray(entry.remotes) ||
+          Array.isArray(entry.packages) || /\/server\.schema\.json$/i.test(entry.$schema || ''))) {
+      if (Array.isArray(entry.remotes)) {
+        for (const remote of entry.remotes) {
+          if (!isRemoteTransportName(remote?.type) || typeof remote.url !== 'string') continue
+          let url
+          try { url = new URL(remote.url) } catch { continue }
+          if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) continue
+          const name = entry.name.split('/').pop().replace(/[^A-Za-z0-9_.-]+/g, '-')
+          if (!name || name === '.' || name === '..') continue
+          registry.push({name, type:remote.type, url:url.href})
+        }
+      }
+      entry = resolveMcpDict(entry)
+    }
   } else if (Array.isArray(entry)) {
-    for (const item of entry) loadMcpEntry(item, dir, add, seenFiles)
+    for (const item of entry) loadMcpEntry(item, dir, add, seenFiles, registry)
     return
   }
   for (const [name, cfg] of Object.entries(extractConnectorDict(entry) || {})) {
@@ -1754,12 +1841,14 @@ export function listConnectors(dir, manifest = readPluginManifest(dir), authenti
   const connectors = []
   const seen = new Set()
   const seenFiles = new Set()
-  const add = (name, cfg) => {
+  const registry = []
+  const add = (name, cfg, registryOnly = false) => {
     if (seen.has(name)) return
     seen.add(name)
     authentication?.set(name, connectorAuthentication(cfg))
     connectors.push({
       name,
+      ...(registryOnly ? {registryOnly: true} : {}),
       type: connectorTransport(cfg.type, cfg.url, cfg.command),
       url: cfg.url || null,
       command: cfg.command || null,
@@ -1773,21 +1862,34 @@ export function listConnectors(dir, manifest = readPluginManifest(dir), authenti
   for (const mcpFile of ['.mcp.json', 'mcp.json', 'server.json', 'mcp-servers.json']) {
     const mcpPath = join(dir, mcpFile)
     if (existsSync(mcpPath)) {
-      loadMcpEntry(`./${mcpFile}`, dir, add, seenFiles)
+      loadMcpEntry(`./${mcpFile}`, dir, add, seenFiles, registry)
     }
   }
 
   if (manifest) {
-    loadMcpEntry(manifest.mcpServers, dir, add, seenFiles)
-    loadMcpEntry(manifest.servers, dir, add, seenFiles)
+    loadMcpEntry(manifest.mcpServers, dir, add, seenFiles, registry)
+    loadMcpEntry(manifest.servers, dir, add, seenFiles, registry)
     if (manifest.mcp && typeof manifest.mcp === 'object') {
-      loadMcpEntry(manifest.mcp.mcpServers || manifest.mcp, dir, add, seenFiles)
+      loadMcpEntry(manifest.mcp.mcpServers || manifest.mcp, dir, add, seenFiles, registry)
     }
     if (Array.isArray(manifest.connectors)) {
       for (const c of manifest.connectors) {
         const name = typeof c === 'string' ? c : c?.name
         if (name) add(name, typeof c === 'object' ? c : {})
       }
+    }
+  }
+  // Explicit plugin definitions win, even if they use a different name.
+  if (registry.length) {
+    const urls = new Set(connectors.flatMap(c => {
+      try { return c.url ? [new URL(c.url).href] : [] } catch { return [] }
+    }))
+    for (const remote of registry.sort((a,b) => a.url.localeCompare(b.url))) {
+      if (urls.has(remote.url)) continue
+      urls.add(remote.url)
+      let name = remote.name
+      for (let n = 2; seen.has(name); n++) name = remote.name + '-' + n
+      add(name, remote, true)
     }
   }
   return connectors
@@ -1874,7 +1976,14 @@ export function describePlugin(dir, {
   dataDir,
   manifest = readPluginManifest(dir),
 } = {}) {
-  const effective = mergeManifestWithRow(manifest, rowFallback)
+  const variant = rowFallback?.[SKILL_VARIANT]
+  const effective = mergeManifestWithRow(manifest, rowFallback) || (variant ? {} : null)
+  if (variant) {
+    effective.name = pluginName
+    effective.description = rowFallback.description
+    effective.displayName = rowFallback.displayName
+    if (variant.paths) effective.skills = variant.paths
+  }
   const name = pluginName || effective?.name || basename(dir)
   return createPluginDescriptor({
     name, sourceId, source, installDir: dir, dataDir: pluginDataDirForRoot(dir, dataDir),
@@ -1882,7 +1991,7 @@ export function describePlugin(dir, {
   }, {
     icons: () => buildPluginIcons(effective, { sourceId, name, dir: exactArtworkDirectory(dir, source), source }),
     commands: () => resolvePluginCommandEntries(dir, effective),
-    skills: (commands) => listSkills(dir, effective, commands),
+    skills: (commands) => listSkills(dir, effective, commands, variant?.paths),
     agents: () => listAgents(dir, effective),
     prompts: () => listPrompts(dir, effective),
     connectors: (auth) => listConnectors(dir, effective, auth),
@@ -1895,10 +2004,15 @@ export function describePlugin(dir, {
 export function pluginDetail(sourceId, pluginName, source, rowFallback) {
   const dir = pluginContentDir(sourceId, pluginName, source)
   if (!dir) return null
+  // Installed variants carry their own manifest and projection. A catalog
+  // refresh alone must not change what an already installed copy advertises.
+  const variant = rowFallback?.[SKILL_VARIANT]
+  if (variant && dir === installedDir(pluginName)) rowFallback = undefined
   const plugin = describePlugin(dir, { sourceId, pluginName, source, rowFallback })
   const { name, displayName, description, author, version, icons, skills, prompts, hooks, lspServers } = plugin
   return {
     name, displayName, description, author, version, icons, skills,
+    ...(variant ? { shortDescription: variant.label + ' · ' + skills.length + ' 个技能' } : {}),
     agents: plugin.agents.map((a) => ({
       file: a.file,
       name: a.name,

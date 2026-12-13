@@ -1,6 +1,6 @@
 // Translate ecosystem-specific commands, root skills and agents into the
 // installed plugin's skill tree. Does not register or mutate host services.
-import { existsSync, copyFileSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, copyFileSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { copyDir, copyDirAsync, describePlugin, expandPluginVars, isDotRelativePath, resolvePluginSpecPath } from '../parser.js'
 import { parseAgentDefinition, compileSubagentsHubSkill } from '../agents-map.js'
@@ -89,10 +89,32 @@ function readAgentYaml(target, file) {
 }
 
 
-export async function projectPluginSkills(plugin, target, pluginName, displayName) {
+// DSH scans the installed skills/ directory independently of the manifest.
+// Restrict only the fresh managed copy, before creating command and agent mirrors.
+function restrictInstalledSkills(target, skillsDir, paths) {
+  const key = path => process.platform === 'win32' ? path.toLowerCase() : path
+  const selected = new Set()
+  for (const spec of paths) {
+    const file = resolvePluginSpecPath(target, spec)
+    if (!file || !existsSync(file)) throw new Error('技能文件已失效，请刷新市场后重试。')
+    selected.add(key(file))
+  }
+  for (const entry of readdirSync(skillsDir, { withFileTypes: true })) {
+    const path = join(skillsDir, entry.name)
+    if (entry.isDirectory()) {
+      const skill = ['SKILL.md','skill.md'].map(name => join(path,name)).find(existsSync)
+      if (skill && !selected.has(key(skill))) rmSync(path, {recursive:true,force:true})
+    } else if (entry.isFile() && /\.md$/i.test(entry.name) && !selected.has(key(path))) {
+      rmSync(path)
+    }
+  }
+}
+
+export async function projectPluginSkills(plugin, target, pluginName, displayName, selectedPaths = null) {
   // Ensure skills/ directory exists
   const skillsDir = join(target, 'skills')
   mkdirSync(skillsDir, { recursive: true })
+  if (selectedPaths) restrictInstalledSkills(target, skillsDir, selectedPaths)
 
   // Codex / Agent Plugins manifests may declare `skills: ["."]` or custom paths outside skills/.
   const NON_SKILL_COPY_DIRS = new Set([
@@ -162,7 +184,7 @@ export async function projectPluginSkills(plugin, target, pluginName, displayNam
   }
 
   // 2. If the plugin has a root SKILL.md, mirror it into skills/<pluginName>/SKILL.md
-  if (rootSkillMd) {
+  if (rootSkillMd && (!selectedPaths || selectedPaths.some(p => /^\.\/skill\.md$/i.test(p)))) {
     const rootSkillDir = join(skillsDir, pluginName)
     if (!existsSync(rootSkillDir)) {
       mkdirSync(rootSkillDir, { recursive: true })
@@ -180,7 +202,7 @@ export async function projectPluginSkills(plugin, target, pluginName, displayNam
   // 2.5. Skill directories beside a root SKILL.md belong to that one skill.
   // Only expand them when the package has no root skill of its own.
   try {
-    if (!rootSkillMd) for (const entry of readdirSync(target, { withFileTypes: true })) {
+    if (!rootSkillMd && !selectedPaths) for (const entry of readdirSync(target, { withFileTypes: true })) {
       if (
         entry.isDirectory() &&
         entry.name !== 'skills' &&

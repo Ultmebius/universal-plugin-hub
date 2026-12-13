@@ -120,7 +120,7 @@ export function restorePluginConnectors(pluginName, pluginConnectors, canEnable,
       if (getConnectorEntry(pluginName, c.name)) continue
       const savedState = toolsState[`${pluginName}::${c.name}`]
       const savedDef = savedState?.savedConnectorTemplate || savedState?.savedConnectorDefinition || savedState?.savedOAuthRemoteConfig || null
-      if (!savedDef && connectorRequiresAuth(c)) continue
+      if (!savedDef && (c.registryOnly || connectorRequiresAuth(c))) continue
       const input = savedDef || {}
       const def = connectorDefinition(pluginName, c.name, input, true)
       const isStdio = def.transport === 'stdio'
