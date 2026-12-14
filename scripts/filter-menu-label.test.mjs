@@ -645,7 +645,35 @@ test('updates aggregate original sources, remember seen versions, and return to 
   }
 })
 
-for (const origin of ['MCP', '已安装', '全部插件']) {
+test('MCP shows refresh and add only, while the marketplace keeps its update notice and multi-digit count', async () => {
+  const plugins = Array.from({ length: 10 }, (_, i) => ({ sourceId: 'first', name: 'p' + i, version: '1.0.0' }))
+  const Main = loadMainComponent({
+    sources: [{ id: 'first', name: 'First Market' }],
+    plugins, rows: { first: plugins.map(p => ({ ...p, id: 'first/' + p.name, version: '2.0.0' })) },
+    mcps: [{ name: 'example', command: 'example' }],
+  })
+  let renderer
+  const tab = label => renderer.root.find(n => n.props.className?.split(' ').includes('cpm-tab') && textOf(n) === label)
+  const click = node => act(async () => { await node.props.onClick({ detail: 0, stopPropagation() {} }) })
+  try {
+    await act(async () => { renderer = create(React.createElement(Main), { createNodeMock: makeMockNode }) })
+    await flush()
+    await click(tab('MCP'))
+    const toolbar = renderer.root.findByProps({ className: 'cpm-topbar-right' })
+    assert.deepEqual(toolbar.findAllByType('button').map(b => b.props['aria-label']), ['刷新', '添加'])
+    await click(tab('First Market'))
+    const filter = renderer.root.find(n => n.type === 'button' && n.props.className?.split(' ').includes('cpm-filter'))
+    assert.match(filter.props['aria-label'], /有新更新/)
+    await click(filter)
+    const updates = renderer.root.findByProps({ 'aria-label': '可更新 (10)' })
+    const badge = updates.findByProps({ className: 'cpm-updates-count is-multidigit' })
+    assert.equal(textOf(badge.findByProps({ className: 'cpm-badge-num' })), '10')
+  } finally {
+    if (renderer) await act(async () => renderer.unmount())
+  }
+})
+
+for (const origin of ['已安装', '全部插件']) {
   test(`updates open from ${origin} and restore its search, filter and scroll after the last update`, async () => {
     const sources = [{ id: 'first', name: 'First Market' }]
     const plugins = ['alpha', 'beta'].map(name => ({ name, sourceId: 'first', version: '1.0.0' }))
@@ -670,29 +698,25 @@ for (const origin of ['MCP', '已安装', '全部插件']) {
       await click(find('cpm-filter'))
       await click(renderer.root.find(n => n.type === 'button' && n.props.className?.includes('cpm-menu-item') && textOf(n).startsWith(label)))
     }
-    const search = mcp => renderer.root.findByProps({ placeholder: mcp ? 'Search MCP...' : 'Search plugins...' })
+    const search = () => renderer.root.findByProps({ placeholder: 'Search plugins...' })
     const update = name => click(renderer.root.findByProps({ 'aria-label': '更新 ' + name }))
-    const mcp = origin === 'MCP'
-    const term = mcp ? 'example' : 'alpha'
+    const term = 'alpha'
     try {
       await act(async () => { renderer = create(React.createElement(Main), { createNodeMock: mock }) })
       await flush()
-      if (mcp) await click(renderer.root.find(n => n.props.className?.split(' ').includes('cpm-tab') && textOf(n) === 'MCP'))
       if (origin === '已安装') await choose(origin)
-      await act(async () => search(mcp).props.onChange({ target: { value: term } }))
+      await act(async () => search().props.onChange({ target: { value: term } }))
       grid.scrollTop = 135
-      if (mcp) await click(renderer.root.findByProps({ 'aria-label': '可更新 (2)' }))
-      else await choose('可更新')
-      assert.equal(search(false).props.value, '')
+      await choose('可更新')
+      assert.equal(search().props.value, '')
       assert.equal(textOf(find('cpm-filter')), '可更新')
       await choose('可更新')
       await update('alpha')
       assert.equal(textOf(find('cpm-filter')), '可更新')
-      await act(async () => search(false).props.onChange({ target: { value: 'beta' } }))
+      await act(async () => search().props.onChange({ target: { value: 'beta' } }))
       await update('beta')
-      assert.equal(search(mcp).props.value, term)
-      if (mcp) assert.equal(renderer.root.findAll(n => n.type === 'button' && /\bcpm-(filter|sort)\b/.test(n.props.className)).length, 0)
-      else assert.equal(textOf(find('cpm-filter')), origin)
+      assert.equal(search().props.value, term)
+      assert.equal(textOf(find('cpm-filter')), origin)
       assert.equal(grid.scrollTop, 135)
     } finally {
       if (renderer) await act(async () => renderer.unmount())
@@ -700,7 +724,7 @@ for (const origin of ['MCP', '已安装', '全部插件']) {
   })
 }
 
-test('leaving updates manually wins over a late completion from the MCP round trip', async () => {
+for (const destination of ['MCP', 'Second Market']) test(`switching from updates to ${destination} wins over a late completion`, async () => {
   const sources = [{ id: 'first', name: 'First Market' }, { id: 'second', name: 'Second Market' }]
   const plugins = [{ name: 'alpha', sourceId: 'first', version: '1.0.0' }]
   const rows = { first: [{ ...plugins[0], id: 'first/alpha', version: '2.0.0' }], second: [] }
@@ -715,18 +739,18 @@ test('leaving updates manually wins over a late completion from the MCP round tr
   try {
     await act(async () => { renderer = create(React.createElement(Main), { createNodeMock: makeMockNode }) })
     await flush()
-    await click(tab('MCP'))
+    await click(renderer.root.find(n => n.type === 'button' && n.props.className?.split(' ').includes('cpm-filter')))
     await click(renderer.root.findByProps({ 'aria-label': '可更新 (1)' }))
     let pending
     await act(async () => { pending = renderer.root.findByProps({ 'aria-label': '更新 alpha' }).props.onClick({ stopPropagation() {} }) })
-    await click(tab('Second Market'))
+    await click(tab(destination))
     await act(async () => {
       plugins[0].version = '2.0.0'
       finish({ ok: true, application: 'applied', skills: [] })
       await pending
     })
-    assert.match(tab('Second Market').props.className, /\bactive\b/)
-    assert.equal(renderer.root.findAllByProps({ placeholder: 'Search MCP...' }).length, 0)
+    assert.match(tab(destination).props.className, /\bactive\b/)
+    assert.equal(renderer.root.findAllByProps({ placeholder: 'Search MCP...' }).length, destination === 'MCP' ? 1 : 0)
   } finally {
     if (renderer) await act(async () => renderer.unmount())
   }

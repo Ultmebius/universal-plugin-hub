@@ -303,6 +303,9 @@ test('真实浏览器渲染验证：版本徽标对齐、暗/亮色选择卡无�
   const cssEnd = source.indexOf('`;', cssStart)
   const css = source.slice(cssStart, cssEnd)
   const htmlFile = join(dir, 'preview.html')
+  const updateBadges = [1, 9, 10, 1234].map(count =>
+    `<span class="cpm-updates-count${count >= 10 ? ' is-multidigit' : ''}"><span class="cpm-badge-num">${count}</span></span>`
+  ).join('')
   writeFileSync(htmlFile, `<!doctype html><meta charset="utf-8"><style>${css}
     body { margin: 0; font-family: sans-serif; }
     .cpm-dialog, .cpm-dialog-box, .cpm-menu-pop, .cpm-select-menu { animation: none; }
@@ -311,6 +314,7 @@ test('真实浏览器渲染验证：版本徽标对齐、暗/亮色选择卡无�
     .cpm-root :is(button, input), .cpm-root input::after { border-radius: 8px; corner-shape: squircle; }
   </style>
   <div class="cpm-root" id="light-root" style="width:1280px;padding:24px;">
+    <div style="display:flex;font-size:13px">${updateBadges}</div>
     <button class="cpm-icon-btn" aria-label="刷新"></button>
     <div class="cpm-preview-popover cpm-smart-hover" id="light-preview" style="position:relative;">Preview</div>
     <div class="cpm-custom-select" style="width:180px;position:relative;">
@@ -373,6 +377,7 @@ test('真实浏览器渲染验证：版本徽标对齐、暗/亮色选择卡无�
     </div>
   </div>
   <div class="cpm-root cpm-dark" id="dark-root" style="width:1280px;padding:24px;">
+    <div style="display:flex;font-size:13px">${updateBadges}</div>
     <button class="cpm-icon-btn" aria-label="刷新"></button>
     <button class="cpm-filter">全部插件</button>
     <button class="cpm-sort">默认排序</button>
@@ -522,6 +527,15 @@ test('真实浏览器渲染验证：版本徽标对齐、暗/亮色选择卡无�
       radioDisplay,
       localCheckedNow: radioLocal.checked,
       uncheckedCircle,
+      updateCounts: Array.from(document.querySelectorAll('.cpm-updates-count'), el => {
+        const style = getComputedStyle(el);
+        const rect = el.getBoundingClientRect();
+        if (el.textContent.length === 1) return isCircle(el) && rect.width === 20 && rect.height === 20;
+        return rect.width > rect.height && rect.height === 20 && el.scrollWidth <= el.clientWidth
+          && ['TopLeft', 'TopRight', 'BottomLeft', 'BottomRight'].every(corner =>
+            style['border' + corner + 'Radius'] === rect.height / 2 + 'px')
+          && style.getPropertyValue('corner-shape') === roundShape;
+      }),
       checkedCircle: isCircle(marker),
       checkedDotCircle: isCircle(marker.firstElementChild),
       pillButtons: Array.from(document.querySelectorAll('.cpm-card-pill')).every(isCapsule),
@@ -564,6 +578,7 @@ test('真实浏览器渲染验证：版本徽标对齐、暗/亮色选择卡无�
   assert.notEqual(m.radioDisplay, 'none', '原生 radio 必须保留在无障碍树中')
   assert.equal(m.localCheckedNow, true, '点击「加入本地插件标签」应选中其原生 radio')
   assert.equal(m.uncheckedCircle, true, '未选中时的标记应是正圆')
+  assert.deepEqual(m.updateCounts, Array(8).fill(true), '更新计数在深浅色下均应为单数位正圆，多数位左右半圆的胶囊')
   assert.equal(m.checkedCircle, true, '选中时的标记应是正圆')
   assert.equal(m.checkedDotCircle, true, '选中标记的中心点应是正圆')
   assert.equal(m.pillButtons, true, '管理和安装按钮应采用带平滑过渡的圆弧端头')

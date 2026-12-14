@@ -2105,19 +2105,27 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		animation: cpm-spin-anim 3.6s linear infinite;
 	}
 }
-.cpm-updates-count {
+.cpm-root .cpm-updates-count {
 	display: inline-flex;
+	flex: none;
 	align-items: center;
 	justify-content: center;
 	box-sizing: border-box;
-	min-inline-size: 20px;
+	inline-size: 20px;
 	block-size: 20px;
-	padding-inline: 6px;
-	border-radius: 999px;
+	padding: 0;
+	border-radius: 50%;
+	corner-shape: round;
 	background: color-mix(in srgb, var(--cpm-accent) 14%, transparent);
 	color: color-mix(in srgb, var(--cpm-accent) 62%, var(--cpm-text));
 	font-weight: 600;
 	line-height: 1;
+}
+.cpm-root .cpm-updates-count.is-multidigit {
+	inline-size: auto;
+	min-inline-size: 26px;
+	padding-inline: 6px;
+	border-radius: 10px;
 }
 .cpm-tabs {
 	display: flex;
@@ -12437,7 +12445,9 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 								select(id);
 							},
 						}, h(TopMenuIcon, { kind: id }), label,
-							count != null && h("span", { className: updates ? "cpm-updates-count" : "cpm-filter-count" }, count));
+							count != null && h("span", {
+								className: updates ? "cpm-updates-count" + (count >= 10 ? " is-multidigit" : "") : "cpm-filter-count",
+							}, updates ? h("span", { className: "cpm-badge-num" }, count) : count));
 					}),
 				),
 			);
@@ -12560,11 +12570,6 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 					),
 					h("div", { className: "cpm-topbar-right" },
 						h("button", { className: "cpm-icon-btn" + (isRefreshing ? " is-refreshing" : ""), "aria-label": "刷新", onClick: refresh, disabled: isRefreshing }, h(IconRefresh)),
-						mcpsOpen && totalUpdates > 0 && h("button", {
-							type: "button", className: "cpm-btn cpm-btn-secondary",
-							"aria-label": `可更新 (${totalUpdates})`,
-							onClick: () => selectPluginFilter("updates"),
-						}, `可更新 (${totalUpdates})`),
 						!mcpsOpen && ((activeSourceId && activeSourceId !== "skills-local") || (showingUpdates && totalUpdates > 0)) &&
 							renderTopMenu("filter", "筛选插件", h("span", null, filterLabel), [
 								{ id: "all", label: "全部插件", count: totalSourcePluginsCount },

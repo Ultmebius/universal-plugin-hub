@@ -1694,7 +1694,9 @@
 								select(id);
 							},
 						}, h(TopMenuIcon, { kind: id }), label,
-							count != null && h("span", { className: updates ? "cpm-updates-count" : "cpm-filter-count" }, count));
+							count != null && h("span", {
+								className: updates ? "cpm-updates-count" + (count >= 10 ? " is-multidigit" : "") : "cpm-filter-count",
+							}, updates ? h("span", { className: "cpm-badge-num" }, count) : count));
 					}),
 				),
 			);
@@ -1817,11 +1819,6 @@
 					),
 					h("div", { className: "cpm-topbar-right" },
 						h("button", { className: "cpm-icon-btn" + (isRefreshing ? " is-refreshing" : ""), "aria-label": "刷新", onClick: refresh, disabled: isRefreshing }, h(IconRefresh)),
-						mcpsOpen && totalUpdates > 0 && h("button", {
-							type: "button", className: "cpm-btn cpm-btn-secondary",
-							"aria-label": `可更新 (${totalUpdates})`,
-							onClick: () => selectPluginFilter("updates"),
-						}, `可更新 (${totalUpdates})`),
 						!mcpsOpen && ((activeSourceId && activeSourceId !== "skills-local") || (showingUpdates && totalUpdates > 0)) &&
 							renderTopMenu("filter", "筛选插件", h("span", null, filterLabel), [
 								{ id: "all", label: "全部插件", count: totalSourcePluginsCount },
