@@ -249,11 +249,15 @@ for (const registered of [true, false]) test(`native MCP badge, disclosure and e
     assert.equal(root.findAll(n => n.type === 'button' && /\bcpm-sort\b/.test(n.props.className)).length, tab === 'Skills' ? 1 : 0)
     if (tab === 'Skills') continue
     assert.equal(root.findAll(n => n.type === 'button' && /\bcpm-filter\b/.test(n.props.className)).length, 0)
-    assert.match(textOf(root.findByProps({className:'cpm-mcp-user-section'})), /codegraphstdio.*context7stdio2 tools enabled/)
+    assert.match(textOf(root.findByProps({className:'cpm-mcp-user-section'})), /codegraphstdio.*context7stdio2 tools/)
     const official = root.findByProps({ 'data-connector-source': 'dsh-official' })
     assert.equal(official.findByType('img').props.src, icon)
     assert.equal(official.findAllByProps({role:'switch'}).length,1)
-    assert.equal(official.findAllByProps({title:'编辑 MCP 配置'}).length,0)
+    assert.equal(official.findAllByProps({'aria-label':'编辑 MCP 配置 Notion'}).length,0)
+    for (const row of [official, native()]) {
+      assert.equal(row.props.title, undefined)
+      assert.equal(row.findAll(n => typeof n.type === 'string' && !!n.props.title).length, 0)
+    }
   }
   const official = root.findByProps({ 'data-connector-source': 'dsh-official' })
   await click(btn('Notion',official))
@@ -277,13 +281,16 @@ for (const registered of [true, false]) test(`native MCP badge, disclosure and e
   await click(btn('query', native()))
   assert.deepEqual(disabledTools, registered ? ['query'] : [])
   assert.equal(!!btn('query', native()).props['aria-disabled'], !registered)
-  assert.match(textOf(expand()), registered ? /1 tools enabled.*1 disabled/ : /2 tools enabled/)
+  assert.equal(btn('query', native()).props['aria-pressed'], !registered)
+  assert.equal(btn('resolve', native()).props['aria-pressed'], true)
+  assert.equal(textOf(expand()), registered ? '1 tool (1 disabled)' : '2 tools')
   await click(expand())
+  assert.equal(textOf(expand()), registered ? '1 tool (1 disabled)' : '2 tools')
   assert.equal(native().findAllByProps({className:'cpm-mcp-tools-panel'}).length, 0)
   await click(expand())
   assert.equal(probes, registered ? 0 : 1)
   assert.equal(expand().props['aria-expanded'], true)
-  await click(native().findByProps({ title: '编辑 MCP 配置' }))
+  await click(native().findByProps({ 'aria-label': '编辑 MCP 配置 context7' }))
   assert.equal(opened.length, beforeActions)
   const command = root.findByProps({placeholder:'npx'})
   assert.equal(command.props.value, 'node')
@@ -663,7 +670,7 @@ for (const origin of ['MCP', '已安装', '全部插件']) {
       await click(find('cpm-filter'))
       await click(renderer.root.find(n => n.type === 'button' && n.props.className?.includes('cpm-menu-item') && textOf(n).startsWith(label)))
     }
-    const search = mcp => renderer.root.findByProps({ placeholder: mcp ? '搜索 MCP 或连接器…' : 'Search plugins...' })
+    const search = mcp => renderer.root.findByProps({ placeholder: mcp ? 'Search MCP...' : 'Search plugins...' })
     const update = name => click(renderer.root.findByProps({ 'aria-label': '更新 ' + name }))
     const mcp = origin === 'MCP'
     const term = mcp ? 'example' : 'alpha'
@@ -719,7 +726,7 @@ test('leaving updates manually wins over a late completion from the MCP round tr
       await pending
     })
     assert.match(tab('Second Market').props.className, /\bactive\b/)
-    assert.equal(renderer.root.findAllByProps({ placeholder: '搜索 MCP 或连接器…' }).length, 0)
+    assert.equal(renderer.root.findAllByProps({ placeholder: 'Search MCP...' }).length, 0)
   } finally {
     if (renderer) await act(async () => renderer.unmount())
   }

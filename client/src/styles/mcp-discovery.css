@@ -24,21 +24,56 @@
 	font-size: 11.5px;
 	line-height: 1.6;
 }
-.cpm-mcp-discovery.is-error { color: var(--cpm-text-secondary, var(--cpm-muted)); }
-.cpm-mcp-discovery-message { overflow-wrap: anywhere; }
+/* Match the tool count's visual inset without moving messages in dialogs. */
+.cpm-mcp-server-labels > :is(.cpm-mcp-auth-expired, .cpm-mcp-discovery) {
+	margin-inline-start: 4px;
+	min-height: 28px;
+	font-size: 13px;
+	line-height: 20px;
+}
+.cpm-mcp-server-labels > .cpm-mcp-auth-expired::before {
+	flex-basis: 6px;
+	block-size: 6px;
+}
+.cpm-mcp-discovery.is-error {
+	color: var(--cpm-text-sub);
+	flex-wrap: nowrap;
+	gap: 10px;
+}
+.cpm-mcp-discovery-message {
+	min-width: 0;
+	overflow-wrap: anywhere;
+	text-wrap: balance;
+}
+@container mcp-overview (max-width: 440px) {
+	.cpm-mcp-server-labels > :is(.cpm-mcp-auth-expired, .cpm-mcp-discovery) {
+		margin-inline-start: 0;
+	}
+}
+.cpm-mcp-server-header > .cpm-icon-btn,
 .cpm-mcp-retry {
-	min-height: 24px;
-	border: 1px solid var(--cpm-border);
-	border-radius: 7px;
-	background: var(--cpm-pill-bg);
+	min-height: 30px;
+	border-radius: 10px;
+	corner-shape: var(--cpm-icon-corner-shape);
+}
+.cpm-mcp-retry {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex: none;
+	box-sizing: border-box;
+	border: 1px solid var(--cpm-icon-btn-border);
+	background: var(--cpm-icon-btn-bg);
 	color: var(--cpm-text);
-	padding: 2px 8px;
+	padding: 4px 10px;
 	font: inherit;
+	line-height: 20px;
 	font-weight: 500;
+	white-space: nowrap;
 	cursor: pointer;
 	transition: background 120ms ease, transform 100ms ease;
 }
-.cpm-mcp-retry:hover { background: var(--cpm-hover); }
+.cpm-mcp-retry:hover { background: var(--cpm-icon-btn-hover); }
 .cpm-mcp-retry:active { transform: scale(0.97); }
 .cpm-mcp-retry:focus-visible, .cpm-mcp-expand:focus-visible { outline: 2px solid #3b82f6; outline-offset: 3px; }
 @media (prefers-reduced-motion: reduce) {

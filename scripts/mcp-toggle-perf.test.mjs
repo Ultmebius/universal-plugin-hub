@@ -1644,7 +1644,8 @@ test('client UI refreshes pendingConnectors, invalidates stale GLOBAL_MCP_TOOLS_
       mcpTabBtns[0].props.onClick()
       await new Promise((r) => setTimeout(r, 30))
     })
-    const mcpEditBtns = renderer.root.findAll((node) => node.type === 'button' && typeof node.props.onClick === 'function' && String(node.props.title || '').includes('编辑'))
+    const mcpEditBtns = renderer.root.findAll((node) => node.type === 'button' && typeof node.props.onClick === 'function' && node.props['aria-label'] === '编辑 MCP 配置 old-mcp')
+    assert.equal(mcpEditBtns[0]?.props.title, undefined)
     assert.ok(mcpEditBtns.length >= 1, 'MCP tab must render edit button for standalone MCP')
     await act(async () => {
       mcpEditBtns[0].props.onClick({ stopPropagation() {}, preventDefault() {}, currentTarget: mockEl() })

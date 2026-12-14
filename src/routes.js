@@ -22,7 +22,7 @@ import {
 } from './install.js'
 import { getConnectorEntry, getConnectorId, isConnectorActive, oauthConnectorStatus, userMcpConfig } from './mcp/definitions.js'
 import {
-  toggleConnector, verifyConnectorAuth, saveConnectorAuth, enableConnector, probeConnectorAuth, probeUserMcpUpdate,
+  toggleConnector, verifyConnectorAuth, saveConnectorAuth, enableConnector, probeConnectorAuth, probeUserMcpUpdate, probeFailure,
   unregisterConnector, removeUserMcp, renameUserMcp,
 } from './mcp/connectors.js'
 import { fetchConnectorTools } from './mcp/discovery.js'
@@ -912,7 +912,7 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
       const body = await readJsonBody(req)
       const name = safeSegment(normalizeMcpName(body.name), 'MCP 名称')
       const probe = await probeConnectorAuth('user-mcp', name, body)
-      if (!probe.ok) return sendJson(res, 200, { ok: false, error: probe.error, ...(probe.authExpired ? { authExpired: true } : {}) })
+      if (!probe.ok) return sendJson(res, 200, probeFailure(probe))
       const result = saveConnectorAuth('user-mcp', name, body, { probe })
       if (result && result.ok) {
         const state = readState()
@@ -950,7 +950,7 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
       let probe
       if (enable) {
         probe = await probeUserMcpUpdate(oldName, name, cfg)
-        if (!probe.ok) return sendJson(res, 200, { ok: false, error: probe.error, ...(probe.authExpired ? { authExpired: true } : {}) })
+        if (!probe.ok) return sendJson(res, 200, probeFailure(probe))
         state = readState()
         idx = state.userMcps?.findIndex(x => x?.name === oldName) ?? -1
         if (idx < 0 || JSON.stringify(state.userMcps[idx]) !== JSON.stringify(saved)

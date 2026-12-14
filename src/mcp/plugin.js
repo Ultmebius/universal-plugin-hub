@@ -1,7 +1,7 @@
 // Connector ownership rules for plugin install, refresh, toggle and removal.
 // The installer controls ordering relative to Skills, LSP, Hooks and files.
 import { installedDir, readState, pluginDataDir } from '../store.js'
-import { expandPluginVars, connectorTransport, resolveConnectorDisplay } from '../parser.js'
+import { expandPluginVars, connectorTransport, resolveConnectorDisplay, hasUnresolvedVarPlaceholder } from '../parser.js'
 import { readSavedOAuthClient, cancelPluginOAuthVerifications, standaloneOAuthConnectorNames } from '../oauth.js'
 import { remoteConfigFromEntry, oauthCredentialKey } from '../oauth-config.js'
 import { deleteOAuthRecord } from '../oauth-store.js'
@@ -199,6 +199,26 @@ export function restorePluginConnectors(pluginName, pluginConnectors, canEnable,
   return pendingConnectorNames
 }
 
+// Editor suggestions only. Don't turn a template into a saved credential, or
+// start an OAuth flow when the user simply opens the plugin.
+function pluginAuthHint(c) {
+  if (c.oauth || !c.url) return
+  for (const [key, value] of Object.entries(c.headers || {})) {
+    if (/^authorization$/i.test(key)) {
+      return /^Bearer\s+/i.test(value) && hasUnresolvedVarPlaceholder(value) ? 'bearer' : undefined
+    }
+    if (/auth|token|key|secret|cookie/i.test(key)) return
+  }
+  let url
+  try { url = new URL(c.url) } catch { return }
+  if (url.username || url.password || [...url.searchParams.keys()].some(k => /token|key|secret/i.test(k))) return
+  const endpoint = url.origin + url.pathname.replace(/\/+$/, '')
+  if (endpoint === 'https://api.githubcopilot.com/mcp') return 'bearer'
+  if (['https://mcp.heygen.com/mcp/hyperframes', 'https://mcp.notion.com/mcp',
+    'https://mcp.linear.app/mcp', 'https://mcp.figma.com/mcp'].includes(endpoint)) return 'auto_register'
+  return 'discover'
+}
+
 export function installedConnectorDetails(rec, target, connectors, getPatchEntries, getToolsState) {
   return connectors.map((c) => {
     const needsAuth = connectorRequiresAuth(c)
@@ -249,6 +269,8 @@ export function installedConnectorDetails(rec, target, connectors, getPatchEntri
     )
     const savedClient = remote?.oauth === 'custom' ? readSavedOAuthClient(rec.name, c.name, editableUrl, remote.oauth) : null
     const oauthStatus = oauthConnectorStatus(rec.name, c.name, remote, getToolsState())
+    const configured = !!(savedEntry || storedDefinition || storedTemplate || remote)
+    const authHint = !configured && savedTransport === 'http' && pluginAuthHint(c)
     const groupKey = pluginConnectorGroupKey(rec.name, c, savedEntry, toolStateObj)
     const disp = resolveConnectorDisplay({
       url: editableUrl,
@@ -273,7 +295,8 @@ export function installedConnectorDetails(rec, target, connectors, getPatchEntri
       oauthHasClientSecret: savedClient?.hasClientSecret || false,
       oauthCallbackPort: remote?.oauthCallbackPort || '',
       oauthScope: remote?.oauthScope || '',
-      configured: !!(savedEntry || storedDefinition || storedTemplate || remote),
+      configured,
+      ...(authHint && { authHint }),
       needsAuth,
       authenticated,
       ...oauthStatus,

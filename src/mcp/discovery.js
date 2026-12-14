@@ -80,8 +80,9 @@ async function discoverConnectorTools(pluginName, connectorName, forceFresh, isC
   // reporting ok:true with an empty list made the UI claim the server exposes
   // no tools. A cached list is different: it is still usable, and surfacing it
   // as an error replaced the whole row (and its toggles) with a failure notice.
-  if (hasCachedTools) return { ok: true, stale: true, tools: cached, disabledTools, message: probeError }
-  return { ok: false, tools: [], disabledTools, message: probeError }
+  const failure = { disabledTools, message: probeError, ...(probe.timedOut && { timedOut: true, stage: probe.stage }) }
+  if (hasCachedTools) return { ...failure, ok: true, stale: true, tools: cached }
+  return { ...failure, ok: false, tools: [] }
 }
 
 function cacheConnectorTools(key, tools) {

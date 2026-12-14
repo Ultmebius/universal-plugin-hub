@@ -100,6 +100,7 @@ function setupClientHarness(t, { initialCache = {}, fetchHandler }) {
     dispatchEvent(event) { dispatchedEvents.push(event?.type || String(event)) },
   }
   const mockWin = {
+    fetch: fetchHandler,
     __ModuleLoader__: { load: (def) => { loadedModule = def } },
     addEventListener() {}, removeEventListener() {},
     getComputedStyle: () => ({ backgroundColor: '', color: '' }),
@@ -187,15 +188,130 @@ test('McpDiscoveryStatus excludes deleted/renamed tools from disabled count whil
     info: { tools: [{ name: 'new_tool_a' }, { name: 'new_tool_b' }], disabledTools: ['deleted_old_tool'] },
   })
   const textGhost = JSON.stringify(ghostOnly)
-  assert.match(textGhost, /2 tools enabled/)
+  assert.equal(ghostOnly.children[0].children[0], '2 tools')
   assert.doesNotMatch(textGhost, /disabled/)
 
   const mixed = context.status({
     info: { tools: [{ name: 'keep_on' }, { name: 'keep_off' }], disabledTools: ['keep_off', 'deleted_old_tool'] },
   })
   const textMixed = JSON.stringify(mixed)
-  assert.match(textMixed, /1 tools enabled/)
+  assert.equal(mixed.children[0].children[0], '1 tool (1 disabled)')
   assert.match(textMixed, /\(1 disabled\)/)
+})
+
+test('plugin OAuth timeouts offer retry and preserve the working sign-in', async t => {
+  const connector = { name: 'hyperframes', type: 'http', url: 'https://fixture.test/mcp', oauth: 'auto_register', configured: true, oauthAuthenticated: true }
+  const probes = []
+  const response = body => ({ ok: true, status: 200, json: async () => body })
+  const h = setupClientHarness(t, { fetchHandler: async (url, opts) => {
+    if (url.endsWith('/state')) return response({
+      sources: [{ id: 'official', name: 'Official', builtin: true }],
+      plugins: [{ name: 'fixture', sourceId: 'official', installed: true, enabled: true, connectors: [connector] }],
+    })
+    if (url.endsWith('/toggle')) return response({ ok: false, timedOut: true, stage: 'initialize', error: 'MCP 初始化超时（8 秒）' })
+    if (url.endsWith('/verify')) {
+      probes.push(JSON.parse(opts.body))
+      return response(probes.length === 1
+        ? { ok: false, timedOut: true, stage: 'initialize', message: 'MCP 初始化超时（8 秒）' }
+        : { ok: true, toolsCount: 27 })
+    }
+    return response({ ok: true, groups: [], plugins: [], mcps: [] })
+  } })
+  let renderer
+  await h.act(async () => {
+    renderer = h.TestRenderer.create(ReactCreate(h, h.MainSection, { ctx: h.mockCtx }), { createNodeMock: h.mockEl })
+    await new Promise(resolve => setTimeout(resolve, 30))
+  })
+  try {
+    const button = label => renderer.root.findAll(n => n.type === 'button' && (n.children.includes(label) || n.props['aria-label'] === label || n.findAll(c => c.children?.includes?.(label)).length))[0]
+    const click = label => h.act(async () => { assert.ok(button(label), label); await button(label).props.onClick() })
+    await click('MCP')
+    await click('启用')
+    assert.ok(button('重试'), 'enable timeout leaves a retry on the row')
+    await click('编辑 MCP 配置 hyperframes')
+    await click('测试连接')
+    assert.ok(!button('登录并连接'))
+    const footer = renderer.root.findByProps({ className: 'cpm-mcp-footer' })
+    await h.act(async () => { await footer.find(n => n.type === 'button' && n.children.includes('重试')).props.onClick() })
+    assert.deepEqual(probes.map(p => p.probeOnly), [true, true])
+    assert.ok(button('测试连接'))
+  } finally {
+    await h.act(async () => renderer.unmount())
+  }
+})
+
+test('a saved custom OAuth secret does not force a second login when activation times out', async t => {
+  const connector = { name: 'custom', type: 'http', url: 'https://fixture.test/mcp', oauth: 'custom', oauthClientId: 'fixture' }
+  const response = body => ({ ok: true, status: 200, json: async () => body })
+  const calls = []
+  const h = setupClientHarness(t, { fetchHandler: async (url, opts) => {
+    if (url.endsWith('/state')) return response({
+      sources: [{ id: 'official', name: 'Official', builtin: true }],
+      plugins: [{ name: 'fixture', sourceId: 'official', installed: true, enabled: true, connectors: [connector] }],
+    })
+    if (url.endsWith('/verify') || url.endsWith('/auth')) {
+      calls.push([url.split('/').pop(), JSON.parse(opts.body).oauthClientSecret])
+      return response(url.endsWith('/verify') ? { ok: true } : { ok: false, timedOut: true, error: 'MCP 初始化超时' })
+    }
+    return response({ ok: true, groups: [], plugins: [], mcps: [] })
+  } })
+  let renderer
+  await h.act(async () => {
+    renderer = h.TestRenderer.create(ReactCreate(h, h.MainSection, { ctx: h.mockCtx }), { createNodeMock: h.mockEl })
+    await new Promise(resolve => setTimeout(resolve, 30))
+  })
+  try {
+    const button = label => renderer.root.findAll(n => n.type === 'button' && (n.props['aria-label'] === label || n.children.includes(label) || n.findAll(c => c.children?.includes?.(label)).length))[0]
+    const click = label => h.act(async () => { assert.ok(button(label), label); await button(label).props.onClick() })
+    await click('MCP')
+    await click('编辑 MCP 配置 custom')
+    await h.act(async () => renderer.root.find(n => n.type === 'input' && n.props.id?.endsWith('-oauthClientSecret')).props.onChange({ target: { value: 'test-secret' } }))
+    await click('登录并连接')
+    assert.equal(button('重试')?.props.disabled, false)
+    assert.ok(!button('登录并连接'))
+    await click('重试')
+    assert.deepEqual(calls.map(([route]) => route), ['verify', 'auth', 'auth'])
+    assert.equal(calls.at(-1)[1], '')
+  } finally { await h.act(async () => renderer.unmount()) }
+})
+
+test('a late HTTP challenge cannot override the current plugin auth choice or URL', async t => {
+  const connector = { name: 'remote', type: 'http', url: 'https://fixture.test/mcp', oauth: 'none', configured: false, authHint: 'discover' }
+  const response = body => ({ ok: true, status: 200, json: async () => body })
+  let respond
+  const h = setupClientHarness(t, { fetchHandler: async url => {
+    if (url.endsWith('/state')) return response({
+      sources: [{ id: 'official', name: 'Official', builtin: true }],
+      plugins: [{ name: 'fixture', sourceId: 'official', installed: true, enabled: true, connectors: [connector] }],
+    })
+    if (url.endsWith('/auth')) return new Promise(resolve => { respond = () => resolve(response({ ok: false, authHint: 'bearer', error: 'HTTP 401' })) })
+    if (url.endsWith('/verify')) return response({ ok: false, authHint: 'auto_register', status: 401 })
+    return response({ ok: true, groups: [], plugins: [], mcps: [] })
+  } })
+  let renderer
+  await h.act(async () => {
+    renderer = h.TestRenderer.create(ReactCreate(h, h.MainSection, { ctx: h.mockCtx }), { createNodeMock: h.mockEl })
+    await new Promise(resolve => setTimeout(resolve, 30))
+  })
+  try {
+    const button = label => renderer.root.findAll(n => n.type === 'button' && (n.props['aria-label'] === label || n.children.includes(label) || n.findAll(c => c.children?.includes?.(label)).length))[0]
+    const auth = () => renderer.root.find(n => n.props.options?.some?.(o => o.value === 'bearer'))
+    await h.act(async () => button('MCP').props.onClick())
+    for (const change of ['mode', 'url']) {
+      await h.act(async () => button('编辑 MCP 配置 remote').props.onClick())
+      let pending
+      await h.act(async () => { pending = button('保存并启用').props.onClick() })
+      await h.act(async () => {
+        if (change === 'mode') auth().props.onChange('none')
+        else renderer.root.findByProps({ value: connector.url }).props.onChange({ target: { value: 'https://different.test/mcp' } })
+      })
+      await h.act(async () => { respond(); await pending })
+      assert.equal(auth().props.value, 'none', change)
+      await h.act(async () => button('测试连接').props.onClick())
+      assert.equal(auth().props.value, change === 'mode' ? 'none' : 'auto_register')
+      await h.act(async () => renderer.root.findByProps({className:'cpm-mcp-close-top'}).props.onClick())
+    }
+  } finally { await h.act(async () => renderer.unmount()) }
 })
 
 test('expired OAuth turns the MCP off and both row controls show the sign-in prompt', async (t) => {
@@ -227,12 +343,13 @@ test('expired OAuth turns the MCP off and both row controls show the sign-in pro
     await h.act(async () => { mcpTab.props.onClick(); await new Promise((resolve) => setTimeout(resolve, 30)) })
 
     const exaToggle = findButton(node => node.props['aria-label'] === '重新登录 exa')
+    assert.ok(renderer.root.findAll(node => node.children.includes('登录凭证已过期')).length >= 2)
     const personalToggle = findButton(node => node.props['aria-label'] === '重新登录 personal')
     assert.equal(exaToggle?.props.className, 'cpm-toggle')
     assert.equal(personalToggle?.props.className, 'cpm-toggle')
     assert.equal(findButton(node => node.props.className === 'cpm-mcp-expand'), undefined)
 
-    const exaGear = exaToggle.parent.findAll(node => node.type === 'button' && node.props.title === '编辑 MCP 配置')[0]
+    const exaGear = exaToggle.parent.findByProps({ 'aria-label': '编辑 MCP 配置 exa' })
     for (const trigger of [exaToggle, exaGear, personalToggle]) {
       await h.act(async () => { await trigger.props.onClick() })
       const footer = renderer.root.findByProps({ className: 'cpm-mcp-footer-main' })
@@ -439,7 +556,7 @@ test('opening panel silently background-refreshes enabled MCPs with 60s cooldown
     assert.equal(freshRequests.length, 2, 'switching to MCP tab within 60s cooldown must not re-probe')
     const expandBtns = renderer.root.findAll((n) => n.type === 'button' && n.props.className === 'cpm-mcp-expand')
     assert.equal(expandBtns.length, 2)
-    assert.match(JSON.stringify(renderer.toJSON()), /2 tools enabled/)
+    assert.match(JSON.stringify(renderer.toJSON()), /"2 tools"/)
 
     // Expand user-stdio tools panel so we can verify no flicker/collapse during refreshes
     await h.act(async () => {
@@ -515,7 +632,7 @@ test('opening panel silently background-refreshes enabled MCPs with 60s cooldown
       'topbar refresh on MCP tab must force refresh all enabled user + plugin MCPs even within cooldown',
     )
     const afterManualTree = JSON.stringify(renderer.toJSON())
-    assert.match(afterManualTree, /3 tools enabled/)
+    assert.match(afterManualTree, /"3 tools"/)
     assert.match(afterManualTree, /v3_tool/)
     assert.match(afterManualTree, /刷新失败，显示上次解析结果：Connection refused/, 'manual failure must show inline warning on failed row')
     assert.match(afterManualTree, /部分 MCP 刷新失败/, 'manual partial failure must show summary Toast')
@@ -542,7 +659,7 @@ test('opening panel silently background-refreshes enabled MCPs with 60s cooldown
       ['user-mcp::user-stdio'],
       're-enabling stdio MCP must bypass 60s cooldown and background-refresh its tools',
     )
-    assert.match(JSON.stringify(renderer.toJSON()), /4 tools enabled/)
+    assert.match(JSON.stringify(renderer.toJSON()), /"4 tools"/)
 
     // 5b. Toggling HTTP MCP OFF -> ON must NOT fire a duplicate ?fresh=1 (backend already probed on enable)
     const freshBeforeHttpToggle = freshRequests.length
@@ -717,7 +834,7 @@ test('cold start with empty localStorage displays disk cache and still schedules
       mcpTabBtn.props.onClick()
       await new Promise((r) => setTimeout(r, 30))
     })
-    assert.match(JSON.stringify(renderer.toJSON()), /1 tools enabled/)
+    assert.match(JSON.stringify(renderer.toJSON()), /"1 tool"/)
     const expandBtn = renderer.root.find((n) => n.type === 'button' && n.props.className === 'cpm-mcp-expand')
     await h.act(async () => { expandBtn.props.onClick({ stopPropagation() {} }) })
     assert.match(JSON.stringify(renderer.toJSON()), /fresh_live_tool/)

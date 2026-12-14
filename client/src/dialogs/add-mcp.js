@@ -17,6 +17,7 @@
 			command: initial.command || "",
 			cwd: initial.cwd,
 			bearer: hasBearer, bearerToken: "", savedBearerUrl: hasBearer ? initial.url?.trim() : "",
+			...(owner && pluginAuthDefaults(initial.authHint)),
 			savedBearerHeader: savedBearer || "",
 			native: !!native,
 			savedBearerName: !native && !owner && hasBearer ? initial.name : undefined,
@@ -40,6 +41,8 @@
 			authExpired: initial.authExpired === true,
 		} : null);
 		const [connState, setConnState] = useState({ status: "untested", statusMessage: "", lastResult: null });
+		const currentForm = useRef(form);
+		currentForm.current = form;
 		const authExpired = oauthBaseline?.authExpired === true;
 		const isLogin = !native && needsOAuthLogin(form, oauthBaseline, form.name);
 		const markAuthExpired = () => {
@@ -131,6 +134,7 @@
 				statusMessage: msg,
 				lastResult: {
 					ok: false,
+					stage: err?.stage, timedOut: err?.timedOut,
 					message: msg,
 					status: httpStatus,
 					server: err?.server || form.name.trim(),
@@ -158,7 +162,9 @@
 				}
 			},
 			onError: (err) => {
-				if (err?.authExpired) markAuthExpired();
+				const hint = discoveredAuth(form, err);
+				if (hint) upd(hint);
+				else if (err?.authExpired) markAuthExpired();
 				else setConnState(toProbeErrorState(err));
 			},
 			onAbort: () => {
@@ -189,6 +195,10 @@
 					}
 					if (typeof setConnState === "function") setConnState({ status: "success", statusMessage: res.message || "验证成功", lastResult: res });
 					await save(verified);
+					// OAuth already stored the client secret. A retry of activation
+					// must use that credential, without starting another sign-in.
+					if (verified.oauthClientSecret) setForm(prev => prev === form
+						? { ...prev, oauthClientSecret: "", oauthHasClientSecret: true } : prev);
 					return;
 				}
 				if (!res.ok) {
@@ -261,7 +271,13 @@
 					: (initial ? "/mcps/update" : "/mcps");
 				const res = await api(saveUrl, { method: "POST", body: JSON.stringify(data) });
 				if (res && res.ok === false) {
-					if (res.authExpired) markAuthExpired();
+					// Editing remains available during save. Never apply a late
+					// challenge or timeout to a different draft.
+					if (currentForm.current !== form) return;
+					const hint = discoveredAuth(currentForm.current, res);
+					if (hint) upd(hint);
+					else if (res.authExpired) markAuthExpired();
+					else if (res.timedOut) setConnState(mcpSaveTimeoutState(res));
 					else showToast("保存失败", res.error || "配置校验未通过，请检查填写内容", { restart: false });
 					return;
 				}
@@ -417,13 +433,13 @@
 							disabled: testing || saving || !!oauthFlow.pending || !!authError || (form.transport === "stdio" && !!argsError),
 							onClick: () => localConfirmation.request(native ? { ...initial, args: JSON.stringify(initial.args) } : form, test),
 						}, oauthFlow.pending ? "等待授权…" : (testing ? "测试中…" : (
-							native ? "测试已保存配置" : isLogin ? "登录并连接" : "测试连接"
+							native ? "测试已保存配置" : isLogin ? "登录并连接" : connState.lastResult?.timedOut && !connState.lastResult.retrySave ? "重试" : "测试连接"
 						))),
 						h("button", {
 							className: "cpm-btn cpm-btn-primary",
-							disabled: testing || saving || !!oauthFlow.pending || (authExpired && isLogin) || !!authError || (form.transport === "stdio" && !!argsError),
+							disabled: testing || saving || !!oauthFlow.pending || isLogin || !!authError || (form.transport === "stdio" && !!argsError),
 							onClick: () => localConfirmation.request(form, () => save()),
-						}, saving ? "保存中…" : native ? "保存" : "保存并启用"),
+						}, saving ? "保存中…" : native ? "保存" : connState.lastResult?.retrySave ? "重试" : "保存并启用"),
 					),
 				),
 			),

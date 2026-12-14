@@ -56,6 +56,10 @@ async function remoteFixture(t, headerName = 'authorization') {
       res.write('{')
       return
     }
+    if (req.url === '/oauth-challenge') {
+      res.writeHead(401, { 'WWW-Authenticate': 'Bearer resource_metadata="https://example.test/.well-known/oauth-protected-resource"' }).end()
+      return
+    }
     if (req.headers[headerName] !== credential) {
       res.writeHead(401, { 'WWW-Authenticate': 'Bearer' }).end()
       return
@@ -63,6 +67,7 @@ async function remoteFixture(t, headerName = 'authorization') {
     const server = new Server({ name: 'fixture', version: '1' }, { capabilities: { tools: {} } })
     server.setRequestHandler(ListToolsRequestSchema, async ({ params }) => {
       if (req.url === '/list-error') throw new Error('fixture cannot list tools')
+      if (req.url === '/hang-list') await new Promise(resolve => res.once('close', resolve))
       return params?.cursor
         ? { tools: [{ name: 'second', inputSchema: { type: 'object' } }] }
         : { tools: [{ name: 'first', inputSchema: { type: 'object' } }], nextCursor: 'page-2' }
@@ -165,7 +170,57 @@ test('HTTP initialization timeout covers a response body that never finishes', a
   t.mock.method(AbortSignal, 'timeout', (ms) => timeout(ms === 8000 ? 200 : ms))
   const result = await call('POST', '/mcps', { name: 'hang', transport: 'http', url: remote.url + '/hang' })
   assert.equal(result.body.ok, false)
-  assert.match(result.body.error, /超时/)
+  assert.match(result.body.error, /初始化超时/)
+  assert.equal(result.body.timedOut, true)
+  assert.equal(result.body.stage, 'initialize')
+})
+
+test('HTTP verification identifies a slow list and never treats a timeout as expiry', async t => {
+  const remote = await remoteFixture(t)
+  const timeout = AbortSignal.timeout
+  const deadlines = []
+  t.mock.method(AbortSignal, 'timeout', ms => {
+    if (ms === 8000) deadlines.push(ms)
+    return timeout(ms === 8000 ? 500 : ms)
+  })
+  const { body } = await call('POST', '/mcps/verify', {
+    name: 'slow-list', transport: 'http', url: remote.url + '/hang-list', headers: remote.headers, probeOnly: true,
+  })
+  assert.equal(body.stage, 'tools/list')
+  assert.equal(body.timedOut, true)
+  assert.match(body.message, /工具列表超时/)
+  assert.ok(!body.authExpired)
+  assert.equal(deadlines.length, 2)
+})
+
+test('anonymous probe distinguishes OAuth metadata and plain Bearer challenges', async t => {
+  const remote = await remoteFixture(t)
+  for (const [path, hint] of [['/oauth-challenge', 'auto_register'], ['/token', 'bearer']]) {
+    const { body } = await call('POST', '/mcps/verify', {
+      name: 'challenge', transport: 'http', url: remote.url + path, probeOnly: true,
+    })
+    assert.equal(body.authHint, hint)
+    assert.ok(!body.authExpired)
+  }
+})
+
+test('unconfigured plugin connectors recommend authentication without overriding configured modes', async () => {
+  const { installedConnectorDetails } = await import('../src/mcp/plugin.js')
+  const target = installedDir('defaults')
+  mkdirSync(target, { recursive: true })
+  const heygen = 'https://mcp.heygen.com/mcp/hyperframes/'
+  const hint = (input, saved = {}) => installedConnectorDetails({ name: 'defaults' }, target,
+    [{ type: 'http', name: 'remote', url: heygen, ...input }], () => new Map(),
+    () => ({ 'defaults::remote': saved }))[0].authHint
+  assert.equal(hint({}), 'auto_register')
+  assert.equal(hint({ url: 'https://api.githubcopilot.com/mcp/' }), 'bearer')
+  assert.equal(hint({ url: 'https://example.org/mcp', headers: { authorization: 'Bearer ${TOKEN}' } }), 'bearer')
+  assert.equal(hint({ url: 'https://mcp.heygen.com.example.org/mcp' }), 'discover')
+  assert.equal(hint({ oauth: 'custom' }), undefined)
+  assert.equal(hint({ oauth: 'none' }), undefined)
+  assert.equal(hint({ headers: { 'X-API-KEY': '${KEY}' } }), undefined)
+  assert.equal(hint({ type: 'stdio', url: null, command: 'node' }), undefined)
+  assert.equal(hint({}, { savedConnectorDefinition: { url: heygen, oauth: 'none' } }), undefined)
 })
 
 test('plugin-owned Headers survive disable and re-enable and still appear in the editor', async (t) => {

@@ -286,6 +286,12 @@ function cleanOAuthProbeError(err) {
   return raw.replace(/^无法启动\s+.+?:\s+(?!\/\/)/, '').trim() || raw
 }
 
+// Only forward public diagnostics. Probes may also contain the private definition.
+export function probeFailure({ error, stage, timedOut, authExpired, authHint }) {
+  return { ok: false, error, ...(stage && { stage }), ...(timedOut && { timedOut }),
+    ...(authExpired && { authExpired }), ...(authHint && { authHint }) }
+}
+
 export async function verifyConnectorAuth(pluginName, connectorName, payload, { pluginOwned = pluginName !== 'user-mcp' } = {}) {
   const definition = connectorDefinition(pluginName, connectorName, payload, pluginOwned)
   const { transport, url } = definition
@@ -346,9 +352,8 @@ export async function verifyConnectorAuth(pluginName, connectorName, payload, { 
     setRemoteVerification(pluginName, connectorName, definition, !probe.error)
   }
   return {
-    ok: !probe.error,
+    ...(probe.error ? probeFailure({ ...probe, error: errorMessage }) : { ok: true }),
     ...(probeOnly ? { mode: 'probe' } : {}),
-    ...(authExpired ? { authExpired: true } : {}),
     message: errorMessage || 'MCP 连接和工具列表验证通过',
     server: connectorName,
     transport,
@@ -431,7 +436,7 @@ export async function enableConnector(pluginName, connectorName, payload, option
       if (definition.transport === 'http' && (probe.status === 401 || probe.status === 403 || isOAuthExpiredError(probe.error))) {
         setRemoteVerification(pluginName, connectorName, definition, false)
       }
-      return { ok: false, error: probe.error, ...(probe.authExpired ? { authExpired: true } : {}) }
+      return probeFailure(probe)
     }
     if (options.automatic && duplicate(readMcpToolsState())) return { ok: false, skipped: true }
     return saveConnectorAuth(pluginName, connectorName, input, { ...options, probe })

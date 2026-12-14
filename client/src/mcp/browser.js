@@ -242,6 +242,7 @@
 		}, [globalToolData, loadGlobalTools, showToast, refreshState]);
 
 		const [pendingMcpToggles, setPendingMcpToggles] = useState({});
+		const [enableTimeouts, setEnableTimeouts] = useState({});
 		const [optimisticMcp, setOptimisticMcp] = useState({});
 		const renderMcpServerRow = (opts) => {
 			const { owner, name, transport, connected, canEdit, first, conn, plugin: ownerPlugin } = opts;
@@ -270,7 +271,9 @@
 				if (toggling) return;
 				if (native) return dsh.toggle(native);
 				if (authExpired) return onGear(true);
+				if (!serverEnabled && (conn?.authHint === "bearer" || conn?.authHint === "auto_register" || (!conn?.configured && conn?.oauth && conn.oauth !== "none"))) return onGear();
 				const nextEnabled = !serverEnabled;
+				if (enableTimeouts[key]) setEnableTimeouts(prev => ({ ...prev, [key]: null }));
 				setOptimisticMcp(prev => ({ ...prev, [key]: nextEnabled }));
 				setPendingMcpToggles(prev => ({ ...prev, [key]: true }));
 				try {
@@ -286,6 +289,11 @@
 							await (canEdit ? refreshMcps() : refreshState());
 							return;
 						}
+						if (nextEnabled && res.timedOut) {
+							setEnableTimeouts(prev => ({ ...prev, [key]: res.error }));
+							return;
+						}
+						if (nextEnabled && conn?.authHint === "discover" && res.authHint) return onGear(false, res.authHint);
 						showToast("操作失败", res.error || "请稍后重试", { restart: false });
 						return;
 					}
@@ -317,7 +325,7 @@
 
 			// Both kinds open the editor directly; plugin-owned connectors save
 			// through the connector auth route instead of the user-MCP route.
-			const onGear = (expired = authExpired) => {
+			const onGear = (expired = authExpired, authHint = conn?.authHint) => {
 				const auth = expired ? { authExpired: true, oauthAuthenticated: false } : {};
 				if (native) {
 					try { setEditMcp(dsh.editor(native)); }
@@ -327,7 +335,7 @@
 					setEditMcp({ ...opts.row, ...auth });
 					setEditMcpOwner(null);
 				} else {
-					setEditMcp({ ...conn, ...auth, name, transport: transport || "stdio" });
+					setEditMcp({ ...conn, ...auth, authHint, name, transport: transport || "stdio" });
 					setEditMcpOwner(owner);
 				}
 				setMcpDialog(true);
@@ -342,40 +350,30 @@
 
 			return h("div", {
 				key,
-				...(native ? { "data-connector-source": native.source, title: dshDescription(native) || undefined } : {}),
+				className: "cpm-mcp-server-row",
+				...(native ? { "data-connector-source": native.source } : {}),
 				...(ownerPlugin ? { role: "group", "aria-label": ownerName === name ? name : `${ownerName} 的 ${name}` } : {}),
 				onClick: onRowClick,
 				style: {
-					display: "flex", flexDirection: "column", padding: "12px 18px",
 					borderTop: first ? "none" : "1px solid var(--cpm-border)",
 					cursor: onRowClick ? "pointer" : undefined,
 				},
 			},
-				h("div", { style: { display: "flex", alignItems: "center", gap: 10 } },
-					// Outside the wrapping label group on purpose: inside it the extra
-					// 32px (24px box + 8px gap) tips "N tools enabled" onto a second
-					// line in a narrow pane, which grows the row and makes the whole
-					// left side look top-aligned. As a sibling it is centered by the
-					// row exactly like the gear and the switch.
+				h("div", { className: "cpm-mcp-server-header" },
+					// Keep the icon and actions centered even when the labels wrap.
 					ownerPlugin && h("span", {
 						className: "cpm-connector-owner-icon",
 					}, h(PluginIcon, { plugin: ownerPlugin, isDark, eager: true, preferPreview: true })),
-					// Baseline alignment, not center: the name is 14px/600 while the
-					// pill and the tool count are 11–11.5px, and centering each box
-					// leaves the smaller text sitting a couple of pixels high — the
-					// name reads as sagging below its own labels. One shared text
-					// baseline fixes all three at once. `align-items: center` still
-					// centers the icon and the right-hand buttons on the row.
-					h("div", { style: { flex: 1, minWidth: 0, display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" } },
+					h("div", { className: "cpm-mcp-server-labels" },
 						h(native ? "button" : "span", {
-							...(native ? { type: "button", className: "cpm-dsh-name", onClick: openNative, "aria-label": "打开 DSH 配置 " + name } : {}),
-							style: { fontSize: 14, fontWeight: 600, color: "var(--cpm-text)", overflowWrap: "anywhere" },
+							...(native ? { type: "button", className: "cpm-dsh-name", onClick: openNative, "aria-label": "打开 DSH 配置 " + name, "aria-description": dshDescription(native) || undefined } : {}),
+							style: { fontSize: 14, lineHeight: "20px", fontWeight: 600, color: "var(--cpm-text)", overflowWrap: "anywhere" },
 						}, name),
 						opts.badge && h("span", { className: "cpm-badge" }, opts.badge),
-						// inline-flex so the pill's text baseline is the one that aligns,
-						// instead of the padded box being pushed around as a block.
 						!official && (!native || transport) && h("span", { style: { display: "inline-flex", alignItems: "center", fontSize: 11, lineHeight: "16px", padding: "2px 8px", borderRadius: 6, background: "var(--cpm-pill-bg)", color: "var(--cpm-text)", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", flexShrink: 0 } }, transport === "stdio" ? "stdio" : "http"),
-						authExpired && h("span", { className: "cpm-mcp-auth-expired" }, "凭证已过期"),
+						authExpired && h("span", { className: "cpm-mcp-auth-expired" }, "登录凭证已过期"),
+						!enabled && !authExpired && enableTimeouts[key] && h(McpDiscoveryStatus, {
+							info: { error: enableTimeouts[key], timedOut: true }, onRetry: onToggleServer }),
 						enabled && native && !discovery && h("span", { className: "cpm-mcp-discovery" }, dshStatus(native)),
 						enabled && (!native || discovery) && h(McpDiscoveryStatus, { info: discovery,
 							expanded: isExpanded && (!native || !!info), onExpand: expand, onRetry: retry }),
@@ -383,9 +381,7 @@
 					(!native || native.canEdit) && h("button", {
 						type: "button",
 						className: "cpm-icon-btn",
-						title: "编辑 MCP 配置",
 						"aria-label": "编辑 MCP 配置 " + name,
-						style: { width: 30, height: 30, borderRadius: 10 },
 						onClick: () => onGear(),
 					}, h(IconSettings, { size: 15 })),
 					h("button", {

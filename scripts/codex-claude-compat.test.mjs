@@ -1178,7 +1178,8 @@ test('AddMcpDialog and authDialog separate probe vs OAuth login and share McpCon
       : updater
     dialogTransitions.push(next)
   }
-  const callbacks = runInNewContext('({' + clientSource.slice(pluginStart, pluginEnd) + '})', {
+  const timeoutFn = findFn(ast, 'mcpSaveTimeoutState')
+  const callbacks = runInNewContext(clientSource.slice(timeoutFn.start, timeoutFn.end) + '\n({' + clientSource.slice(pluginStart, pluginEnd) + '})', {
     setAuthDialog: applyDialogUpdate,
     refreshState: async () => {},
     loadConnectorTools: async (name) => { loadedTools.push(name) },
@@ -1218,6 +1219,21 @@ test('AddMcpDialog and authDialog separate probe vs OAuth login and share McpCon
   await failCallbacks.onFinished({ ok: true, server: 'exa', message: 'OAuth ok' })
   assert.equal(failTransitions.at(-1).saving, false, 'failed post-OAuth save must reset saving back to false')
   assert.equal(failToasts.length, 1)
+
+  verifiedPayloadRef.current = { ...verifiedPayloadRef.current, oauth: 'custom', oauthClientSecret: 'test-secret' }
+  applyDialogUpdate(prev => ({ ...prev, ...verifiedPayloadRef.current }))
+  const timedOut = callbacks.onFinished({ ok: true, server: 'exa', message: 'OAuth ok' })
+  resolveSave({ ok: false, error: 'MCP 初始化超时', timedOut: true, stage: 'initialize' })
+  await timedOut
+  const retry = dialogTransitions.at(-1)
+  assert.equal(retry.status, 'error')
+  assert.equal(retry.saving, false)
+  assert.equal(retry.statusMessage, 'MCP 初始化超时')
+  assert.equal(retry.lastResult.retrySave, true)
+  assert.equal(retry.lastResult.stage, 'initialize')
+  assert.equal(retry.oauthBaseline.oauthAuthenticated, true)
+  assert.equal(retry.oauthClientSecret, '')
+  assert.equal(retry.oauthHasClientSecret, true)
 
   // Public oauth session exposes server & toolsCount; no dead CSS/FORM_UI_KEYS leftovers
   const oauthModule = await import('../src/oauth.js')

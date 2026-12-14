@@ -1710,7 +1710,7 @@
 					h("div", { className: "cpm-search" },
 						h(IconSearch),
 						h("input", {
-							placeholder: mcpsOpen ? "搜索 MCP 或连接器…" : "Search plugins...",
+							placeholder: mcpsOpen ? "Search MCP..." : "Search plugins...",
 							value: mcpsOpen ? mcpQuery : query,
 							onChange: (e) => (mcpsOpen ? setMcpQuery : setQuery)(e.target.value),
 						}),

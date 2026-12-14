@@ -239,6 +239,20 @@
 			}
 			const msg = res.message || "获取能力列表失败";
 			if (background && typeof markMcpRefreshCooldown === "function") markMcpRefreshCooldown(key);
+			if (res.timedOut) {
+				// A stale reply contains the host's last verified list and preferences.
+				// Keep any local toggle made while the probe was running.
+				const latest = GLOBAL_MCP_TOOLS_CACHE[key];
+				const useSnapshot = latest === cached && res.stale && Array.isArray(res.tools);
+				const fallback = useSnapshot ? { tools, disabledTools } : latest;
+				if (useSnapshot) saveMcpToolsCache(key, fallback);
+				setData(prev => {
+					const list = fallback || (prev[slotKey]?.tools?.length ? prev[slotKey] : { tools, disabledTools });
+					return { ...prev, [slotKey]: { loading: false, timedOut: true, tools: list.tools, disabledTools: list.disabledTools,
+						...(list.tools.length ? { warning: msg } : { error: msg }) } };
+				});
+				return { ok: false, stale: !!res.stale, error: msg, tools, disabledTools };
+			}
 			if (res.ok && res.stale) {
 				setData((prev) => {
 					const cur = prev[slotKey];
@@ -347,16 +361,16 @@
 				h("span", { "aria-hidden": "true" }, "正在解析工具…"));
 			const retryNotice = message => h("span", { className: "cpm-mcp-discovery is-error", role: "status", "aria-live": "polite" },
 				h("span", { className: "cpm-mcp-discovery-message" }, message),
-				h("button", { type: "button", className: "cpm-mcp-retry", onClick: event => { event.stopPropagation(); onRetry(); } }, "重新解析"));
-			if (info.error) return retryNotice(`解析失败：${info.error}`);
+				h("button", { type: "button", className: "cpm-mcp-retry", onClick: event => { event.stopPropagation(); onRetry(); } }, info.timedOut ? "重试" : "重新解析"));
+			if (info.error) return retryNotice(info.timedOut ? info.error : `解析失败：${info.error}`);
 			const tools = info.tools || [], disabled = info.disabledTools || [];
 			const disabledSet = new Set(disabled);
 			const disabledCount = tools.filter(tool => disabledSet.has(typeof tool === "string" ? tool : tool.name)).length;
 			const active = (info.toolCount ?? tools.length) - disabledCount;
 			const expand = h("button", { type: "button", className: "cpm-mcp-expand", "aria-expanded": !!expanded,
 				onClick: event => { event.stopPropagation(); onExpand(); } },
-				h("span", { className: "cpm-connector-collapse-btn" + (expanded ? " is-expanded" : ""), "aria-hidden": "true" }, h(IconArrow, { size: 10 })),
-				h("span", null, `${active} tools enabled${disabledCount ? ` (${disabledCount} disabled)` : ""}`));
+				h("span", null, `${active} ${active === 1 ? "tool" : "tools"}${disabledCount ? ` (${disabledCount} disabled)` : ""}`),
+				h("span", { "aria-hidden": "true" }, h(IconArrow, { size: 13 })));
 			return info.warning
 				? h("span", { className: "cpm-mcp-discovery" }, expand, retryNotice(`刷新失败，显示上次解析结果：${info.warning}`))
 				: expand;
@@ -414,6 +428,7 @@
 							},
 							onBlur: (e) => onHoverEnd(e.currentTarget.parentElement),
 							"aria-disabled": !onToggleTool || undefined,
+							"aria-pressed": !isDisabled,
 							onClick: (e) => { e.stopPropagation(); onToggleTool?.(tName); },
 						},
 							h("span", { className: "cpm-mcp-tool-dot" }),

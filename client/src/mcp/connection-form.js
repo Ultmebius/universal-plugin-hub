@@ -38,6 +38,27 @@
 		return msg.length > 50 ? msg.slice(0, 48) + "…" : msg;
 	}
 
+	// Only unconfigured plugin HTTP rows carry a hint. Never retain a template
+	// as a token, and stop discovery as soon as the user chooses a mode.
+	function pluginAuthDefaults(hint) {
+		if (hint === "bearer") return { bearer: true, oauth: "none", discoverAuth: false };
+		if (hint === "auto_register") return { bearer: false, oauth: hint, discoverAuth: false };
+		return hint === "discover" ? { discoverAuth: true } : {};
+	}
+
+	function discoveredAuth(form, result) {
+		if (!form.discoverAuth || form.transport !== "http" || form.bearer || form.oauth !== "none"
+			|| form.headersList.some(row => !row.key.trim() || /^authorization$/i.test(row.key.trim()))) return null;
+		return ["auto_register", "bearer"].includes(result?.authHint) ? pluginAuthDefaults(result.authHint) : null;
+	}
+
+	function mcpSaveTimeoutState(result) {
+		return {
+			status: "error", statusMessage: result.error,
+			lastResult: { ok: false, timedOut: true, stage: result.stage, message: result.error, retrySave: true },
+		};
+	}
+
 	function needsOAuthLogin(form, baseline, fallbackName) {
 		if (!form || form.transport !== "http" || !form.oauth || form.oauth === "none") return false;
 		if (!baseline?.oauthAuthenticated) return true;
@@ -47,7 +68,7 @@
 			|| String(form.url || "").trim() !== String(baseline.url || "").trim()
 			|| (form.oauth || "none") !== (baseline.oauth || "none")
 			|| String(form.oauthClientId || "") !== String(baseline.oauthClientId || "")
-			|| String(form.oauthClientSecret || "").length > 0
+			|| (form.oauth === "custom" && !!form.oauthClientSecret)
 			|| String(form.oauthCallbackPort ?? "") !== String(baseline.oauthCallbackPort ?? "")
 			|| String(form.oauthScope || "") !== String(baseline.oauthScope || "");
 	}
@@ -254,7 +275,7 @@
 								h("div", { className: "cpm-mcp-diag-k", style: { marginBottom: 3 } }, "FAILED REQUEST"),
 								transport === "stdio"
 									? `stdio command failed: ${[command, args].filter(Boolean).join(" ") || "default execution"}`
-									: `POST ${url || lastResult?.endpoint || "endpoint"} → tools/list`,
+									: `POST ${url || lastResult?.endpoint || "endpoint"}${lastResult?.stage ? " → " + lastResult.stage : ""}`,
 							),
 						),
 					),

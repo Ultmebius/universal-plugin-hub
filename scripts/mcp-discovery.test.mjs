@@ -87,6 +87,20 @@ test('both UI loaders keep cached counts during navigation and show progress for
     assert.equal(state[key].warning, 'Service offline')
     assert.equal(state[key].tools[0].name, 'previous')
     assert.deepEqual(state[key].disabledTools, ['previous'])
+    // A timed-out refresh can still carry newer disk data than this window.
+    context.api = async () => ({ ok: true, stale: true, timedOut: true, message: 'slow',
+      tools: [{ name: 'current' }], disabledTools: ['current'] })
+    await load(...args, true)
+    assert.equal(state[key].tools[0].name, 'current')
+    assert.deepEqual(state[key].disabledTools, ['current'])
+    assert.deepEqual(cache['p::c'].disabledTools, ['current'], 'revisiting MCP must not restore an older enabled state')
+    assert.equal(state[key].warning, 'slow')
+    // A preference changed locally after starting a probe wins over its snapshot.
+    const delayed = load(...args, true, { background: true })
+    cache['p::c'] = state[key] = { tools: [{ name: 'current' }], disabledTools: [] }
+    await delayed
+    assert.deepEqual(state[key].disabledTools, [])
+    assert.deepEqual(cache['p::c'].disabledTools, [])
     context.api = async url => { requests.push(url); return { ok: true, tools: [], disabledTools: [] } }
     await load(...args, true)
     assert.equal(state[key].error, null)
@@ -143,11 +157,22 @@ test('server rows expose loading and actionable failure inline without expanding
   assert.equal(failed.props.role, 'status')
   const retry = all(failed).find(n => n.type === 'button')
   assert.match(JSON.stringify(retry), /重新解析/)
+  const timeout = context.status({ info: { timedOut: true, error: 'MCP 初始化超时' } })
+  assert.ok(all(timeout).some(n => n.type === 'button' && JSON.stringify(n).includes('重试')))
   retry.props.onClick({ stopPropagation() {} })
   assert.equal(retries, 1)
   const stale = context.status({ info: { tools: ['previous'], warning: 'Service offline' }, onRetry: () => retries++ })
   const staleNodes = all(stale)
-  assert.match(JSON.stringify(stale), /1 tools enabled/)
+  assert.match(JSON.stringify(stale), /"1 tool"/)
+  for (const [count, label] of [[0, '0 tools'], [1, '1 tool'], [46, '46 tools']]) {
+    for (const expanded of [false, true]) {
+      const toggle = context.status({ info: { toolCount: count }, expanded })
+      assert.equal(toggle.props['aria-expanded'], expanded)
+      assert.equal(toggle.children[0].children[0], label)
+      assert.equal(toggle.children[1].props['aria-hidden'], 'true')
+      assert.equal(toggle.children[1].children[0].type, context.IconArrow)
+    }
+  }
   assert.match(JSON.stringify(stale), /Service offline/)
   staleNodes.find(n => n.props.className === 'cpm-mcp-retry').props.onClick({ stopPropagation() {} })
   assert.equal(retries, 2)

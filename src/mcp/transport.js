@@ -154,8 +154,11 @@ async function connectHttpAndFetchTools(
   externalSignal,
 ) {
   if (externalSignal?.aborted) return { tools: [], error: 'MCP 探测已取消' }
-  const timeoutSignal = AbortSignal.timeout(timeout)
-  const signal = externalSignal ? AbortSignal.any([timeoutSignal, externalSignal]) : timeoutSignal
+  // Keep a deadline across all list pages, independent of time spent connecting.
+  const deadline = () => externalSignal ? AbortSignal.any([AbortSignal.timeout(timeout), externalSignal]) : AbortSignal.timeout(timeout)
+  let signal = deadline()
+  let stage = 'initialize'
+  let authHint
   let transport
   let requestTimeoutCode
   try {
@@ -169,27 +172,40 @@ async function connectHttpAndFetchTools(
     transport = new StreamableHTTPClientTransport(new URL(url), {
       requestInit: { headers: headers || {} },
       ...(authProvider ? { authProvider } : {}),
-      fetch: (input, init) => fetch(input, {
-        ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
-      }),
+      fetch: async (input, init) => {
+        const response = await fetch(input, {
+          ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
+        })
+        if (!authProvider && init?.method === 'POST' && response.status === 401) {
+          const challenge = response.headers.get('www-authenticate') || ''
+          if (/^Bearer(?:\s|$)/i.test(challenge)) {
+            authHint = /\bresource_metadata\s*=/i.test(challenge) ? 'auto_register' : 'bearer'
+          }
+        }
+        return response
+      },
     })
     const client = new Client({ name: 'universal-plugin-hub', version: '1.0.0' })
     await client.connect(transport, { timeout, signal })
+    stage = 'tools/list'
+    signal = deadline()
     const tools = await listMcpTools(client, { timeout, signal })
     return { tools, error: null, status: 200 }
   } catch (error) {
     const status = Number.isInteger(error?.code) && error.code >= 400 && error.code <= 599 ? error.code : undefined
-    const authExpired = !!authProvider && !signal.aborted && (error?.oauthAuthRequired === true || isOAuthExpiredError(error))
+    const timedOut = !externalSignal?.aborted && (signal.aborted || (requestTimeoutCode !== undefined && error?.code === requestTimeoutCode) || error?.name === 'TimeoutError')
+    const authExpired = !!authProvider && !timedOut && !externalSignal?.aborted && (error?.oauthAuthRequired === true || isOAuthExpiredError(error))
     const message = externalSignal?.aborted
       ? 'MCP 探测已取消'
-      : timeoutSignal.aborted || (requestTimeoutCode !== undefined && error?.code === requestTimeoutCode) || error?.name === 'TimeoutError'
-        ? `连接或解析 MCP 工具超时（${timeout / 1000} 秒）`
+      : timedOut
+        ? `MCP ${stage === 'initialize' ? '初始化' : '读取工具列表'}超时（${timeout / 1000} 秒）`
         : authExpired
           ? OAUTH_EXPIRED_MESSAGE
           : status === 401 || status === 403 ? `MCP 服务返回 HTTP ${status}，请检查 Headers 或 OAuth 授权`
             : status ? `MCP 服务返回 HTTP ${status}`
             : `连接或解析 MCP 工具失败：${error.message}`
-    return { tools: [], error: message, status, ...(authExpired ? { authExpired: true } : {}) }
+    return { tools: [], error: message, status, stage, ...(timedOut && { timedOut }),
+      ...(authHint && !timedOut && !externalSignal?.aborted && { authHint }), ...(authExpired && { authExpired }) }
   } finally {
     if (transport?.sessionId && !signal.aborted) await transport.terminateSession().catch(() => {})
     await transport?.close().catch(() => {})

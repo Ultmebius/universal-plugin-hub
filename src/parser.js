@@ -1966,7 +1966,7 @@ export function listConnectors(dir, manifest = readPluginManifest(dir), authenti
       ...(registryOnly ? {registryOnly: true} : {}),
       type: connectorTransport(cfg.type, cfg.url, cfg.command),
       ...(cfg.type === 'sse' || cfg.transport === 'sse' ? { declaredTransport: 'sse' } : {}),
-      ...(cfg.oauth === 'custom' || cfg.oauth === 'auto_register' ? { oauth: cfg.oauth } : {}),
+      ...(['none', 'custom', 'auto_register'].includes(cfg.oauth) ? { oauth: cfg.oauth } : {}),
       url: cfg.url || null,
       command: cfg.command || null,
       args: Array.isArray(cfg.args) ? cfg.args : [],

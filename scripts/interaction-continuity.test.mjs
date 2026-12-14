@@ -203,6 +203,32 @@ test('Skills loads once in the background across tabs and keeps identical or new
   assert.ok(browse.includes('!rows?.["skills-local"] ? (skillsLoadFailed ?'))
 })
 
+test('MCP count hover changes only foreground color and keeps keyboard focus visible', () => {
+  const hover = source.match(/\.cpm-mcp-expand:hover[^{]*\{([^}]+)\}/)[1]
+  assert.match(hover, /color: var\(--cpm-text\)/)
+  assert.doesNotMatch(hover, /background|box-shadow|border/)
+  assert.match(source, /\.cpm-mcp-expand:focus-visible\s*\{[^}]*outline: 2px/)
+  const disabled = source.match(/\.cpm-mcp-tool-pill\.is-disabled\s*\{([^}]+)\}/)[1]
+  assert.match(disabled, /opacity: 0\.45;/)
+  assert.match(disabled, /dashed/)
+  assert.match(source, /\.cpm-mcp-tool-pill\.is-disabled \.cpm-mcp-tool-dot\s*\{\s*background: #71717a;/)
+})
+
+test('MCP inline messages center the status dot and share the settings button curve for retry', () => {
+  assert.match(source, /\.cpm-mcp-auth-expired\s*\{[^}]*align-items: center;/)
+  const action = source.match(/\.cpm-mcp-server-header > \.cpm-icon-btn,\s*\.cpm-mcp-retry\s*\{([^}]+)\}/)?.[1] || ''
+  assert.match(action, /min-height: 30px;/)
+  assert.match(action, /border-radius: 10px;/)
+  assert.match(action, /corner-shape: var\(--cpm-icon-corner-shape\);/)
+})
+
+test('MCP status dots stay round and keep their size on hover', () => {
+  const dot = source.match(/\.cpm-mcp-tool-dot\s*\{([^}]+)\}/)[1]
+  assert.match(dot, /width: 6px;\s*height: 6px;/)
+  assert.match(dot, /border-radius: 50%;\s*corner-shape: round;/)
+  assert.doesNotMatch(source, /:hover[^{}]*\.cpm-mcp-tool-dot\s*\{[^}]*(?:scale|transform|width|height|border-radius):/)
+})
+
 test('MCP tool chips draw a single outer hover outline', () => {
   const hoverEdges = [...source.matchAll(/\.cpm-mcp-tool-pill-wrap:hover > \.cpm-mcp-tool-pill:not\(\.is-disabled\) \{([^}]+)\}/g)].filter(([, css]) => css.includes('border-color'))
   assert.equal(hoverEdges.length, 1)

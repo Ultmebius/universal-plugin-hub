@@ -30,8 +30,11 @@
 		const [togglingConn, setTogglingConn] = useState(null);
 		const [optimisticEnabled, setOptimisticEnabled] = useState(null);
 		const [optimisticConn, setOptimisticConn] = useState({});
+		const [enableTimeouts, setEnableTimeouts] = useState({});
 		const [confirmRemove, setConfirmRemove] = useState(false);
 		const [authDialog, setAuthDialog] = useState(null);
+		const currentAuthDialog = useRef(authDialog);
+		currentAuthDialog.current = authDialog;
 		const [expandedConnectors, setExpandedConnectors] = useState({});
 		useEffect(() => { setOptimisticEnabled(null); setOptimisticConn({}); }, [record?.name]);
 		const [connectorToolsData, setConnectorToolsData] = useState(() => {
@@ -159,6 +162,8 @@
 			} : null),
 			onError: (err) => {
 				if (err?.authExpired) return markAuthExpired();
+				const hint = discoveredAuth(authDialog, err);
+				if (hint) return updateAuthDialog(hint);
 				setAuthDialog((prev) => {
 					if (!prev) return null;
 					const rawMsg = err?.message || err;
@@ -174,6 +179,7 @@
 						lastResult: {
 							ok: false,
 							message: msg,
+							stage: err?.stage, timedOut: err?.timedOut,
 							status: httpStatus,
 							server: err?.server || prev.connectorName,
 							transport: prev.transport,
@@ -219,8 +225,14 @@
 						const saved = await persistAuthDialog(verified);
 						if (saved?.ok === false) {
 							if (saved.authExpired) return markAuthExpired();
-							setAuthDialog((prev) => prev ? { ...prev, saving: false } : null);
-							if (typeof showToast === "function") showToast("保存失败", saved.error || "配置校验未通过，请检查填写内容", { restart: false });
+							setAuthDialog(prev => {
+								if (prev?.connectorName !== connName) return prev;
+								if (prev.lastResult !== res) return { ...prev, saving: false };
+								return { ...prev, saving: false,
+									...(saved.timedOut && mcpSaveTimeoutState(saved)),
+									...(verified.oauthClientSecret && { oauthClientSecret: "", oauthHasClientSecret: true }) };
+							});
+							if (!saved.timedOut && typeof showToast === "function") showToast("保存失败", saved.error || "配置校验未通过，请检查填写内容", { restart: false });
 							return;
 						}
 						await refreshState();
@@ -537,6 +549,7 @@
 		const toggleConn = async (connectorName, currentConnected, connector) => {
 			if (toggling || updating || busy || togglingConn) return;
 			const nextConnected = !currentConnected;
+			if (enableTimeouts[connectorName]) setEnableTimeouts(prev => ({ ...prev, [connectorName]: null }));
 			setOptimisticConn((prev) => ({ ...prev, [connectorName]: nextConnected }));
 			setTogglingConn(connectorName);
 			try {
@@ -549,6 +562,10 @@
 					if (result.authExpired) {
 						openAuthDialog(connectorName, connector, true);
 						await refreshState();
+						return;
+					}
+					if (nextConnected && result.timedOut) {
+						setEnableTimeouts(prev => ({ ...prev, [connectorName]: result.error }));
 						return;
 					}
 					await refreshState();
@@ -692,6 +709,7 @@
 				args: rawArgs,
 				envList: envEntries,
 				oauth: initOAuth,
+				...pluginAuthDefaults(connObj?.authHint),
 				oauthClientId: initClientId,
 				oauthClientSecret: "",
 				oauthHasClientSecret: (connObj && connObj.oauthHasClientSecret) === true,
@@ -1057,8 +1075,10 @@
 											transition: "all 0.15s ease",
 										},
 										onClick: isPendingVerify ? () => openAuthDialog(cName, c, authExpired) : undefined,
-									}, authExpired ? "○ 凭证已过期" : (isConnected ? "● 已连接" : (isPendingVerify ? "○ 待验证" : "○ 未连接"))),
+									}, authExpired ? "○ 登录凭证已过期" : (isConnected ? "● 已连接" : (isPendingVerify ? "○ 待验证" : "○ 未连接"))),
 
+									!isEnabled && !authExpired && enableTimeouts[cName] && h(McpDiscoveryStatus, {
+										info: { error: enableTimeouts[cName], timedOut: true }, onRetry: () => toggleConn(cName, false, c) }),
 									isEnabled && h(McpDiscoveryStatus, {
 										info: toolsInfo, expanded: isExpanded,
 										onExpand: () => toggleExpandConnector(cName), onRetry: () => loadConnectorTools(cName, true),
@@ -1212,19 +1232,31 @@
 								disabled: authDialog.testing || authDialog.saving || !!oauthFlow.pending || !!mcpBearerProblem(authDialog) || (authDialog.transport === "stdio" && !!getArgsJsonError(authDialog.args)),
 								onClick: runAuthTest,
 							}, oauthFlow.pending ? "等待授权…" : (authDialog.testing ? "测试中…" : (
-								needsOAuthLogin(authDialog, authDialog.oauthBaseline, authDialog.connectorName) ? "登录并连接" : "测试连接"
+								needsOAuthLogin(authDialog, authDialog.oauthBaseline, authDialog.connectorName) ? "登录并连接" : authDialog.lastResult?.timedOut && !authDialog.lastResult.retrySave ? "重试" : "测试连接"
 							))),
 
 							h("button", {
 								className: "cpm-btn cpm-btn-primary",
-								disabled: authDialog.saving || authDialog.testing || !!oauthFlow.pending || (authDialog.authExpired && needsOAuthLogin(authDialog, authDialog.oauthBaseline, authDialog.connectorName)) || !!mcpBearerProblem(authDialog) || (authDialog.transport === "stdio" && !!getArgsJsonError(authDialog.args)),
+								disabled: authDialog.saving || authDialog.testing || !!oauthFlow.pending || needsOAuthLogin(authDialog, authDialog.oauthBaseline, authDialog.connectorName) || !!mcpBearerProblem(authDialog) || (authDialog.transport === "stdio" && !!getArgsJsonError(authDialog.args)),
 								onClick: async () => {
 									setAuthDialog((prev) => prev ? { ...prev, saving: true } : null);
 									try {
 										const connName = authDialog.connectorName;
 										const res = await persistAuthDialog();
 										if (res && res.ok === false) {
+											// Ignore the saving indicator when comparing editable fields.
+											const current = currentAuthDialog.current;
+											if (!current || mcpFormFingerprint(current) !== mcpFormFingerprint(authDialog)) {
+												setAuthDialog(prev => prev?.connectorName === connName ? { ...prev, saving: false } : prev);
+												return;
+											}
 											if (res.authExpired) return markAuthExpired();
+											const hint = discoveredAuth(current, res);
+											if (hint) return updateAuthDialog({ ...hint, saving: false });
+											if (res.timedOut) {
+												setAuthDialog(prev => prev && { ...prev, saving: false, ...mcpSaveTimeoutState(res) });
+												return;
+											}
 											showToast("保存失败", res.error || "配置校验未通过，请检查填写内容", { restart: false });
 											setAuthDialog((prev) => prev ? { ...prev, saving: false } : null);
 											return;
@@ -1261,7 +1293,7 @@
 										} : null);
 									}
 								},
-							}, authDialog.saving ? "保存中…" : "保存并启用"),
+							}, authDialog.saving ? "保存中…" : authDialog.lastResult?.retrySave ? "重试" : "保存并启用"),
 						),
 					),
 				),

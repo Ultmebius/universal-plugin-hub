@@ -138,6 +138,7 @@
 						],
 						onChange: (value) => onChange({
 							bearer: value === "bearer",
+							discoverAuth: false,
 							bearerToken: "",
 							oauth: value === "bearer" ? "none" : value,
 							// Collapse blank rows on entry only. Keep populated headers for conflict checks.

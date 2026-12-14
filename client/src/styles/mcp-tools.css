@@ -106,6 +106,31 @@
 /* The owning plugin's icon on a plugin connector row. A 24px well around a
    14px label reads as "a little bigger than the name" without touching the
    row height: the 30px action buttons on the right already set it. */
+.cpm-mcp-overview { container: mcp-overview / inline-size; }
+.cpm-mcp-server-row {
+	display: flex;
+	flex-direction: column;
+	padding: 12px 18px;
+}
+.cpm-mcp-server-header {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+.cpm-mcp-server-labels {
+	display: flex;
+	flex: 1;
+	min-width: 0;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 4px 8px;
+}
+@container mcp-overview (max-width: 440px) {
+	.cpm-mcp-server-row { padding-inline: 12px; }
+	.cpm-mcp-server-header { gap: 8px; }
+	.cpm-mcp-server-labels { column-gap: 6px; }
+}
+
 .cpm-connector-owner-icon {
 	--cpm-icon-size: 24px;
 	display: inline-flex;
@@ -125,62 +150,42 @@
 	outline-offset: 3px;
 	border-radius: 3px;
 }
-[data-connector-source]:hover .cpm-dsh-name {
-	text-decoration: underline;
-	text-underline-offset: 3px;
-}
 
-.cpm-connector-collapse-btn {
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	width: 16px;
-	height: 16px;
-	border-radius: 0;
-	border: none;
-	background: transparent !important;
-	box-shadow: none !important;
-	color: var(--cpm-muted);
-	cursor: pointer;
-	padding: 0;
-	margin: 0;
-	transition: color 0.18s cubic-bezier(0.16, 1, 0.3, 1);
-}
-.cpm-connector-collapse-btn:hover {
-	background: transparent !important;
-	color: var(--cpm-text);
-	border: none !important;
-	box-shadow: none !important;
-}
-.cpm-connector-collapse-btn svg {
-	transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
-}
-.cpm-connector-collapse-btn.is-expanded svg {
-	transform: rotate(180deg);
-}
-
-/* "N tools enabled" disclosure toggle on the MCP page rows */
+/* The count and chevron share a target just inside the 30px action height. */
 .cpm-mcp-expand {
 	display: inline-flex;
 	align-items: center;
 	gap: 4px;
+	box-sizing: border-box;
+	min-height: 28px;
+	max-width: 100%;
 	border: none;
 	background: transparent;
-	/* Real hit area: the label alone was a 11.5px-tall target sitting inside a
-	   row whose blank space navigates away, so misses sent users to the
-	   plugin page. Negative margins keep the text where it was. */
-	padding: 4px 8px;
-	margin: -4px 0 -4px -8px;
-	border-radius: 8px;
-	font-size: 11.5px;
-	font-weight: 500;
+	padding: 4px 6px;
+	margin-inline-start: -2px;
+	border-radius: 7px;
+	font: inherit;
+	font-size: 13px;
+	line-height: 20px;
+	font-weight: 400;
+	font-variant-numeric: tabular-nums;
 	color: var(--cpm-muted);
 	cursor: pointer;
 	user-select: none;
-	transition: background .15s ease, color .15s ease;
+	transition: color 140ms ease;
 }
-.cpm-mcp-expand:hover {
+.cpm-mcp-expand:hover, .cpm-mcp-expand:focus-visible {
 	color: var(--cpm-text);
+}
+.cpm-mcp-expand svg {
+	transform: rotate(-90deg);
+	transition: transform 160ms ease-out;
+}
+.cpm-mcp-expand[aria-expanded="true"] svg {
+	transform: rotate(0deg);
+}
+@media (prefers-reduced-motion: reduce) {
+	.cpm-mcp-expand, .cpm-mcp-expand svg { transition: none; }
 }
 
 .cpm-mcp-tools-panel {
@@ -334,17 +339,13 @@
 	transform: none !important;
 }
 .cpm-mcp-tool-dot {
-	width: 5.5px;
-	height: 5.5px;
+	width: 6px;
+	height: 6px;
 	border-radius: 50%;
+	corner-shape: round;
 	flex-shrink: 0;
 	background: #10b981;
 	box-shadow: 0 0 4px rgba(16, 185, 129, 0.4);
-	transition: all 0.15s ease;
-}
-.cpm-root:not(:has(.cpm-smart-hover[data-pointer-inside="true"])) .cpm-mcp-tool-pill:hover .cpm-mcp-tool-dot {
-	box-shadow: 0 0 7px rgba(16, 185, 129, 0.7);
-	transform: scale(1.15);
 }
 .cpm-mcp-tool-pill.is-disabled .cpm-mcp-tool-dot {
 	background: #71717a;
@@ -381,7 +382,7 @@
 .cpm-smart-hover {
 	user-select: text;
 }
-.cpm-root:has(.cpm-smart-hover[data-pointer-inside="true"]) :is(.cpm-card, .cpm-mcp-tool-dot) {
+.cpm-root:has(.cpm-smart-hover[data-pointer-inside="true"]) .cpm-card {
 	transition: none;
 }
 .cpm-smart-hover .cpm-preview-header,

@@ -360,14 +360,16 @@ test('a plugin connector row shows its owning plugin icon without growing the ro
   assert.match(client, /plugin: r\.record,/)
 
   // The icon is a sibling of the wrapping label group, not a member of it:
-  // inside, its 32px pushes "N tools enabled" onto a second line in a narrow
+  // inside, its 32px pushes the tool count onto a second line in a narrow
   // pane, the row grows, and the whole left side reads top-aligned.
-  const leftGroupAt = body.indexOf('flex: 1, minWidth: 0, display: "flex"')
+  const leftGroupAt = body.indexOf('cpm-mcp-server-labels')
   assert.ok(leftGroupAt > 0, 'label group not found')
   assert.ok(body.indexOf('cpm-connector-owner-icon') < leftGroupAt, 'icon must precede the wrapping label group')
   assert.doesNotMatch(body.slice(leftGroupAt, leftGroupAt + 240), /cpm-connector-owner-icon/)
   // Vertical alignment: row, icon, name and both buttons share one center line.
-  assert.match(body, /display: "flex", alignItems: "center", gap: 10/)
+  assert.match(body, /cpm-mcp-server-header/)
+  assert.match(client, /\.cpm-mcp-server-header\s*\{[^}]*align-items: center;/)
+  assert.match(client, /\.cpm-mcp-server-labels\s*\{[^}]*align-items: center;/)
 
   // Height budget: the icon well must fit inside the row's existing tallest
   // element (the 30px action buttons), or every connector row grows.

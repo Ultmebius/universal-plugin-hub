@@ -494,7 +494,7 @@
 }
 .cpm-mcp-auth-expired {
 	display: inline-flex;
-	align-items: baseline;
+	align-items: center;
 	gap: 6px;
 	color: #92400e;
 	font-size: 11.5px;

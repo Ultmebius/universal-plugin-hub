@@ -57,6 +57,27 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 		return msg.length > 50 ? msg.slice(0, 48) + "…" : msg;
 	}
 
+	// Only unconfigured plugin HTTP rows carry a hint. Never retain a template
+	// as a token, and stop discovery as soon as the user chooses a mode.
+	function pluginAuthDefaults(hint) {
+		if (hint === "bearer") return { bearer: true, oauth: "none", discoverAuth: false };
+		if (hint === "auto_register") return { bearer: false, oauth: hint, discoverAuth: false };
+		return hint === "discover" ? { discoverAuth: true } : {};
+	}
+
+	function discoveredAuth(form, result) {
+		if (!form.discoverAuth || form.transport !== "http" || form.bearer || form.oauth !== "none"
+			|| form.headersList.some(row => !row.key.trim() || /^authorization$/i.test(row.key.trim()))) return null;
+		return ["auto_register", "bearer"].includes(result?.authHint) ? pluginAuthDefaults(result.authHint) : null;
+	}
+
+	function mcpSaveTimeoutState(result) {
+		return {
+			status: "error", statusMessage: result.error,
+			lastResult: { ok: false, timedOut: true, stage: result.stage, message: result.error, retrySave: true },
+		};
+	}
+
 	function needsOAuthLogin(form, baseline, fallbackName) {
 		if (!form || form.transport !== "http" || !form.oauth || form.oauth === "none") return false;
 		if (!baseline?.oauthAuthenticated) return true;
@@ -66,7 +87,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 			|| String(form.url || "").trim() !== String(baseline.url || "").trim()
 			|| (form.oauth || "none") !== (baseline.oauth || "none")
 			|| String(form.oauthClientId || "") !== String(baseline.oauthClientId || "")
-			|| String(form.oauthClientSecret || "").length > 0
+			|| (form.oauth === "custom" && !!form.oauthClientSecret)
 			|| String(form.oauthCallbackPort ?? "") !== String(baseline.oauthCallbackPort ?? "")
 			|| String(form.oauthScope || "") !== String(baseline.oauthScope || "");
 	}
@@ -273,7 +294,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 								h("div", { className: "cpm-mcp-diag-k", style: { marginBottom: 3 } }, "FAILED REQUEST"),
 								transport === "stdio"
 									? `stdio command failed: ${[command, args].filter(Boolean).join(" ") || "default execution"}`
-									: `POST ${url || lastResult?.endpoint || "endpoint"} → tools/list`,
+									: `POST ${url || lastResult?.endpoint || "endpoint"}${lastResult?.stage ? " → " + lastResult.stage : ""}`,
 							),
 						),
 					),
@@ -3994,7 +4015,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 }
 .cpm-mcp-auth-expired {
 	display: inline-flex;
-	align-items: baseline;
+	align-items: center;
 	gap: 6px;
 	color: #92400e;
 	font-size: 11.5px;
@@ -4278,6 +4299,31 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 /* The owning plugin's icon on a plugin connector row. A 24px well around a
    14px label reads as "a little bigger than the name" without touching the
    row height: the 30px action buttons on the right already set it. */
+.cpm-mcp-overview { container: mcp-overview / inline-size; }
+.cpm-mcp-server-row {
+	display: flex;
+	flex-direction: column;
+	padding: 12px 18px;
+}
+.cpm-mcp-server-header {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+.cpm-mcp-server-labels {
+	display: flex;
+	flex: 1;
+	min-width: 0;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 4px 8px;
+}
+@container mcp-overview (max-width: 440px) {
+	.cpm-mcp-server-row { padding-inline: 12px; }
+	.cpm-mcp-server-header { gap: 8px; }
+	.cpm-mcp-server-labels { column-gap: 6px; }
+}
+
 .cpm-connector-owner-icon {
 	--cpm-icon-size: 24px;
 	display: inline-flex;
@@ -4297,62 +4343,42 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	outline-offset: 3px;
 	border-radius: 3px;
 }
-[data-connector-source]:hover .cpm-dsh-name {
-	text-decoration: underline;
-	text-underline-offset: 3px;
-}
 
-.cpm-connector-collapse-btn {
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	width: 16px;
-	height: 16px;
-	border-radius: 0;
-	border: none;
-	background: transparent !important;
-	box-shadow: none !important;
-	color: var(--cpm-muted);
-	cursor: pointer;
-	padding: 0;
-	margin: 0;
-	transition: color 0.18s cubic-bezier(0.16, 1, 0.3, 1);
-}
-.cpm-connector-collapse-btn:hover {
-	background: transparent !important;
-	color: var(--cpm-text);
-	border: none !important;
-	box-shadow: none !important;
-}
-.cpm-connector-collapse-btn svg {
-	transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
-}
-.cpm-connector-collapse-btn.is-expanded svg {
-	transform: rotate(180deg);
-}
-
-/* "N tools enabled" disclosure toggle on the MCP page rows */
+/* The count and chevron share a target just inside the 30px action height. */
 .cpm-mcp-expand {
 	display: inline-flex;
 	align-items: center;
 	gap: 4px;
+	box-sizing: border-box;
+	min-height: 28px;
+	max-width: 100%;
 	border: none;
 	background: transparent;
-	/* Real hit area: the label alone was a 11.5px-tall target sitting inside a
-	   row whose blank space navigates away, so misses sent users to the
-	   plugin page. Negative margins keep the text where it was. */
-	padding: 4px 8px;
-	margin: -4px 0 -4px -8px;
-	border-radius: 8px;
-	font-size: 11.5px;
-	font-weight: 500;
+	padding: 4px 6px;
+	margin-inline-start: -2px;
+	border-radius: 7px;
+	font: inherit;
+	font-size: 13px;
+	line-height: 20px;
+	font-weight: 400;
+	font-variant-numeric: tabular-nums;
 	color: var(--cpm-muted);
 	cursor: pointer;
 	user-select: none;
-	transition: background .15s ease, color .15s ease;
+	transition: color 140ms ease;
 }
-.cpm-mcp-expand:hover {
+.cpm-mcp-expand:hover, .cpm-mcp-expand:focus-visible {
 	color: var(--cpm-text);
+}
+.cpm-mcp-expand svg {
+	transform: rotate(-90deg);
+	transition: transform 160ms ease-out;
+}
+.cpm-mcp-expand[aria-expanded="true"] svg {
+	transform: rotate(0deg);
+}
+@media (prefers-reduced-motion: reduce) {
+	.cpm-mcp-expand, .cpm-mcp-expand svg { transition: none; }
 }
 
 .cpm-mcp-tools-panel {
@@ -4506,17 +4532,13 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	transform: none !important;
 }
 .cpm-mcp-tool-dot {
-	width: 5.5px;
-	height: 5.5px;
+	width: 6px;
+	height: 6px;
 	border-radius: 50%;
+	corner-shape: round;
 	flex-shrink: 0;
 	background: #10b981;
 	box-shadow: 0 0 4px rgba(16, 185, 129, 0.4);
-	transition: all 0.15s ease;
-}
-.cpm-root:not(:has(.cpm-smart-hover[data-pointer-inside="true"])) .cpm-mcp-tool-pill:hover .cpm-mcp-tool-dot {
-	box-shadow: 0 0 7px rgba(16, 185, 129, 0.7);
-	transform: scale(1.15);
 }
 .cpm-mcp-tool-pill.is-disabled .cpm-mcp-tool-dot {
 	background: #71717a;
@@ -4553,7 +4575,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 .cpm-smart-hover {
 	user-select: text;
 }
-.cpm-root:has(.cpm-smart-hover[data-pointer-inside="true"]) :is(.cpm-card, .cpm-mcp-tool-dot) {
+.cpm-root:has(.cpm-smart-hover[data-pointer-inside="true"]) .cpm-card {
 	transition: none;
 }
 .cpm-smart-hover .cpm-preview-header,
@@ -4894,21 +4916,56 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	font-size: 11.5px;
 	line-height: 1.6;
 }
-.cpm-mcp-discovery.is-error { color: var(--cpm-text-secondary, var(--cpm-muted)); }
-.cpm-mcp-discovery-message { overflow-wrap: anywhere; }
+/* Match the tool count's visual inset without moving messages in dialogs. */
+.cpm-mcp-server-labels > :is(.cpm-mcp-auth-expired, .cpm-mcp-discovery) {
+	margin-inline-start: 4px;
+	min-height: 28px;
+	font-size: 13px;
+	line-height: 20px;
+}
+.cpm-mcp-server-labels > .cpm-mcp-auth-expired::before {
+	flex-basis: 6px;
+	block-size: 6px;
+}
+.cpm-mcp-discovery.is-error {
+	color: var(--cpm-text-sub);
+	flex-wrap: nowrap;
+	gap: 10px;
+}
+.cpm-mcp-discovery-message {
+	min-width: 0;
+	overflow-wrap: anywhere;
+	text-wrap: balance;
+}
+@container mcp-overview (max-width: 440px) {
+	.cpm-mcp-server-labels > :is(.cpm-mcp-auth-expired, .cpm-mcp-discovery) {
+		margin-inline-start: 0;
+	}
+}
+.cpm-mcp-server-header > .cpm-icon-btn,
 .cpm-mcp-retry {
-	min-height: 24px;
-	border: 1px solid var(--cpm-border);
-	border-radius: 7px;
-	background: var(--cpm-pill-bg);
+	min-height: 30px;
+	border-radius: 10px;
+	corner-shape: var(--cpm-icon-corner-shape);
+}
+.cpm-mcp-retry {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex: none;
+	box-sizing: border-box;
+	border: 1px solid var(--cpm-icon-btn-border);
+	background: var(--cpm-icon-btn-bg);
 	color: var(--cpm-text);
-	padding: 2px 8px;
+	padding: 4px 10px;
 	font: inherit;
+	line-height: 20px;
 	font-weight: 500;
+	white-space: nowrap;
 	cursor: pointer;
 	transition: background 120ms ease, transform 100ms ease;
 }
-.cpm-mcp-retry:hover { background: var(--cpm-hover); }
+.cpm-mcp-retry:hover { background: var(--cpm-icon-btn-hover); }
 .cpm-mcp-retry:active { transform: scale(0.97); }
 .cpm-mcp-retry:focus-visible, .cpm-mcp-expand:focus-visible { outline: 2px solid #3b82f6; outline-offset: 3px; }
 @media (prefers-reduced-motion: reduce) {
@@ -10265,6 +10322,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 		}, [globalToolData, loadGlobalTools, showToast, refreshState]);
 
 		const [pendingMcpToggles, setPendingMcpToggles] = useState({});
+		const [enableTimeouts, setEnableTimeouts] = useState({});
 		const [optimisticMcp, setOptimisticMcp] = useState({});
 		const renderMcpServerRow = (opts) => {
 			const { owner, name, transport, connected, canEdit, first, conn, plugin: ownerPlugin } = opts;
@@ -10293,7 +10351,9 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 				if (toggling) return;
 				if (native) return dsh.toggle(native);
 				if (authExpired) return onGear(true);
+				if (!serverEnabled && (conn?.authHint === "bearer" || conn?.authHint === "auto_register" || (!conn?.configured && conn?.oauth && conn.oauth !== "none"))) return onGear();
 				const nextEnabled = !serverEnabled;
+				if (enableTimeouts[key]) setEnableTimeouts(prev => ({ ...prev, [key]: null }));
 				setOptimisticMcp(prev => ({ ...prev, [key]: nextEnabled }));
 				setPendingMcpToggles(prev => ({ ...prev, [key]: true }));
 				try {
@@ -10309,6 +10369,11 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 							await (canEdit ? refreshMcps() : refreshState());
 							return;
 						}
+						if (nextEnabled && res.timedOut) {
+							setEnableTimeouts(prev => ({ ...prev, [key]: res.error }));
+							return;
+						}
+						if (nextEnabled && conn?.authHint === "discover" && res.authHint) return onGear(false, res.authHint);
 						showToast("操作失败", res.error || "请稍后重试", { restart: false });
 						return;
 					}
@@ -10340,7 +10405,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 
 			// Both kinds open the editor directly; plugin-owned connectors save
 			// through the connector auth route instead of the user-MCP route.
-			const onGear = (expired = authExpired) => {
+			const onGear = (expired = authExpired, authHint = conn?.authHint) => {
 				const auth = expired ? { authExpired: true, oauthAuthenticated: false } : {};
 				if (native) {
 					try { setEditMcp(dsh.editor(native)); }
@@ -10350,7 +10415,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 					setEditMcp({ ...opts.row, ...auth });
 					setEditMcpOwner(null);
 				} else {
-					setEditMcp({ ...conn, ...auth, name, transport: transport || "stdio" });
+					setEditMcp({ ...conn, ...auth, authHint, name, transport: transport || "stdio" });
 					setEditMcpOwner(owner);
 				}
 				setMcpDialog(true);
@@ -10365,40 +10430,30 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 
 			return h("div", {
 				key,
-				...(native ? { "data-connector-source": native.source, title: dshDescription(native) || undefined } : {}),
+				className: "cpm-mcp-server-row",
+				...(native ? { "data-connector-source": native.source } : {}),
 				...(ownerPlugin ? { role: "group", "aria-label": ownerName === name ? name : `${ownerName} 的 ${name}` } : {}),
 				onClick: onRowClick,
 				style: {
-					display: "flex", flexDirection: "column", padding: "12px 18px",
 					borderTop: first ? "none" : "1px solid var(--cpm-border)",
 					cursor: onRowClick ? "pointer" : undefined,
 				},
 			},
-				h("div", { style: { display: "flex", alignItems: "center", gap: 10 } },
-					// Outside the wrapping label group on purpose: inside it the extra
-					// 32px (24px box + 8px gap) tips "N tools enabled" onto a second
-					// line in a narrow pane, which grows the row and makes the whole
-					// left side look top-aligned. As a sibling it is centered by the
-					// row exactly like the gear and the switch.
+				h("div", { className: "cpm-mcp-server-header" },
+					// Keep the icon and actions centered even when the labels wrap.
 					ownerPlugin && h("span", {
 						className: "cpm-connector-owner-icon",
 					}, h(PluginIcon, { plugin: ownerPlugin, isDark, eager: true, preferPreview: true })),
-					// Baseline alignment, not center: the name is 14px/600 while the
-					// pill and the tool count are 11–11.5px, and centering each box
-					// leaves the smaller text sitting a couple of pixels high — the
-					// name reads as sagging below its own labels. One shared text
-					// baseline fixes all three at once. `align-items: center` still
-					// centers the icon and the right-hand buttons on the row.
-					h("div", { style: { flex: 1, minWidth: 0, display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" } },
+					h("div", { className: "cpm-mcp-server-labels" },
 						h(native ? "button" : "span", {
-							...(native ? { type: "button", className: "cpm-dsh-name", onClick: openNative, "aria-label": "打开 DSH 配置 " + name } : {}),
-							style: { fontSize: 14, fontWeight: 600, color: "var(--cpm-text)", overflowWrap: "anywhere" },
+							...(native ? { type: "button", className: "cpm-dsh-name", onClick: openNative, "aria-label": "打开 DSH 配置 " + name, "aria-description": dshDescription(native) || undefined } : {}),
+							style: { fontSize: 14, lineHeight: "20px", fontWeight: 600, color: "var(--cpm-text)", overflowWrap: "anywhere" },
 						}, name),
 						opts.badge && h("span", { className: "cpm-badge" }, opts.badge),
-						// inline-flex so the pill's text baseline is the one that aligns,
-						// instead of the padded box being pushed around as a block.
 						!official && (!native || transport) && h("span", { style: { display: "inline-flex", alignItems: "center", fontSize: 11, lineHeight: "16px", padding: "2px 8px", borderRadius: 6, background: "var(--cpm-pill-bg)", color: "var(--cpm-text)", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", flexShrink: 0 } }, transport === "stdio" ? "stdio" : "http"),
-						authExpired && h("span", { className: "cpm-mcp-auth-expired" }, "凭证已过期"),
+						authExpired && h("span", { className: "cpm-mcp-auth-expired" }, "登录凭证已过期"),
+						!enabled && !authExpired && enableTimeouts[key] && h(McpDiscoveryStatus, {
+							info: { error: enableTimeouts[key], timedOut: true }, onRetry: onToggleServer }),
 						enabled && native && !discovery && h("span", { className: "cpm-mcp-discovery" }, dshStatus(native)),
 						enabled && (!native || discovery) && h(McpDiscoveryStatus, { info: discovery,
 							expanded: isExpanded && (!native || !!info), onExpand: expand, onRetry: retry }),
@@ -10406,9 +10461,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 					(!native || native.canEdit) && h("button", {
 						type: "button",
 						className: "cpm-icon-btn",
-						title: "编辑 MCP 配置",
 						"aria-label": "编辑 MCP 配置 " + name,
-						style: { width: 30, height: 30, borderRadius: 10 },
 						onClick: () => onGear(),
 					}, h(IconSettings, { size: 15 })),
 					h("button", {
@@ -12323,7 +12376,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 					h("div", { className: "cpm-search" },
 						h(IconSearch),
 						h("input", {
-							placeholder: mcpsOpen ? "搜索 MCP 或连接器…" : "Search plugins...",
+							placeholder: mcpsOpen ? "Search MCP..." : "Search plugins...",
 							value: mcpsOpen ? mcpQuery : query,
 							onChange: (e) => (mcpsOpen ? setMcpQuery : setQuery)(e.target.value),
 						}),
@@ -14291,6 +14344,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 						],
 						onChange: (value) => onChange({
 							bearer: value === "bearer",
+							discoverAuth: false,
 							bearerToken: "",
 							oauth: value === "bearer" ? "none" : value,
 							// Collapse blank rows on entry only. Keep populated headers for conflict checks.
@@ -14416,6 +14470,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			command: initial.command || "",
 			cwd: initial.cwd,
 			bearer: hasBearer, bearerToken: "", savedBearerUrl: hasBearer ? initial.url?.trim() : "",
+			...(owner && pluginAuthDefaults(initial.authHint)),
 			savedBearerHeader: savedBearer || "",
 			native: !!native,
 			savedBearerName: !native && !owner && hasBearer ? initial.name : undefined,
@@ -14439,6 +14494,8 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			authExpired: initial.authExpired === true,
 		} : null);
 		const [connState, setConnState] = useState({ status: "untested", statusMessage: "", lastResult: null });
+		const currentForm = useRef(form);
+		currentForm.current = form;
 		const authExpired = oauthBaseline?.authExpired === true;
 		const isLogin = !native && needsOAuthLogin(form, oauthBaseline, form.name);
 		const markAuthExpired = () => {
@@ -14530,6 +14587,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 				statusMessage: msg,
 				lastResult: {
 					ok: false,
+					stage: err?.stage, timedOut: err?.timedOut,
 					message: msg,
 					status: httpStatus,
 					server: err?.server || form.name.trim(),
@@ -14557,7 +14615,9 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 				}
 			},
 			onError: (err) => {
-				if (err?.authExpired) markAuthExpired();
+				const hint = discoveredAuth(form, err);
+				if (hint) upd(hint);
+				else if (err?.authExpired) markAuthExpired();
 				else setConnState(toProbeErrorState(err));
 			},
 			onAbort: () => {
@@ -14588,6 +14648,10 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 					}
 					if (typeof setConnState === "function") setConnState({ status: "success", statusMessage: res.message || "验证成功", lastResult: res });
 					await save(verified);
+					// OAuth already stored the client secret. A retry of activation
+					// must use that credential, without starting another sign-in.
+					if (verified.oauthClientSecret) setForm(prev => prev === form
+						? { ...prev, oauthClientSecret: "", oauthHasClientSecret: true } : prev);
 					return;
 				}
 				if (!res.ok) {
@@ -14660,7 +14724,13 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 					: (initial ? "/mcps/update" : "/mcps");
 				const res = await api(saveUrl, { method: "POST", body: JSON.stringify(data) });
 				if (res && res.ok === false) {
-					if (res.authExpired) markAuthExpired();
+					// Editing remains available during save. Never apply a late
+					// challenge or timeout to a different draft.
+					if (currentForm.current !== form) return;
+					const hint = discoveredAuth(currentForm.current, res);
+					if (hint) upd(hint);
+					else if (res.authExpired) markAuthExpired();
+					else if (res.timedOut) setConnState(mcpSaveTimeoutState(res));
 					else showToast("保存失败", res.error || "配置校验未通过，请检查填写内容", { restart: false });
 					return;
 				}
@@ -14816,13 +14886,13 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 							disabled: testing || saving || !!oauthFlow.pending || !!authError || (form.transport === "stdio" && !!argsError),
 							onClick: () => localConfirmation.request(native ? { ...initial, args: JSON.stringify(initial.args) } : form, test),
 						}, oauthFlow.pending ? "等待授权…" : (testing ? "测试中…" : (
-							native ? "测试已保存配置" : isLogin ? "登录并连接" : "测试连接"
+							native ? "测试已保存配置" : isLogin ? "登录并连接" : connState.lastResult?.timedOut && !connState.lastResult.retrySave ? "重试" : "测试连接"
 						))),
 						h("button", {
 							className: "cpm-btn cpm-btn-primary",
-							disabled: testing || saving || !!oauthFlow.pending || (authExpired && isLogin) || !!authError || (form.transport === "stdio" && !!argsError),
+							disabled: testing || saving || !!oauthFlow.pending || isLogin || !!authError || (form.transport === "stdio" && !!argsError),
 							onClick: () => localConfirmation.request(form, () => save()),
-						}, saving ? "保存中…" : native ? "保存" : "保存并启用"),
+						}, saving ? "保存中…" : native ? "保存" : connState.lastResult?.retrySave ? "重试" : "保存并启用"),
 					),
 				),
 			),
@@ -15505,6 +15575,20 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			}
 			const msg = res.message || "获取能力列表失败";
 			if (background && typeof markMcpRefreshCooldown === "function") markMcpRefreshCooldown(key);
+			if (res.timedOut) {
+				// A stale reply contains the host's last verified list and preferences.
+				// Keep any local toggle made while the probe was running.
+				const latest = GLOBAL_MCP_TOOLS_CACHE[key];
+				const useSnapshot = latest === cached && res.stale && Array.isArray(res.tools);
+				const fallback = useSnapshot ? { tools, disabledTools } : latest;
+				if (useSnapshot) saveMcpToolsCache(key, fallback);
+				setData(prev => {
+					const list = fallback || (prev[slotKey]?.tools?.length ? prev[slotKey] : { tools, disabledTools });
+					return { ...prev, [slotKey]: { loading: false, timedOut: true, tools: list.tools, disabledTools: list.disabledTools,
+						...(list.tools.length ? { warning: msg } : { error: msg }) } };
+				});
+				return { ok: false, stale: !!res.stale, error: msg, tools, disabledTools };
+			}
 			if (res.ok && res.stale) {
 				setData((prev) => {
 					const cur = prev[slotKey];
@@ -15613,16 +15697,16 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 				h("span", { "aria-hidden": "true" }, "正在解析工具…"));
 			const retryNotice = message => h("span", { className: "cpm-mcp-discovery is-error", role: "status", "aria-live": "polite" },
 				h("span", { className: "cpm-mcp-discovery-message" }, message),
-				h("button", { type: "button", className: "cpm-mcp-retry", onClick: event => { event.stopPropagation(); onRetry(); } }, "重新解析"));
-			if (info.error) return retryNotice(`解析失败：${info.error}`);
+				h("button", { type: "button", className: "cpm-mcp-retry", onClick: event => { event.stopPropagation(); onRetry(); } }, info.timedOut ? "重试" : "重新解析"));
+			if (info.error) return retryNotice(info.timedOut ? info.error : `解析失败：${info.error}`);
 			const tools = info.tools || [], disabled = info.disabledTools || [];
 			const disabledSet = new Set(disabled);
 			const disabledCount = tools.filter(tool => disabledSet.has(typeof tool === "string" ? tool : tool.name)).length;
 			const active = (info.toolCount ?? tools.length) - disabledCount;
 			const expand = h("button", { type: "button", className: "cpm-mcp-expand", "aria-expanded": !!expanded,
 				onClick: event => { event.stopPropagation(); onExpand(); } },
-				h("span", { className: "cpm-connector-collapse-btn" + (expanded ? " is-expanded" : ""), "aria-hidden": "true" }, h(IconArrow, { size: 10 })),
-				h("span", null, `${active} tools enabled${disabledCount ? ` (${disabledCount} disabled)` : ""}`));
+				h("span", null, `${active} ${active === 1 ? "tool" : "tools"}${disabledCount ? ` (${disabledCount} disabled)` : ""}`),
+				h("span", { "aria-hidden": "true" }, h(IconArrow, { size: 13 })));
 			return info.warning
 				? h("span", { className: "cpm-mcp-discovery" }, expand, retryNotice(`刷新失败，显示上次解析结果：${info.warning}`))
 				: expand;
@@ -15680,6 +15764,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 							},
 							onBlur: (e) => onHoverEnd(e.currentTarget.parentElement),
 							"aria-disabled": !onToggleTool || undefined,
+							"aria-pressed": !isDisabled,
 							onClick: (e) => { e.stopPropagation(); onToggleTool?.(tName); },
 						},
 							h("span", { className: "cpm-mcp-tool-dot" }),
@@ -15802,8 +15887,11 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 		const [togglingConn, setTogglingConn] = useState(null);
 		const [optimisticEnabled, setOptimisticEnabled] = useState(null);
 		const [optimisticConn, setOptimisticConn] = useState({});
+		const [enableTimeouts, setEnableTimeouts] = useState({});
 		const [confirmRemove, setConfirmRemove] = useState(false);
 		const [authDialog, setAuthDialog] = useState(null);
+		const currentAuthDialog = useRef(authDialog);
+		currentAuthDialog.current = authDialog;
 		const [expandedConnectors, setExpandedConnectors] = useState({});
 		useEffect(() => { setOptimisticEnabled(null); setOptimisticConn({}); }, [record?.name]);
 		const [connectorToolsData, setConnectorToolsData] = useState(() => {
@@ -15931,6 +16019,8 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			} : null),
 			onError: (err) => {
 				if (err?.authExpired) return markAuthExpired();
+				const hint = discoveredAuth(authDialog, err);
+				if (hint) return updateAuthDialog(hint);
 				setAuthDialog((prev) => {
 					if (!prev) return null;
 					const rawMsg = err?.message || err;
@@ -15946,6 +16036,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 						lastResult: {
 							ok: false,
 							message: msg,
+							stage: err?.stage, timedOut: err?.timedOut,
 							status: httpStatus,
 							server: err?.server || prev.connectorName,
 							transport: prev.transport,
@@ -15991,8 +16082,14 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 						const saved = await persistAuthDialog(verified);
 						if (saved?.ok === false) {
 							if (saved.authExpired) return markAuthExpired();
-							setAuthDialog((prev) => prev ? { ...prev, saving: false } : null);
-							if (typeof showToast === "function") showToast("保存失败", saved.error || "配置校验未通过，请检查填写内容", { restart: false });
+							setAuthDialog(prev => {
+								if (prev?.connectorName !== connName) return prev;
+								if (prev.lastResult !== res) return { ...prev, saving: false };
+								return { ...prev, saving: false,
+									...(saved.timedOut && mcpSaveTimeoutState(saved)),
+									...(verified.oauthClientSecret && { oauthClientSecret: "", oauthHasClientSecret: true }) };
+							});
+							if (!saved.timedOut && typeof showToast === "function") showToast("保存失败", saved.error || "配置校验未通过，请检查填写内容", { restart: false });
 							return;
 						}
 						await refreshState();
@@ -16309,6 +16406,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 		const toggleConn = async (connectorName, currentConnected, connector) => {
 			if (toggling || updating || busy || togglingConn) return;
 			const nextConnected = !currentConnected;
+			if (enableTimeouts[connectorName]) setEnableTimeouts(prev => ({ ...prev, [connectorName]: null }));
 			setOptimisticConn((prev) => ({ ...prev, [connectorName]: nextConnected }));
 			setTogglingConn(connectorName);
 			try {
@@ -16321,6 +16419,10 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 					if (result.authExpired) {
 						openAuthDialog(connectorName, connector, true);
 						await refreshState();
+						return;
+					}
+					if (nextConnected && result.timedOut) {
+						setEnableTimeouts(prev => ({ ...prev, [connectorName]: result.error }));
 						return;
 					}
 					await refreshState();
@@ -16464,6 +16566,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 				args: rawArgs,
 				envList: envEntries,
 				oauth: initOAuth,
+				...pluginAuthDefaults(connObj?.authHint),
 				oauthClientId: initClientId,
 				oauthClientSecret: "",
 				oauthHasClientSecret: (connObj && connObj.oauthHasClientSecret) === true,
@@ -16829,8 +16932,10 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 											transition: "all 0.15s ease",
 										},
 										onClick: isPendingVerify ? () => openAuthDialog(cName, c, authExpired) : undefined,
-									}, authExpired ? "○ 凭证已过期" : (isConnected ? "● 已连接" : (isPendingVerify ? "○ 待验证" : "○ 未连接"))),
+									}, authExpired ? "○ 登录凭证已过期" : (isConnected ? "● 已连接" : (isPendingVerify ? "○ 待验证" : "○ 未连接"))),
 
+									!isEnabled && !authExpired && enableTimeouts[cName] && h(McpDiscoveryStatus, {
+										info: { error: enableTimeouts[cName], timedOut: true }, onRetry: () => toggleConn(cName, false, c) }),
 									isEnabled && h(McpDiscoveryStatus, {
 										info: toolsInfo, expanded: isExpanded,
 										onExpand: () => toggleExpandConnector(cName), onRetry: () => loadConnectorTools(cName, true),
@@ -16984,19 +17089,31 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 								disabled: authDialog.testing || authDialog.saving || !!oauthFlow.pending || !!mcpBearerProblem(authDialog) || (authDialog.transport === "stdio" && !!getArgsJsonError(authDialog.args)),
 								onClick: runAuthTest,
 							}, oauthFlow.pending ? "等待授权…" : (authDialog.testing ? "测试中…" : (
-								needsOAuthLogin(authDialog, authDialog.oauthBaseline, authDialog.connectorName) ? "登录并连接" : "测试连接"
+								needsOAuthLogin(authDialog, authDialog.oauthBaseline, authDialog.connectorName) ? "登录并连接" : authDialog.lastResult?.timedOut && !authDialog.lastResult.retrySave ? "重试" : "测试连接"
 							))),
 
 							h("button", {
 								className: "cpm-btn cpm-btn-primary",
-								disabled: authDialog.saving || authDialog.testing || !!oauthFlow.pending || (authDialog.authExpired && needsOAuthLogin(authDialog, authDialog.oauthBaseline, authDialog.connectorName)) || !!mcpBearerProblem(authDialog) || (authDialog.transport === "stdio" && !!getArgsJsonError(authDialog.args)),
+								disabled: authDialog.saving || authDialog.testing || !!oauthFlow.pending || needsOAuthLogin(authDialog, authDialog.oauthBaseline, authDialog.connectorName) || !!mcpBearerProblem(authDialog) || (authDialog.transport === "stdio" && !!getArgsJsonError(authDialog.args)),
 								onClick: async () => {
 									setAuthDialog((prev) => prev ? { ...prev, saving: true } : null);
 									try {
 										const connName = authDialog.connectorName;
 										const res = await persistAuthDialog();
 										if (res && res.ok === false) {
+											// Ignore the saving indicator when comparing editable fields.
+											const current = currentAuthDialog.current;
+											if (!current || mcpFormFingerprint(current) !== mcpFormFingerprint(authDialog)) {
+												setAuthDialog(prev => prev?.connectorName === connName ? { ...prev, saving: false } : prev);
+												return;
+											}
 											if (res.authExpired) return markAuthExpired();
+											const hint = discoveredAuth(current, res);
+											if (hint) return updateAuthDialog({ ...hint, saving: false });
+											if (res.timedOut) {
+												setAuthDialog(prev => prev && { ...prev, saving: false, ...mcpSaveTimeoutState(res) });
+												return;
+											}
 											showToast("保存失败", res.error || "配置校验未通过，请检查填写内容", { restart: false });
 											setAuthDialog((prev) => prev ? { ...prev, saving: false } : null);
 											return;
@@ -17033,7 +17150,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 										} : null);
 									}
 								},
-							}, authDialog.saving ? "保存中…" : "保存并启用"),
+							}, authDialog.saving ? "保存中…" : authDialog.lastResult?.retrySave ? "重试" : "保存并启用"),
 						),
 					),
 				),
