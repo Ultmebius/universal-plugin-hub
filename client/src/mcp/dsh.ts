@@ -318,7 +318,6 @@ function connectDsh(ctx:DshContext, publish:(rows:DshRow[],ready:boolean,initial
   })
   // Older hosts may never provide the optional bundle manager.
   if (!manager) void readServers()
-  if (!manager) void readServers()
   function follow<T>(name:string,open:(r:DshRemote,s:AbortSignal)=>unknown,accept:(value:T)=>void,
       attach:(r:DshRemote,stream:DshStream<T>)=>void,clear:()=>void) {
     bind(name,scope=>{

@@ -67,7 +67,8 @@ test('a fast MCP tab click joins the startup read and publishes groups once the 
     await act(async () => { renderer = create(React.createElement(Fixture)) })
     await browser.refreshMcps({ onOpen: true })
     assert.equal(reads.length, 1)
-    assert.equal(reads[0].options.signal.aborted, false)
+    stop()
+    assert.equal(reads[0].options.signal.aborted, false, 'startup cleanup must not cancel the browser-owned request')
     await act(async () => { reads[0].resolve({ mcps: [{ name: 'server' }] }) })
     assert.deepEqual(renders, [])
     host.initialPending = false
@@ -76,6 +77,54 @@ test('a fast MCP tab click joins the startup read and publishes groups once the 
     host.initialPending = true
     await act(() => renderer.update(React.createElement(Fixture)))
     assert.equal(renderer.root.findAllByProps({ role: 'status' }).length, 0, 'a reconnect retains visible rows')
+  } finally {
+    await act(() => renderer?.unmount())
+    stop()
+  }
+})
+
+test('a warm list that lands between render and subscription survives a failed revalidation', async () => {
+  const store = { mcps: null, mcpView: { expandedServers: new Set() } }
+  const useBrowser = runInNewContext(source + '\nuseMcpBrowser', {
+    ...React, React, AbortController, setTimeout, clearTimeout, SESSION_STORE: store, GLOBAL_MCP_TOOLS_CACHE: {},
+    useHoverPreview: () => [null, () => {}, {}], useDshConnectors: () => ({ rows: [] }),
+    groupMcpRows: () => ({}), useAutoMcpTools() {},
+    api: async () => { throw new Error('revalidation failed') },
+  })
+  let renderer
+  function Fixture() {
+    const view = useBrowser({ state: { plugins: [] }, view: { type: 'browse' }, browseUnmountedRef: React.useRef(false) })
+    React.useLayoutEffect(() => { store.mcps = [{ name: 'before-subscription' }] }, [])
+    return view.showMcpTab ? 'MCP' : null
+  }
+  try {
+    await act(async () => { renderer = create(React.createElement(Fixture)) })
+    assert.equal(renderer.toJSON(), 'MCP')
+  } finally { await act(() => renderer?.unmount()) }
+})
+
+test('opening MCP can recover when the joined startup read fails before the host is ready', async () => {
+  const store = { mcps: null, mcpView: { expandedServers: new Set() } }
+  let rejectBoot, browser, renderer
+  let available = false
+  const boot = new Promise((_, reject) => { rejectBoot = reject })
+  const { warmHubMcps, useMcpBrowser } = runInNewContext(source + '\n({warmHubMcps,useMcpBrowser})', {
+    ...React, React, AbortController, setTimeout, clearTimeout, SESSION_STORE: store, GLOBAL_MCP_TOOLS_CACHE: {},
+    useHoverPreview: () => [null, () => {}, {}], useDshConnectors: () => ({ rows: [] }),
+    groupMcpRows: () => ({}), useAutoMcpTools() {},
+    api: () => available ? Promise.resolve({ mcps: [{ name: 'recovered' }] }) : boot,
+  })
+  const stop = warmHubMcps()
+  function Fixture() {
+    browser = useMcpBrowser({ state: { plugins: [] }, view: { type: 'mcp' }, browseUnmountedRef: React.useRef(false) })
+    return null
+  }
+  try {
+    await act(async () => { renderer = create(React.createElement(Fixture)) })
+    await browser.refreshMcps({ onOpen: true })
+    available = true
+    await act(async () => { rejectBoot(new Error('host starting')) })
+    assert.equal(store.mcps?.[0]?.name, 'recovered')
   } finally {
     await act(() => renderer?.unmount())
     stop()

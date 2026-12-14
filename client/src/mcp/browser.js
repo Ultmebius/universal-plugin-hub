@@ -16,6 +16,7 @@
 			clear();
 		}, clear);
 		return () => {
+			if (SESSION_STORE.openingMcps !== opening) return;
 			clear();
 			controller.abort();
 		};
@@ -77,7 +78,12 @@
 			const request = opening?.controller || (typeof AbortController === "function" ? new AbortController() : null);
 			listReadRef.current = request;
 			try {
-				const res = await (opening?.request || readHubMcps(request?.signal));
+				// Startup may precede route registration. If the browser inherited
+				// that failed read, give it its usual first request, once.
+				const res = opening ? await opening.request.catch(error => {
+					if (request.signal.aborted || revision !== revisionRef.current || browseUnmountedRef.current) throw error;
+					return readHubMcps(request.signal);
+				}) : await readHubMcps(request?.signal);
 				if (revision !== revisionRef.current || browseUnmountedRef.current) return null;
 				SESSION_STORE.mcps = res.mcps || [];
 				setMcps(SESSION_STORE.mcps);
@@ -91,6 +97,11 @@
 		}, []);
 
 		useEffect(() => {
+			// A warm read can settle between the render and this effect.
+			if (Array.isArray(SESSION_STORE.mcps)) {
+				setMcps(SESSION_STORE.mcps);
+				setListSettled(true);
+			}
 			refreshMcps();
 		}, [refreshMcps]);
 

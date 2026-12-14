@@ -6479,6 +6479,11 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		if (current) {
 			const difference = (current.updatedAt || 0) - (snapshot.updatedAt || 0);
 			if (difference > 0 || (difference === 0 && snapshot.partial && !current.partial)) return current;
+			// Two opening requests can cover disjoint tiles of one revision.
+			// A full snapshot still replaces the set, including removals.
+			if (snapshot.partial && difference === 0 && (!current.revision || !snapshot.revision || current.revision === snapshot.revision)) {
+				snapshot = { ...snapshot, icons: { ...current.icons, ...snapshot.icons } };
+			}
 		}
 		catalogArtwork.delete(sourceId);
 		if (catalogArtwork.size >= 4) catalogArtwork.delete(catalogArtwork.keys().next().value);
@@ -6900,7 +6905,10 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		const columns = window.matchMedia?.(MARKET_ONE_COLUMN)?.matches ? 1 : 2;
 		const start = Math.max(0, Math.floor((scrollTop - MARKET_GRID_INSET) / MARKET_ROW_PITCH)) * columns;
 		const count = (Math.ceil(window.innerHeight / MARKET_ROW_PITCH) + 2) * columns;
-		return rows.slice(start, start + (start ? count : Math.max(count, MARKET_OPENING_CARDS)));
+		if (start) return rows.slice(start, start + count);
+		const desktopRows = Math.ceil((window.screen?.availHeight || 0) / MARKET_ROW_PITCH);
+		const desktopColumns = window.screen?.availWidth > 480 ? 2 : columns;
+		return rows.slice(0, Math.max(count, MARKET_OPENING_CARDS, desktopRows * desktopColumns));
 	}
 
 	function RetainedBrowseRows({ sourceId, sources, cards, paged, count, children }) {
@@ -9527,8 +9535,6 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
     // Older hosts may never provide the optional bundle manager.
     if (!manager)
         void readServers();
-    if (!manager)
-        void readServers();
     function follow(name, open, accept, attach, clear) {
         bind(name, scope => {
             const r = scope.remote;
@@ -10118,6 +10124,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			clear();
 		}, clear);
 		return () => {
+			if (SESSION_STORE.openingMcps !== opening) return;
 			clear();
 			controller.abort();
 		};
@@ -10179,7 +10186,12 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			const request = opening?.controller || (typeof AbortController === "function" ? new AbortController() : null);
 			listReadRef.current = request;
 			try {
-				const res = await (opening?.request || readHubMcps(request?.signal));
+				// Startup may precede route registration. If the browser inherited
+				// that failed read, give it its usual first request, once.
+				const res = opening ? await opening.request.catch(error => {
+					if (request.signal.aborted || revision !== revisionRef.current || browseUnmountedRef.current) throw error;
+					return readHubMcps(request.signal);
+				}) : await readHubMcps(request?.signal);
 				if (revision !== revisionRef.current || browseUnmountedRef.current) return null;
 				SESSION_STORE.mcps = res.mcps || [];
 				setMcps(SESSION_STORE.mcps);
@@ -10193,6 +10205,11 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 		}, []);
 
 		useEffect(() => {
+			// A warm read can settle between the render and this effect.
+			if (Array.isArray(SESSION_STORE.mcps)) {
+				setMcps(SESSION_STORE.mcps);
+				setListSettled(true);
+			}
 			refreshMcps();
 		}, [refreshMcps]);
 

@@ -34,6 +34,11 @@
 		if (current) {
 			const difference = (current.updatedAt || 0) - (snapshot.updatedAt || 0);
 			if (difference > 0 || (difference === 0 && snapshot.partial && !current.partial)) return current;
+			// Two opening requests can cover disjoint tiles of one revision.
+			// A full snapshot still replaces the set, including removals.
+			if (snapshot.partial && difference === 0 && (!current.revision || !snapshot.revision || current.revision === snapshot.revision)) {
+				snapshot = { ...snapshot, icons: { ...current.icons, ...snapshot.icons } };
+			}
 		}
 		catalogArtwork.delete(sourceId);
 		if (catalogArtwork.size >= 4) catalogArtwork.delete(catalogArtwork.keys().next().value);

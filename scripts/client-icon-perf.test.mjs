@@ -648,6 +648,19 @@ test('a compact catalog preview paints before the full response and cannot trunc
   act(() => tree.unmount())
 })
 
+test('partial responses for different screens keep previously resolved tiles until the full snapshot arrives', () => {
+  const { context } = loadIconRuntime()
+  const first = { src: 'data:image/svg+xml,first' }
+  const second = { src: 'data:image/svg+xml,second' }
+  const part = { sourceId: 'pages', partial: true, revision: 'rev', updatedAt: 2 }
+  context.rememberArtwork('pages', { ...part, icons: { first } })
+  const combined = context.rememberArtwork('pages', { ...part, icons: { second } })
+  assert.equal(combined.icons.first?.src, first.src)
+  assert.equal(combined.icons.second?.src, second.src)
+  const fresh = context.rememberArtwork('pages', { ...part, partial: false, icons: { second } })
+  assert.equal(fresh.icons.first, undefined, 'authoritative snapshots can remove tiles')
+})
+
 test('prewarming retries a failed decode and reuses a successful one', async () => {
   let decodes = 0
   const { context } = loadIconRuntime({ Image: class {
@@ -701,6 +714,16 @@ test('a cold market covers the restored desktop beyond its initial 32 cached car
     assert.equal(prepared.get(name)?.src, icons[name].src)
   }
   assert.doesNotMatch(clientSource, /\[data-cpm-icon-waiting\][^{]*\{[^}]*background-image: none/)
+})
+
+test('restoring a 4K desktop covers the bottom visible cards before the window has resized', () => {
+  const window = { innerHeight: 822, screen: { availHeight: 2160, availWidth: 3840 }, matchMedia: () => ({ matches: false }) }
+  const screen = vm.runInNewContext(readFileSync(new URL('../client/src/market/market-grid.js', import.meta.url), 'utf8') +
+    '\nmarketScreenRows', { window })
+  const rows = Array.from({ length: 316 }, (_, id) => id)
+  // Two columns and 32 visible rows after allowing for the desktop header.
+  assert.ok(screen(rows).includes(63), 'the last row must be in the prepared screen')
+  assert.ok(screen(rows).length < 100, 'leave off-screen pages lazy')
 })
 
 test('the opening screen settles decoded images and slow tiles before revealing the list', async () => {

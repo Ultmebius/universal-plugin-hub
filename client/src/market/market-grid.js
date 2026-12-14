@@ -26,7 +26,10 @@
 		const columns = window.matchMedia?.(MARKET_ONE_COLUMN)?.matches ? 1 : 2;
 		const start = Math.max(0, Math.floor((scrollTop - MARKET_GRID_INSET) / MARKET_ROW_PITCH)) * columns;
 		const count = (Math.ceil(window.innerHeight / MARKET_ROW_PITCH) + 2) * columns;
-		return rows.slice(start, start + (start ? count : Math.max(count, MARKET_OPENING_CARDS)));
+		if (start) return rows.slice(start, start + count);
+		const desktopRows = Math.ceil((window.screen?.availHeight || 0) / MARKET_ROW_PITCH);
+		const desktopColumns = window.screen?.availWidth > 480 ? 2 : columns;
+		return rows.slice(0, Math.max(count, MARKET_OPENING_CARDS, desktopRows * desktopColumns));
 	}
 
 	function RetainedBrowseRows({ sourceId, sources, cards, paged, count, children }) {

@@ -299,6 +299,7 @@ async function buildArtwork(sourceId, job) {
     if (job.obsolete) break
     const partial = publish(0)
     for (const item of batch) job.pendingNames.delete(item.name)
+    for (const check of job.screens) check(partial)
     const openingReady = openingRemaining > 0 && (openingRemaining -= batch.length) === 0
     if (openingReady || Date.now() - lastPublish >= 1800) {
       if (partial.revision !== job.persisted?.revision) await persist(partial)
@@ -317,7 +318,7 @@ function artworkJob(sourceId, rebuild = false) {
   const pending = artworkJobs.get(sourceId)
   const sourceRevision = marketplaceArtworkRevision(sourceId)
   if (pending && !pending.obsolete && pending.sourceRevision === sourceRevision && (!rebuild || pending.rebuild)) return pending
-  const entry = { rebuild, sourceRevision }
+  const entry = { rebuild, sourceRevision, screens: new Set() }
   entry.local = new Promise(resolve => { entry.showLocal = resolve })
   entry.opening = new Promise(resolve => { entry.showOpening = resolve })
   if (pending) pending.obsolete = true
@@ -326,6 +327,7 @@ function artworkJob(sourceId, rebuild = false) {
   const finish = value => {
     entry.showLocal(value)
     entry.showOpening(value)
+    for (const check of entry.screens) check(value, true)
     if (artworkJobs.get(sourceId) === entry) artworkJobs.delete(sourceId)
   }
   entry.promise.then(finish, () => finish(null))
@@ -354,15 +356,28 @@ export async function openingMarketplaceArtwork(sourceId, names = []) {
   const cached = artworkCache.get(sourceId)
   if (!artworkJobs.has(sourceId) && cached?.scannedRevision === marketplaceArtworkRevision(sourceId) && cached.retryAfter > Date.now()) return cached
   const job = artworkJob(sourceId)
-  // A restart can use the saved screen immediately, even if remote
-  // revalidation is due. A new source still gets its normal discovery window.
-  const opening = names.length ? job.local.then(local =>
-    names.every(name => Object.hasOwn(local?.icons || {}, name)) ? local : job.opening) : job.opening
+  // A saved screen is ready immediately. On a new source the default
+  // preview may end before the requested rows. Follow only those rows,
+  // under the same deadline, without waiting for the whole catalog.
+  let check
+  const opening = names.length ? new Promise(resolve => {
+    check = (snapshot, finished = false) => {
+      if (finished || !names.some(name => job.pendingNames?.has(name))) resolve(snapshot)
+    }
+    job.screens.add(check)
+    job.local.then(local => {
+      if (names.every(name => Object.hasOwn(local?.icons || {}, name))) resolve(local)
+    })
+    job.opening.then(snapshot => check(job.latest || snapshot))
+  }) : job.opening
   let deadline
   const timeout = new Promise(resolve => {
     deadline = setTimeout(() => resolve(job.latest || job.persisted || cached), OPENING_WAIT_MS)
   })
-  try { return await Promise.race([opening, timeout]) } finally { clearTimeout(deadline) }
+  try { return await Promise.race([opening, timeout]) } finally {
+    clearTimeout(deadline)
+    job.screens.delete(check)
+  }
 }
 
 export function markMarketplaceArtworkChanged(sourceId) {

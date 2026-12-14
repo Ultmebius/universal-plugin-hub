@@ -279,7 +279,10 @@ test('plugin icon parsing, delivery and caching', async (t) => {
         const saved = JSON.parse(readFileSync(join(marketRoot(), 'catalog-artwork', `v${ARTWORK_FORMAT}`, `${sourceId}.json`), 'utf8').split('\n')[1])
         assert.equal(saved.revision, opening.revision)
         assert.equal(saved.icons['opening-33'].src, opening.icons['opening-33'].src)
+        // A larger viewport asked for a tile beyond the standard preview.
+        const wider = openingMarketplaceArtwork(sourceId, ['opening-34'])
         resolve()
+        assert.equal((await wider).icons['opening-34']?.src, 'data:image/svg+xml;base64,' + svg.toString('base64'))
         assert.equal(Object.keys((await full).icons).length, 26)
       } finally { resolve(); await full.catch(() => {}); globalThis.fetch = oldFetch }
     })

@@ -197,6 +197,20 @@ function fixture() {
 const settle=()=>new Promise(resolve=>setImmediate(resolve))
 const demo={available:true,revision:'rev-1',servers:[{id:'row',name:'docs',state:'off',raw:{transport:'stdio',command:'node'}}]}
 
+test('hosts without pluginManager keep the first successful fallback instead of superseding it at startup', async () => {
+  const {connectDsh}=bridge()
+  let reads=0, published
+  const live=connectDsh({on:()=>()=>{},inject(){}},rows=>{published=rows},async()=>{
+    if (++reads > 1) throw new Error('redundant read failed')
+    return demo
+  })
+  try {
+    await settle()
+    assert.equal(published[0]?.name,'docs')
+    assert.equal(reads,1)
+  } finally { live.dispose() }
+})
+
 test('a late bundle service marks the list pending even if the fallback was fast', async () => {
   const {connectDsh}=bridge()
   let attach, finish
