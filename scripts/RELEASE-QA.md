@@ -1,4 +1,4 @@
-# Universal Plugin Hub 2.0.0 release checks
+# Universal Plugin Hub 2.1.0 release checks
 
 Run these from the candidate checkout with the release development dependencies installed.
 Use the same source, lockfile, generated client and package version throughout verification.

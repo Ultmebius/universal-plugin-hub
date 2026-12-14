@@ -1243,7 +1243,7 @@ test('AddMcpDialog and authDialog separate probe vs OAuth login and share McpCon
   oauthModule.cancelOAuthVerification(s.id)
 
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-  assert.equal(pkg.version, '2.0.0', 'release manifest must declare 2.0.0')
+  assert.equal(pkg.version, '2.1.0', 'release manifest must declare 2.1.0')
   const routesSource = readFileSync(new URL('../src/routes.js', import.meta.url), 'utf8')
   assert.match(routesSource, /if \(method === 'POST' && path === '\/mcps\/verify'\)\s*\{[\s\S]*?normalizeMcpName\(body\.name\)/, '/mcps/verify should reuse normalizeMcpName')
   const bridgeSource = readFileSync(new URL('../src/oauth-bridge.js', import.meta.url), 'utf8')
