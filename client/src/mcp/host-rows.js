@@ -2,9 +2,10 @@
 	// the same synchronous first render as the Hub-owned server list.
 	const dshStores = new WeakMap();
 	function startDshConnectors(ctx) {
-		const store = { rows: [], listeners: new Set() };
+		const store = { rows: [], listeners: new Set(), initialPending: true };
 		const controller = new AbortController();
-		const publish = (rows, ready) => {
+		const publish = (rows, ready, initialPending) => {
+			store.initialPending = initialPending;
 			store.ready = ready;
 			store.rows = rows;
 			for (const update of store.listeners) update(rows);
@@ -151,6 +152,7 @@
 			showToast("无法打开 DSH 配置", message, { restart: false });
 		}
 		return { rows, busy, toggle, dialog, toggleTool, discover, discovering, openSettings, ready: dshStores.get(ctx)?.ready,
+			initialPending: dshStores.get(ctx)?.initialPending,
 			refresh: () => bridge.current?.refresh(),
 			editor: row => {
 				const live = bridge.current;

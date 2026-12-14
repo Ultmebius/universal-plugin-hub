@@ -147,19 +147,23 @@
 		for (const sourceId of recent.filter(id => id !== SESSION_STORE.activeSourceId && known.has(id)).slice(0, 2)) {
 			const icons = readCatalogArtworkSeed(sourceId)?.icons;
 			if (!icons) continue;
-			const assets = Object.entries(icons).slice(0, 56).map(([name, artwork]) =>
+			const assets = Object.entries(icons).slice(0, MARKET_OPENING_CARDS).map(([name, artwork]) =>
 				catalogImageCandidates({ name, sourceId }, artwork, isDark)[0]);
 			void warmCatalogImages(assets);
 		}
 	}
 
-	async function loadCatalogOpeningArtwork(sourceId, isDark, signal) {
+	async function loadCatalogOpeningArtwork(sourceId, isDark, signal, names) {
 		if (!sourceId) return null;
 		try {
-			const snapshot = await api("/market/artwork?opening=1&sourceId=" + encodeURIComponent(sourceId), { signal });
+			// Keep unusually long names out of the request line. Older hosts
+			// simply return the full snapshot as before.
+			const selection = names?.map(name => "&name=" + encodeURIComponent(name)).join("");
+			const path = "/market/artwork?opening=1&sourceId=" + encodeURIComponent(sourceId);
+			const snapshot = await api(path + (selection?.length <= 6000 ? selection : ""), { signal });
 			if (snapshot?.format !== CATALOG_ARTWORK_FORMAT || !snapshot.icons || typeof snapshot.revision !== "string") return null;
 			if (!signal && typeof Image === "function") {
-				const assets = (snapshot.openingNames || []).slice(0, 24).map(name => {
+				const assets = (snapshot.openingNames || []).slice(0, MARKET_OPENING_CARDS).map(name => {
 					const icon = snapshot.icons[name];
 					return (isDark && icon?.dark) || icon?.src;
 				});
@@ -224,7 +228,7 @@
 					&& !seed?.icons?.[name] && !seed?.fallbackNames?.includes(name);
 			});
 			if (missing && (!snapshot || snapshot.partial || snapshot.pending)) {
-				const opening = await loadCatalogOpeningArtwork(sourceId, isDark, signal);
+				const opening = await loadCatalogOpeningArtwork(sourceId, isDark, signal, wanted.map(row => row.plugin.name));
 				if (preparingCatalogScreens.get(sourceId) !== attempt) return;
 				snapshot = opening && !signal.aborted
 					? rememberCatalogArtwork(sourceId, { ...opening, partial: true })

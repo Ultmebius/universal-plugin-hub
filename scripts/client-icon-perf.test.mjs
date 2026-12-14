@@ -668,6 +668,41 @@ test('prewarming retries a failed decode and reuses a successful one', async () 
   assert.equal(decodes, 2)
 })
 
+test('a cold market covers the restored desktop beyond its initial 32 cached cards', async () => {
+  const rows = Array.from({ length: 316 }, (_, i) => ({ name: 'tile-' + i, sourceId: 'desktop' }))
+  const icons = Object.fromEntries(rows.map(({ name }) => [name, { src: 'data:image/svg+xml,' + name }]))
+  const requests = []
+  const { context } = loadIconRuntime({
+    window: { innerHeight: 822, matchMedia: () => ({ matches: false }) },
+    __UPH_CATALOG_ARTWORK__: { format: ARTWORK_FORMAT, sourceId: 'desktop', updatedAt: 1,
+      icons: Object.fromEntries(Object.entries(icons).slice(0, 32)) },
+    Image: class {
+      complete = true
+      naturalWidth = 38
+      hasAttribute() { return false }
+      setAttribute() {}
+      async decode() {}
+    },
+    api: async path => {
+      const names = new URL(path, 'http://fixture').searchParams.getAll('name')
+      requests.push(names)
+      return { format: ARTWORK_FORMAT, revision: 'opening', updatedAt: 1,
+        icons: Object.fromEntries(names.map(name => [name, icons[name]])) }
+    },
+  })
+  const screen = vm.runInNewContext(readFileSync(new URL('../client/src/market/market-grid.js', import.meta.url), 'utf8') +
+    '\nmarketScreenRows', context)
+  await context.prepareCatalogScreen('desktop', screen(rows), true, new AbortController().signal)
+  context.window.innerHeight = 1392
+  assert.equal(requests.length, 1)
+  assert.ok(requests[0].length < 100, 'only request the opening screen')
+  const prepared = context.readPreparedCatalogScreen('desktop', true)
+  for (const { name } of rows.slice(0, 2 * Math.ceil(context.window.innerHeight / 62))) {
+    assert.equal(prepared.get(name)?.src, icons[name].src)
+  }
+  assert.doesNotMatch(clientSource, /\[data-cpm-icon-waiting\][^{]*\{[^}]*background-image: none/)
+})
+
 test('the opening screen settles decoded images and slow tiles before revealing the list', async () => {
   const ready = 'data:image/svg+xml,one'
   const slow = 'data:image/svg+xml,two'

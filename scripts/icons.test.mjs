@@ -439,6 +439,9 @@ test('plugin icon parsing, delivery and caching', async (t) => {
       const artworkEndpoint = `/universal-plugin-hub/api/market/artwork?sourceId=${sourceId}`
       const first = JSON.parse(await request(artworkEndpoint))
       assert.equal(first.icons[name].src, 'data:image/svg+xml;base64,' + marketLogo.toString('base64'))
+      const opening = await request(artworkEndpoint + '&opening=1&name=' + encodeURIComponent(name))
+      assert.deepEqual(JSON.parse(opening).icons, { [name]: first.icons[name] })
+      assert.deepEqual(JSON.parse(await request(artworkEndpoint + '&opening=1&name=unknown&name=constructor')).icons, {})
       write(join(checkout, asset), svg)
       invalidateMarketplaceCache(sourceId)
       await prepareMarketplaceArtwork(sourceId)

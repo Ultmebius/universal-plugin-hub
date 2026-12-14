@@ -44,6 +44,44 @@ test('MCP browser masks the user list, ignores superseded reads and cancels all 
   assert.equal(store.mcps, rows)
 })
 
+test('a fast MCP tab click joins the startup read and publishes groups once the host is ready', async () => {
+  const reads = [], renders = []
+  const store = { mcps: null, mcpView: { expandedServers: new Set() } }
+  const host = { rows: [], initialPending: true }
+  const { warmHubMcps, useMcpBrowser } = runInNewContext(source + '\n({warmHubMcps,useMcpBrowser})', {
+    ...React, React, h: React.createElement, AbortController, setTimeout, clearTimeout, SESSION_STORE: store,
+    GLOBAL_MCP_TOOLS_CACHE: {}, useHoverPreview: () => [null, () => {}, {}],
+    useDshConnectors: () => host, useAutoMcpTools() {},
+    groupMcpRows: () => ({ servers: [], plugins: [], official: [] }),
+    McpOverview: () => { renders.push(store.mcps.length); return null },
+    api: (path, options) => new Promise(resolve => reads.push({ path, options, resolve })),
+  })
+  const stop = warmHubMcps()
+  let browser, renderer
+  function Fixture() {
+    browser = useMcpBrowser({ state: { plugins: [] }, view: { type: 'mcp' }, browseUnmountedRef: React.useRef(false) })
+    return browser.renderMcpSurface()
+  }
+  try {
+    assert.equal(reads[0].options.headers['X-UPH-Mask-Bearer'], '1')
+    await act(async () => { renderer = create(React.createElement(Fixture)) })
+    await browser.refreshMcps({ onOpen: true })
+    assert.equal(reads.length, 1)
+    assert.equal(reads[0].options.signal.aborted, false)
+    await act(async () => { reads[0].resolve({ mcps: [{ name: 'server' }] }) })
+    assert.deepEqual(renders, [])
+    host.initialPending = false
+    await act(() => renderer.update(React.createElement(Fixture)))
+    assert.equal(renders[0], 1)
+    host.initialPending = true
+    await act(() => renderer.update(React.createElement(Fixture)))
+    assert.equal(renderer.root.findAllByProps({ role: 'status' }).length, 0, 'a reconnect retains visible rows')
+  } finally {
+    await act(() => renderer?.unmount())
+    stop()
+  }
+})
+
 // Render the real controller and row actions. Only the surrounding DSH host is stubbed.
 async function renderPluginConnectors(t, plugins, options = {}) {
   const calls = []

@@ -1639,7 +1639,7 @@
 				presentation: wait ? null : presentation,
 				displayedIcons,
 				preparedIcon,
-				eagerIcon: index < 24,
+				eagerIcon: index < MARKET_OPENING_CARDS || !!preparedIcon,
 				installed: installedNames.has(plugin.name),
 				installing: installingNames.has(installKey),
 				isDark,
@@ -1737,7 +1737,7 @@
 								}
 								stopScrollTopAnim();
 								setView(SESSION_STORE.mcpView);
-								refreshMcps();
+								refreshMcps({ onOpen: true });
 								if (isMcpTab) scrollActiveTabIntoView("__mcps", true);
 							},
 						}, h("span", null, "MCP")),

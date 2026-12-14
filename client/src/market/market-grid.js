@@ -3,6 +3,9 @@
 	const MARKET_ROW_PITCH = 62;
 	const MARKET_GRID_INSET = 20;
 	const MARKET_ONE_COLUMN = "(max-width: 480px)";
+	// DSH can restore a maximized window after the plugin has registered.
+	// Cover a tall two-column screen even when the initial window is small.
+	const MARKET_OPENING_CARDS = 56;
 
 	function rankMarketRows(rows, query, sortBy, isInstalled) {
 		let list = rows;
@@ -23,7 +26,7 @@
 		const columns = window.matchMedia?.(MARKET_ONE_COLUMN)?.matches ? 1 : 2;
 		const start = Math.max(0, Math.floor((scrollTop - MARKET_GRID_INSET) / MARKET_ROW_PITCH)) * columns;
 		const count = (Math.ceil(window.innerHeight / MARKET_ROW_PITCH) + 2) * columns;
-		return rows.slice(start, start + count);
+		return rows.slice(start, start + (start ? count : Math.max(count, MARKET_OPENING_CARDS)));
 	}
 
 	function RetainedBrowseRows({ sourceId, sources, cards, paged, count, children }) {

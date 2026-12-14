@@ -350,15 +350,19 @@ export async function visibleMarketplaceArtwork(sourceId) {
   return { ...artwork, pending, ...(scanning ? { scanning } : {}), ...(pending && pendingNames ? { pendingNames } : {}) }
 }
 
-export async function openingMarketplaceArtwork(sourceId) {
+export async function openingMarketplaceArtwork(sourceId, names = []) {
   const cached = artworkCache.get(sourceId)
   if (!artworkJobs.has(sourceId) && cached?.scannedRevision === marketplaceArtworkRevision(sourceId) && cached.retryAfter > Date.now()) return cached
   const job = artworkJob(sourceId)
+  // A restart can use the saved screen immediately, even if remote
+  // revalidation is due. A new source still gets its normal discovery window.
+  const opening = names.length ? job.local.then(local =>
+    names.every(name => Object.hasOwn(local?.icons || {}, name)) ? local : job.opening) : job.opening
   let deadline
   const timeout = new Promise(resolve => {
     deadline = setTimeout(() => resolve(job.latest || job.persisted || cached), OPENING_WAIT_MS)
   })
-  try { return await Promise.race([job.opening, timeout]) } finally { clearTimeout(deadline) }
+  try { return await Promise.race([opening, timeout]) } finally { clearTimeout(deadline) }
 }
 
 export function markMarketplaceArtworkChanged(sourceId) {

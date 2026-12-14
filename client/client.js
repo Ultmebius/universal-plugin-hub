@@ -1412,10 +1412,6 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 .cpm-market-artwork > img:not(:nth-last-child(1 of img[data-ready])) {
 	opacity: 0;
 }
-.cpm-market-artwork[data-cpm-icon-waiting]:not(:has(> img[data-ready])) {
-	background-image: none;
-	background-color: var(--cpm-tab-hover);
-}
 .cpm-card-body {
 	flex: 1 1 auto;
 	min-width: 0;
@@ -4461,11 +4457,10 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	border: 1px solid rgba(0, 0, 0, 0.12);
 	color: var(--cpm-text);
 	cursor: pointer;
-	/* Paint the text and outline together at each offset. A composited
-	   translation changes their rasterization as it settles at fractional DPI. */
+	/* Move a single layer, including the dot and label. The wrapper stays
+	   still for hit testing and popover placement, even on rapid reversals. */
 	position: relative;
-	top: 0;
-	transition: top 190ms cubic-bezier(0.18, 0.78, 0.3, 1), background-color 0.15s ease, color 0.15s ease;
+	transition: transform 200ms cubic-bezier(0.22, 0.61, 0.36, 1), background-color 0.15s ease, color 0.15s ease;
 	user-select: none;
 	box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
 }
@@ -4491,7 +4486,8 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	background: #282c3c;
 }
 @media (prefers-reduced-motion: no-preference) {
-	.cpm-root:not(:has(.cpm-smart-hover[data-pointer-inside="true"])) .cpm-mcp-tool-pill-wrap:hover > .cpm-mcp-tool-pill:not(.is-disabled) { top: -1px; }
+	.cpm-mcp-tool-pill:not(.is-disabled) { transform: translate3d(0, 0, 0); }
+	.cpm-root:not(:has(.cpm-smart-hover[data-pointer-inside="true"])) .cpm-mcp-tool-pill-wrap:hover > .cpm-mcp-tool-pill:not(.is-disabled) { transform: translate3d(0, -2px, 0); }
 }
 @media (prefers-reduced-motion: reduce) {
 	.cpm-mcp-tool-pill, .cpm-mcp-tool-pill::before { transition: none; }
@@ -6596,19 +6592,23 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		for (const sourceId of recent.filter(id => id !== SESSION_STORE.activeSourceId && known.has(id)).slice(0, 2)) {
 			const icons = readCatalogArtworkSeed(sourceId)?.icons;
 			if (!icons) continue;
-			const assets = Object.entries(icons).slice(0, 56).map(([name, artwork]) =>
+			const assets = Object.entries(icons).slice(0, MARKET_OPENING_CARDS).map(([name, artwork]) =>
 				catalogImageCandidates({ name, sourceId }, artwork, isDark)[0]);
 			void warmCatalogImages(assets);
 		}
 	}
 
-	async function loadCatalogOpeningArtwork(sourceId, isDark, signal) {
+	async function loadCatalogOpeningArtwork(sourceId, isDark, signal, names) {
 		if (!sourceId) return null;
 		try {
-			const snapshot = await api("/market/artwork?opening=1&sourceId=" + encodeURIComponent(sourceId), { signal });
+			// Keep unusually long names out of the request line. Older hosts
+			// simply return the full snapshot as before.
+			const selection = names?.map(name => "&name=" + encodeURIComponent(name)).join("");
+			const path = "/market/artwork?opening=1&sourceId=" + encodeURIComponent(sourceId);
+			const snapshot = await api(path + (selection?.length <= 6000 ? selection : ""), { signal });
 			if (snapshot?.format !== CATALOG_ARTWORK_FORMAT || !snapshot.icons || typeof snapshot.revision !== "string") return null;
 			if (!signal && typeof Image === "function") {
-				const assets = (snapshot.openingNames || []).slice(0, 24).map(name => {
+				const assets = (snapshot.openingNames || []).slice(0, MARKET_OPENING_CARDS).map(name => {
 					const icon = snapshot.icons[name];
 					return (isDark && icon?.dark) || icon?.src;
 				});
@@ -6673,7 +6673,7 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 					&& !seed?.icons?.[name] && !seed?.fallbackNames?.includes(name);
 			});
 			if (missing && (!snapshot || snapshot.partial || snapshot.pending)) {
-				const opening = await loadCatalogOpeningArtwork(sourceId, isDark, signal);
+				const opening = await loadCatalogOpeningArtwork(sourceId, isDark, signal, wanted.map(row => row.plugin.name));
 				if (preparingCatalogScreens.get(sourceId) !== attempt) return;
 				snapshot = opening && !signal.aborted
 					? rememberCatalogArtwork(sourceId, { ...opening, partial: true })
@@ -6877,6 +6877,9 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 	const MARKET_ROW_PITCH = 62;
 	const MARKET_GRID_INSET = 20;
 	const MARKET_ONE_COLUMN = "(max-width: 480px)";
+	// DSH can restore a maximized window after the plugin has registered.
+	// Cover a tall two-column screen even when the initial window is small.
+	const MARKET_OPENING_CARDS = 56;
 
 	function rankMarketRows(rows, query, sortBy, isInstalled) {
 		let list = rows;
@@ -6897,7 +6900,7 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		const columns = window.matchMedia?.(MARKET_ONE_COLUMN)?.matches ? 1 : 2;
 		const start = Math.max(0, Math.floor((scrollTop - MARKET_GRID_INSET) / MARKET_ROW_PITCH)) * columns;
 		const count = (Math.ceil(window.innerHeight / MARKET_ROW_PITCH) + 2) * columns;
-		return rows.slice(start, start + count);
+		return rows.slice(start, start + (start ? count : Math.max(count, MARKET_OPENING_CARDS)));
 	}
 
 	function RetainedBrowseRows({ sourceId, sources, cards, paged, count, children }) {
@@ -9389,6 +9392,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
     const discovered = new Map();
     let serverStream;
     let stopped = false, generation = 0, readId = 0;
+    let serversSettled = false, bundlesSettled = false, awaitingNative = false;
     let pendingRead;
     let current = [];
     let localFallback = { available: false, servers: [], revision: '' };
@@ -9444,7 +9448,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
             else if (locked)
                 overridden.delete(row.key);
         }
-        publish(current, !!edit || localFallback.available);
+        publish(current, !!edit || localFallback.available, !serversSettled || (!!manager && !bundlesSettled) || awaitingNative);
     }
     function receive(list) {
         if (list.revision !== state.revision)
@@ -9461,12 +9465,14 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
         try {
             const list = await fallback();
             if (!stopped && seq === readId) {
+                serversSettled = true;
                 localFallback = list.available ? { ...list, servers: list.servers.map(dshServerSummary) } : { available: false, servers: [], revision: '' };
                 notify();
             }
         }
         catch {
             if (seq === readId) {
+                serversSettled = true;
                 localFallback = { ...localFallback, revision: '' };
                 notify();
             }
@@ -9485,17 +9491,16 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
             catch { /* older RPC signature */ }
             if (!result?.ok && !stopped && seq === generation)
                 result = await service.listBundles();
-            if (!result)
-                return;
             if (seq !== generation || stopped)
                 return;
-            state.bundles = result.ok ? result.value : [];
+            state.bundles = result?.ok ? result.value : [];
         }
         catch {
             if (seq !== generation)
                 return;
             state.bundles = [];
         }
+        bundlesSettled = true;
         notify();
     }
     async function refresh() {
@@ -9510,10 +9515,18 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
     }
     bind('pluginManager', scope => {
         manager = scope.remote.pluginManager;
+        // Optional dependencies may attach after the fallback has already
+        // published. Signal the in-flight read before the first tab click.
+        if (serversSettled && !bundlesSettled)
+            notify();
         const off = scope.remote.$on('plugin-manager/changed', refresh);
         void refresh();
-        return () => { off(); manager = undefined; generation++; readId++; state.bundles = []; notify(); };
+        return () => { off(); manager = undefined; generation++; readId++; state.bundles = []; notify(); if (!serversSettled)
+            void readServers(); };
     });
+    // Older hosts may never provide the optional bundle manager.
+    if (!manager)
+        void readServers();
     if (!manager)
         void readServers();
     function follow(name, open, accept, attach, clear) {
@@ -9554,6 +9567,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
     }
     let connectorRemote;
     follow('connectors', (r, s) => r.connectors.watchServers(s), list => {
+        awaitingNative = false;
         edit = list.available ? connectorRemote : undefined;
         if (!edit) {
             editableServers = [];
@@ -9563,7 +9577,13 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
             return;
         }
         receive(list);
-    }, (r, stream) => { connectorRemote = r.connectors; serverStream = stream; }, () => { connectorRemote = undefined; edit = undefined; editableServers = []; serverStream = undefined; state.revision = ''; notify(); void readServers(); });
+    }, (r, stream) => {
+        connectorRemote = r.connectors;
+        serverStream = stream;
+        awaitingNative = true;
+        if (serversSettled)
+            notify();
+    }, () => { awaitingNative = false; connectorRemote = undefined; edit = undefined; editableServers = []; serverStream = undefined; state.revision = ''; notify(); void readServers(); });
     follow('mcpManager', (r, s) => r.mcpManager.watch(s), list => {
         state.statuses = list.map(({ name, configured, status, authorization }) => ({
             name, configured,
@@ -9813,9 +9833,10 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 	// the same synchronous first render as the Hub-owned server list.
 	const dshStores = new WeakMap();
 	function startDshConnectors(ctx) {
-		const store = { rows: [], listeners: new Set() };
+		const store = { rows: [], listeners: new Set(), initialPending: true };
 		const controller = new AbortController();
-		const publish = (rows, ready) => {
+		const publish = (rows, ready, initialPending) => {
+			store.initialPending = initialPending;
 			store.ready = ready;
 			store.rows = rows;
 			for (const update of store.listeners) update(rows);
@@ -9962,6 +9983,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			showToast("无法打开 DSH 配置", message, { restart: false });
 		}
 		return { rows, busy, toggle, dialog, toggleTool, discover, discovering, openSettings, ready: dshStores.get(ctx)?.ready,
+			initialPending: dshStores.get(ctx)?.initialPending,
 			refresh: () => bridge.current?.refresh(),
 			editor: row => {
 				const live = bridge.current;
@@ -10078,6 +10100,29 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			),
 		);
 	}
+	function readHubMcps(signal) {
+		return api("/mcps", { headers: { "X-UPH-Mask-Bearer": "1" }, signal });
+	}
+
+	// Start alongside the native subscriptions. Only keep the masked result
+	// in memory. A mounted browser can take ownership of the in-flight read.
+	function warmHubMcps() {
+		const controller = new AbortController();
+		const opening = { controller, request: readHubMcps(controller.signal) };
+		SESSION_STORE.openingMcps = opening;
+		const clear = () => {
+			if (SESSION_STORE.openingMcps === opening) SESSION_STORE.openingMcps = null;
+		};
+		void opening.request.then(res => {
+			if (SESSION_STORE.openingMcps === opening) SESSION_STORE.mcps = res.mcps || [];
+			clear();
+		}, clear);
+		return () => {
+			clear();
+			controller.abort();
+		};
+	}
+
 	// Shared with BrowseView for the lifetime of its tabs, including a return
 	// from plugin details. Only the controller handles MCP requests and caches.
 	function useMcpBrowser({
@@ -10086,6 +10131,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 	}) {
 		const [mcpDialog, setMcpDialog] = useState(false);
 		const [mcps, setMcps] = useState(() => SESSION_STORE.mcps || []);
+		const [listSettled, setListSettled] = useState(() => Array.isArray(SESSION_STORE.mcps));
 		const mcpsOpen = view.type === "mcp";
 		const isMcpTab = mcpsOpen || view.returnView?.type === "mcp";
 		const [editMcp, setEditMcp] = useState(null);
@@ -10123,17 +10169,17 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			};
 		}, []);
 
-		const refreshMcps = useCallback(async () => {
+		const refreshMcps = useCallback(async ({ onOpen = false } = {}) => {
 			if (browseUnmountedRef.current) return null;
+			if (onOpen && listReadRef.current) return null;
+			const opening = SESSION_STORE.openingMcps;
+			SESSION_STORE.openingMcps = null;
 			const revision = ++revisionRef.current;
 			listReadRef.current?.abort();
-			const request = typeof AbortController === "function" ? new AbortController() : null;
+			const request = opening?.controller || (typeof AbortController === "function" ? new AbortController() : null);
 			listReadRef.current = request;
 			try {
-				const res = await api("/mcps", {
-					headers: { "X-UPH-Mask-Bearer": "1" },
-					signal: request?.signal,
-				});
+				const res = await (opening?.request || readHubMcps(request?.signal));
 				if (revision !== revisionRef.current || browseUnmountedRef.current) return null;
 				SESSION_STORE.mcps = res.mcps || [];
 				setMcps(SESSION_STORE.mcps);
@@ -10141,6 +10187,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			} catch {
 				return null;
 			} finally {
+				if (revision === revisionRef.current && !browseUnmountedRef.current) setListSettled(true);
 				if (request === listReadRef.current) listReadRef.current = null;
 			}
 		}, []);
@@ -10168,6 +10215,17 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			}).filter((c) => typeof c.name === "string" && c.name.trim())
 		), [state.plugins]);
 		const dsh = useDshConnectors(ctx, showToast);
+		// The number of groups determines their vertical spacing. Commit the
+		// initial lists together, independently of tool discovery and auth.
+		const [opened, setOpened] = useState(false);
+		const openingLists = !opened && (!listSettled || dsh.initialPending);
+		useEffect(() => {
+			if (!mcpsOpen || opened) return;
+			// Once visible, leave the list in place through reconnects.
+			if (!openingLists) { setOpened(true); return; }
+			const deadline = setTimeout(() => setOpened(true), 1200);
+			return () => clearTimeout(deadline);
+		}, [mcpsOpen, opened, openingLists]);
 		const [mcpQuery, setMcpQuery] = useState("");
 		const order = useRef(null);
 		if (!order.current) {
@@ -10180,13 +10238,13 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 		const groups = useMemo(() => groupMcpRows(dsh.rows, mcps, pluginMcpRows, mcpQuery, order.current),
 			[dsh.rows, mcps, pluginMcpRows, mcpQuery]);
 		useEffect(() => {
-			if (!groups.order || SESSION_STORE.mcps === null) return;
+			if (!groups.order || SESSION_STORE.mcps === null || dsh.initialPending) return;
 			// Don't discard native positions while waiting for the initial snapshot.
 			const next = dsh.ready ? groups.order : [...new Set([...order.current, ...groups.order])];
 			if (JSON.stringify(order.current) === JSON.stringify(next)) return;
 			order.current = next;
 			try { localStorage.setItem("cpm_mcp_order_v1", JSON.stringify(next)); } catch {}
-		}, [groups, dsh.ready]);
+		}, [groups, dsh.ready, dsh.initialPending]);
 		const hasMcps = dsh.rows.length > 0 || mcps.some((m) => m?.name) || pluginMcpRows.length > 0;
 		const showMcpTab = hasMcps || isMcpTab;
 
@@ -10579,7 +10637,9 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 
 		const renderMcpSurface = (mcpGridRef, gridMaskClass, updateGridMask) => h(React.Fragment, null,
 			dsh.dialog,
-			mcpsOpen && h(McpOverview, {
+			mcpsOpen && (openingLists
+				? h("div", { className: "cpm-empty", role: "status" }, "正在加载 MCP…")
+				: h(McpOverview, {
 				searching: !!mcpQuery.trim(),
 				officialRows: groups.official.map((row, i) => renderMcpServerRow({
 					owner: row.key, native: row, name: row.name, connected: row.enabled, canEdit: true, first: i === 0,
@@ -10603,7 +10663,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 					first: i === 0,
 				})),
 				pluginRows: groups.plugins.map(renderPluginConnection),
-			}),
+			})),
 
 			globalHoveredTool && mcpsOpen && h(McpToolPopover, {
 				hovered: globalHoveredTool,
@@ -12305,7 +12365,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 				presentation: wait ? null : presentation,
 				displayedIcons,
 				preparedIcon,
-				eagerIcon: index < 24,
+				eagerIcon: index < MARKET_OPENING_CARDS || !!preparedIcon,
 				installed: installedNames.has(plugin.name),
 				installing: installingNames.has(installKey),
 				isDark,
@@ -12403,7 +12463,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 								}
 								stopScrollTopAnim();
 								setView(SESSION_STORE.mcpView);
-								refreshMcps();
+								refreshMcps({ onOpen: true });
 								if (isMcpTab) scrollActiveTabIntoView("__mcps", true);
 							},
 						}, h("span", null, "MCP")),
@@ -19107,6 +19167,7 @@ body[data-ds-dark-theme] .cpm-at-plugin-popover,
 	function apply(ctx) {
 		if (ctx.inject && ctx.on) {
 			ctx.effect?.(() => startDshConnectors(ctx), "universal-plugin-hub: MCP list");
+			ctx.effect?.(warmHubMcps, "universal-plugin-hub: prepare MCP servers");
 			ctx.slots.inject("connectors.actions", () => ctx.slots.register({
 				name: "connectors.actions", id: "universal-plugin-hub.open-server",
 			}, function HubServerNavigation({ setView }) {

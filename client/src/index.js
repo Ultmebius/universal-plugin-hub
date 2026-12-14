@@ -141,6 +141,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	function apply(ctx) {
 		if (ctx.inject && ctx.on) {
 			ctx.effect?.(() => startDshConnectors(ctx), "universal-plugin-hub: MCP list");
+			ctx.effect?.(warmHubMcps, "universal-plugin-hub: prepare MCP servers");
 			ctx.slots.inject("connectors.actions", () => ctx.slots.register({
 				name: "connectors.actions", id: "universal-plugin-hub.open-server",
 			}, function HubServerNavigation({ setView }) {

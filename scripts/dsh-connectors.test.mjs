@@ -166,7 +166,7 @@ test('without the optional connectors UI, read only actual DSH server rows witho
 
 function fixture() {
   const { connectDsh } = bridge()
-  const streams={}, events={}, calls=[], states=[]
+  const streams={}, events={}, calls=[], states=[], pending=[]
   const bundle='@deepseek-ai/dsh-notion'
   let fallback={available:true,servers:[],revision:'empty'}
   const pluginManager={
@@ -191,11 +191,42 @@ function fixture() {
     cb(host)
     return {dispose(){clean[dep]?.()}}
   }}
-  const live=connectDsh(ctx,rows=>states.push(rows),async()=>fallback,async(...args)=>{calls.push(['fallback',...args]);return {ok:true,value:{application:'applied'}}})
-  return {live,streams,events,calls,clean,remote,states,setFallback:v=>{fallback=v},last:()=>states.at(-1)}
+  const live=connectDsh(ctx,(rows,ready,initialPending)=>{states.push(rows);pending.push(initialPending)},async()=>fallback,async(...args)=>{calls.push(['fallback',...args]);return {ok:true,value:{application:'applied'}}})
+  return {live,streams,events,calls,clean,remote,states,pending,setFallback:v=>{fallback=v},last:()=>states.at(-1)}
 }
 const settle=()=>new Promise(resolve=>setImmediate(resolve))
 const demo={available:true,revision:'rev-1',servers:[{id:'row',name:'docs',state:'off',raw:{transport:'stdio',command:'node'}}]}
+
+test('a late bundle service marks the list pending even if the fallback was fast', async () => {
+  const {connectDsh}=bridge()
+  let attach, finish
+  const pending=[]
+  const ctx={on:()=>()=>{},inject([dep],cb){if(dep==='remote.pluginManager')attach=cb}}
+  const live=connectDsh(ctx,(_rows,_ready,initial)=>pending.push(initial),async()=>demo)
+  try {
+    await settle()
+    assert.equal(pending.at(-1),false)
+    attach({effect:fn=>fn(),remote:{$on:()=>()=>{},pluginManager:{listBundles:()=>new Promise(r=>{finish=r})}}})
+    assert.equal(pending.at(-1),true)
+    finish({ok:true,value:[]})
+    await settle()
+    assert.equal(pending.at(-1),false)
+  } finally { live.dispose() }
+})
+
+test('opening DSH rows include the first server watch and bundles, without waiting for live tool status', async () => {
+  const f=fixture()
+  try {
+    await settle()
+    assert.equal(f.pending.at(-1),true)
+    f.streams.connectors.emit(demo)
+    await settle()
+    assert.equal(f.pending.at(-1),false)
+    assert.deepEqual(Array.from(f.last(),r=>r.source),['dsh-official','dsh-custom'])
+    await f.live.refresh()
+    assert.equal(f.pending.at(-1),false)
+  } finally { f.live.dispose() }
+})
 
 test('only a current DSH editor may change its original entry, including delete', async () => {
   const f=fixture()

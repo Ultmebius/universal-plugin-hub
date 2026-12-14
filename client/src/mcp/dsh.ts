@@ -194,7 +194,7 @@ function dshSwitchError(kind:string) {
 
 // Optional remotes arrive and leave independently during reload. The stream
 // consumer acknowledges only after the new snapshot has replaced the old one.
-function connectDsh(ctx:DshContext, publish:(rows:DshRow[],ready:boolean)=>void, fallback:()=>Promise<DshList>,
+function connectDsh(ctx:DshContext, publish:(rows:DshRow[],ready:boolean,initialPending:boolean)=>void, fallback:()=>Promise<DshList>,
     writeFallback?:(id:string, enabled:boolean, revision:string)=>DshChange) {
   const state:DshSnapshot = { bundles:[], servers:[], statuses:[], accounts:[], revision:'' }
   const disposers:(()=>void)[] = []
@@ -212,6 +212,7 @@ function connectDsh(ctx:DshContext, publish:(rows:DshRow[],ready:boolean)=>void,
   const discovered=new Map<string,DshTools>()
   let serverStream:DshStream<DshList> | undefined
   let stopped=false, generation=0, readId=0
+  let serversSettled=false, bundlesSettled=false, awaitingNative=false
   let pendingRead:ReturnType<typeof setTimeout> | undefined
   let current:DshRow[]=[]
   let localFallback:DshList={available:false,servers:[],revision:''}
@@ -257,7 +258,7 @@ function connectDsh(ctx:DshContext, publish:(rows:DshRow[],ready:boolean)=>void,
         row.readOnly='overridden'
       } else if (locked) overridden.delete(row.key)
     }
-    publish(current, !!edit || localFallback.available)
+    publish(current, !!edit || localFallback.available, !serversSettled || (!!manager && !bundlesSettled) || awaitingNative)
   }
   function receive(list:DshList) {
     if (list.revision!==state.revision) discovered.clear()
@@ -272,11 +273,12 @@ function connectDsh(ctx:DshContext, publish:(rows:DshRow[],ready:boolean)=>void,
     try {
       const list=await fallback()
       if (!stopped && seq===readId) {
+        serversSettled=true
         localFallback=list.available ? {...list, servers:list.servers.map(dshServerSummary)} : {available:false,servers:[],revision:''}
         notify()
       }
     } catch {
-      if (seq===readId) { localFallback={...localFallback,revision:''}; notify() }
+      if (seq===readId) { serversSettled=true; localFallback={...localFallback,revision:''}; notify() }
     }
   }
   async function readBundles() {
@@ -287,13 +289,13 @@ function connectDsh(ctx:DshContext, publish:(rows:DshRow[],ready:boolean)=>void,
       let result
       try { result=await service.listBundles({names:Object.keys(dshPackages)}) } catch { /* older RPC signature */ }
       if (!result?.ok && !stopped && seq===generation) result=await service.listBundles()
-      if (!result) return
       if (seq!==generation || stopped) return
-      state.bundles=result.ok ? result.value : []
+      state.bundles=result?.ok ? result.value : []
     } catch {
       if (seq!==generation) return
       state.bundles=[]
     }
+    bundlesSettled=true
     notify()
   }
   async function refresh() {
@@ -307,10 +309,15 @@ function connectDsh(ctx:DshContext, publish:(rows:DshRow[],ready:boolean)=>void,
   }
   bind('pluginManager',scope=>{
     manager=scope.remote.pluginManager
+    // Optional dependencies may attach after the fallback has already
+    // published. Signal the in-flight read before the first tab click.
+    if (serversSettled && !bundlesSettled) notify()
     const off=scope.remote.$on('plugin-manager/changed',refresh)
     void refresh()
-    return ()=>{ off(); manager=undefined; generation++; readId++; state.bundles=[]; notify() }
+    return ()=>{ off(); manager=undefined; generation++; readId++; state.bundles=[]; notify(); if (!serversSettled) void readServers() }
   })
+  // Older hosts may never provide the optional bundle manager.
+  if (!manager) void readServers()
   if (!manager) void readServers()
   function follow<T>(name:string,open:(r:DshRemote,s:AbortSignal)=>unknown,accept:(value:T)=>void,
       attach:(r:DshRemote,stream:DshStream<T>)=>void,clear:()=>void) {
@@ -347,6 +354,7 @@ function connectDsh(ctx:DshContext, publish:(rows:DshRow[],ready:boolean)=>void,
   }
   let connectorRemote:DshRemote['connectors'] | undefined
   follow<DshList>('connectors',(r,s)=>r.connectors.watchServers(s),list=>{
+    awaitingNative=false
     edit=list.available ? connectorRemote : undefined
     if (!edit) {
       editableServers=[]
@@ -356,8 +364,13 @@ function connectDsh(ctx:DshContext, publish:(rows:DshRow[],ready:boolean)=>void,
       return
     }
     receive(list)
-  },(r,stream)=>{ connectorRemote=r.connectors; serverStream=stream },
-    ()=>{ connectorRemote=undefined; edit=undefined; editableServers=[]; serverStream=undefined; state.revision=''; notify(); void readServers() })
+  },(r,stream)=>{
+    connectorRemote=r.connectors
+    serverStream=stream
+    awaitingNative=true
+    if (serversSettled) notify()
+  },
+    ()=>{ awaitingNative=false; connectorRemote=undefined; edit=undefined; editableServers=[]; serverStream=undefined; state.revision=''; notify(); void readServers() })
   follow<DshStatus[]>('mcpManager',(r,s)=>r.mcpManager.watch(s),list=>{
     state.statuses=list.map(({name,configured,status,authorization})=>({
       name,configured,

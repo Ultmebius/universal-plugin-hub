@@ -428,9 +428,12 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
     if (method === 'GET' && path === '/market/artwork') {
       const sourceId = safeSegment(url.searchParams.get('sourceId'), 'source id')
       if (url.searchParams.get('opening') === '1') {
-        const artwork = await openingMarketplaceArtwork(sourceId)
+        const names = url.searchParams.getAll('name')
+        const artwork = await openingMarketplaceArtwork(sourceId, names)
+        const icons = artwork?.icons || {}
         return sendJson(res, 200, { format: ARTWORK_FORMAT, revision: artwork?.revision || 'opening', updatedAt: artwork?.updatedAt || 0,
-          icons: artwork?.icons || {}, openingNames: Object.keys(artwork?.head || {}).slice(0, 24) })
+          icons: names.length ? Object.fromEntries(names.filter(name => Object.hasOwn(icons, name)).map(name => [name, icons[name]])) : icons,
+          openingNames: Object.keys(artwork?.head || {}) })
       }
       const { revision, updatedAt, icons, pending, pendingNames, scanning } = await visibleMarketplaceArtwork(sourceId)
       const unchanged = revision && revision === url.searchParams.get('revision')

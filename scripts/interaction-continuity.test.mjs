@@ -235,12 +235,14 @@ test('MCP tool chips draw a single outer hover outline', () => {
   assert.match(hoverEdges[0][1], /border-color: transparent;/)
   assert.match(source, /\.cpm-mcp-tool-pill:not\(\.is-disabled, :focus-visible\) \{\s*outline: 1px solid var\(--cpm-tool-hover-outline\);\s*outline-offset: 0;/)
   assert.match(source, /\.cpm-mcp-tool-pill:focus-visible \{[^}]*outline: 2px solid/)
-  assert.match(source, /top: 0;\s*transition: top 190ms cubic-bezier\(0\.18, 0\.78, 0\.3, 1\)/)
+  const pill = source.match(/\.cpm-mcp-tool-pill \{([^}]+)\}/)[1]
+  assert.match(pill, /transition: transform 200ms cubic-bezier\(0\.22, 0\.61, 0\.36, 1\)/)
+  assert.match(source, /@media \(prefers-reduced-motion: no-preference\) \{\s*\.cpm-mcp-tool-pill:not\(\.is-disabled\) \{ transform: translate3d\(0, 0, 0\); \}\s*[^{}]+:hover > \.cpm-mcp-tool-pill:not\(\.is-disabled\) \{ transform: translate3d\(0, -2px, 0\)/)
   const glow = source.match(/\.cpm-mcp-tool-pill::before\s*\{([^}]+)\}/)[1]
   assert.match(glow, /inset: -1px;/, 'the glow starts at the border instead of leaving a gap')
   assert.match(glow, /border-radius: inherit;\s*corner-shape: inherit;/)
   assert.match(glow, /box-shadow: 0 0 [\d.]+px var\(--cpm-tool-hover-glow\);/)
-  assert.doesNotMatch(source.match(/\.cpm-mcp-tool-pill \{([^}]+)\}/)[1], /\b(?:translate:|transform:|will-change:|border-color \d)/)
+  assert.doesNotMatch(pill, /\b(?:top:|translate:|will-change:|border-color \d)/)
 })
 
 test('MCP mouse and keyboard previews use the same stationary anchor during lift', () => {

@@ -1,3 +1,26 @@
+	function readHubMcps(signal) {
+		return api("/mcps", { headers: { "X-UPH-Mask-Bearer": "1" }, signal });
+	}
+
+	// Start alongside the native subscriptions. Only keep the masked result
+	// in memory. A mounted browser can take ownership of the in-flight read.
+	function warmHubMcps() {
+		const controller = new AbortController();
+		const opening = { controller, request: readHubMcps(controller.signal) };
+		SESSION_STORE.openingMcps = opening;
+		const clear = () => {
+			if (SESSION_STORE.openingMcps === opening) SESSION_STORE.openingMcps = null;
+		};
+		void opening.request.then(res => {
+			if (SESSION_STORE.openingMcps === opening) SESSION_STORE.mcps = res.mcps || [];
+			clear();
+		}, clear);
+		return () => {
+			clear();
+			controller.abort();
+		};
+	}
+
 	// Shared with BrowseView for the lifetime of its tabs, including a return
 	// from plugin details. Only the controller handles MCP requests and caches.
 	function useMcpBrowser({
@@ -6,6 +29,7 @@
 	}) {
 		const [mcpDialog, setMcpDialog] = useState(false);
 		const [mcps, setMcps] = useState(() => SESSION_STORE.mcps || []);
+		const [listSettled, setListSettled] = useState(() => Array.isArray(SESSION_STORE.mcps));
 		const mcpsOpen = view.type === "mcp";
 		const isMcpTab = mcpsOpen || view.returnView?.type === "mcp";
 		const [editMcp, setEditMcp] = useState(null);
@@ -43,17 +67,17 @@
 			};
 		}, []);
 
-		const refreshMcps = useCallback(async () => {
+		const refreshMcps = useCallback(async ({ onOpen = false } = {}) => {
 			if (browseUnmountedRef.current) return null;
+			if (onOpen && listReadRef.current) return null;
+			const opening = SESSION_STORE.openingMcps;
+			SESSION_STORE.openingMcps = null;
 			const revision = ++revisionRef.current;
 			listReadRef.current?.abort();
-			const request = typeof AbortController === "function" ? new AbortController() : null;
+			const request = opening?.controller || (typeof AbortController === "function" ? new AbortController() : null);
 			listReadRef.current = request;
 			try {
-				const res = await api("/mcps", {
-					headers: { "X-UPH-Mask-Bearer": "1" },
-					signal: request?.signal,
-				});
+				const res = await (opening?.request || readHubMcps(request?.signal));
 				if (revision !== revisionRef.current || browseUnmountedRef.current) return null;
 				SESSION_STORE.mcps = res.mcps || [];
 				setMcps(SESSION_STORE.mcps);
@@ -61,6 +85,7 @@
 			} catch {
 				return null;
 			} finally {
+				if (revision === revisionRef.current && !browseUnmountedRef.current) setListSettled(true);
 				if (request === listReadRef.current) listReadRef.current = null;
 			}
 		}, []);
@@ -88,6 +113,17 @@
 			}).filter((c) => typeof c.name === "string" && c.name.trim())
 		), [state.plugins]);
 		const dsh = useDshConnectors(ctx, showToast);
+		// The number of groups determines their vertical spacing. Commit the
+		// initial lists together, independently of tool discovery and auth.
+		const [opened, setOpened] = useState(false);
+		const openingLists = !opened && (!listSettled || dsh.initialPending);
+		useEffect(() => {
+			if (!mcpsOpen || opened) return;
+			// Once visible, leave the list in place through reconnects.
+			if (!openingLists) { setOpened(true); return; }
+			const deadline = setTimeout(() => setOpened(true), 1200);
+			return () => clearTimeout(deadline);
+		}, [mcpsOpen, opened, openingLists]);
 		const [mcpQuery, setMcpQuery] = useState("");
 		const order = useRef(null);
 		if (!order.current) {
@@ -100,13 +136,13 @@
 		const groups = useMemo(() => groupMcpRows(dsh.rows, mcps, pluginMcpRows, mcpQuery, order.current),
 			[dsh.rows, mcps, pluginMcpRows, mcpQuery]);
 		useEffect(() => {
-			if (!groups.order || SESSION_STORE.mcps === null) return;
+			if (!groups.order || SESSION_STORE.mcps === null || dsh.initialPending) return;
 			// Don't discard native positions while waiting for the initial snapshot.
 			const next = dsh.ready ? groups.order : [...new Set([...order.current, ...groups.order])];
 			if (JSON.stringify(order.current) === JSON.stringify(next)) return;
 			order.current = next;
 			try { localStorage.setItem("cpm_mcp_order_v1", JSON.stringify(next)); } catch {}
-		}, [groups, dsh.ready]);
+		}, [groups, dsh.ready, dsh.initialPending]);
 		const hasMcps = dsh.rows.length > 0 || mcps.some((m) => m?.name) || pluginMcpRows.length > 0;
 		const showMcpTab = hasMcps || isMcpTab;
 
@@ -499,7 +535,9 @@
 
 		const renderMcpSurface = (mcpGridRef, gridMaskClass, updateGridMask) => h(React.Fragment, null,
 			dsh.dialog,
-			mcpsOpen && h(McpOverview, {
+			mcpsOpen && (openingLists
+				? h("div", { className: "cpm-empty", role: "status" }, "正在加载 MCP…")
+				: h(McpOverview, {
 				searching: !!mcpQuery.trim(),
 				officialRows: groups.official.map((row, i) => renderMcpServerRow({
 					owner: row.key, native: row, name: row.name, connected: row.enabled, canEdit: true, first: i === 0,
@@ -523,7 +561,7 @@
 					first: i === 0,
 				})),
 				pluginRows: groups.plugins.map(renderPluginConnection),
-			}),
+			})),
 
 			globalHoveredTool && mcpsOpen && h(McpToolPopover, {
 				hovered: globalHoveredTool,
