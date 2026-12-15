@@ -18,7 +18,7 @@
 		return "";
 	}
 
-	function ManagePageContent({ record, state, rows, iconPlugin, artwork, displayedIcons, isDark, refreshState, patchPluginInState, showToast, onBack, onClose, initialTab, initialConnector, containerRef, scrollState, updating = false, onUpdate }) {
+	function ManagePageContent({ record, state, rows, iconPlugin, artwork, displayedIcons, isDark, refreshState, patchPluginInState, showToast, onBack, onClose, initialTab, initialConnector, containerRef, scrollState, updating = false, onUpdate, acceptChecks }) {
 		const dark = typeof isDark === "boolean" ? isDark : (typeof isDarkMode === "function" ? isDarkMode() : false);
 		const [tab, setTabRaw] = useState(scrollState?.manageTab || initialTab || "skills");
 		const setTab = (next) => { if (scrollState) scrollState.manageTab = next; setTabRaw(next); };
@@ -394,13 +394,14 @@
 			if (!source || Array.isArray(sourceRows)) return;
 			let alive = true;
 			api("/plugins/" + encodeURIComponent(record.sourceId) + "/" + encodeURIComponent(record.name))
-				.then((res) => { if (alive) setLookedUpPlugin(res?.plugin || null); })
+				.then((res) => { acceptChecks?.(res?.updateChecks); if (alive) setLookedUpPlugin(res?.plugin || null); })
 				.catch(() => {});
 			return () => { alive = false; };
 		}, [record.name, record.sourceId, source?.id, sourceRows]);
 
 		const installedVersion = record.version || "1.0.0";
-		const latestVersion = source ? getPluginUpdateVersion(record, marketPlugin) : null;
+		const checked = state.updateChecks?.entries?.find(p => p.sourceId === record.sourceId && p.name === record.name);
+		const latestVersion = source ? getPluginUpdateVersion(record, checked || marketPlugin) : null;
 
 		const localManageRef = useRef(null);
 		const manageRef = containerRef || localManageRef;

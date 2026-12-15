@@ -13,7 +13,7 @@ import { loadVerifiedBrands } from './brand-artwork.js'
 const artworkJobs = new Map()
 const artworkCache = new Map()
 const ARTWORK_CACHE_LIMIT = 4
-export const ARTWORK_FORMAT = 8
+export const ARTWORK_FORMAT = 9
 const INLINE_BUDGET = 8 * 1024 * 1024
 const STARTUP_BUDGET = 128 * 1024
 const ARTWORK_RETRY_MS = 6 * 60 * 60 * 1000

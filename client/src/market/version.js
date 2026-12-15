@@ -39,19 +39,16 @@
 		return version && compareSemver(version, installed.version) > 0 ? String(version) : null;
 	}
 
-	function getAvailablePluginUpdates(sources, plugins, rows) {
+	function getAvailablePluginUpdates(sources, plugins, rows, snapshot) {
 		const updates = new Map();
-		const installed = new Map(plugins.map((plugin) => [plugin.name, plugin]));
-		const installedSources = new Set(plugins.map((plugin) => plugin.sourceId));
-		for (const source of sources) {
-			if (source.virtual || !installedSources.has(source.id)) continue;
-			for (const row of rows?.[source.id] || []) {
-				const plugin = installed.get(row.name);
-				const version = plugin?.sourceId === source.id ? getPluginUpdateVersion(plugin, row) : null;
-				if (version) {
-					updates.set(plugin.name, { key: JSON.stringify([source.id, plugin.name]), version });
-				}
-			}
+		const ids = new Set(sources.filter(source => !source.virtual).map(source => source.id));
+		const known = new Map((snapshot?.entries || []).map(row => [JSON.stringify([row.sourceId, row.name]), row]));
+		for (const plugin of plugins) {
+			if (!ids.has(plugin.sourceId)) continue;
+			const key = JSON.stringify([plugin.sourceId, plugin.name]);
+			const row = known.get(key) || rows?.[plugin.sourceId]?.find(item => item.name === plugin.name);
+			const version = getPluginUpdateVersion(plugin, row);
+			if (version) updates.set(plugin.name, { key, version });
 		}
 		return updates;
 	}

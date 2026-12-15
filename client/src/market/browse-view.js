@@ -7,6 +7,7 @@
 		refreshState,
 		loadMarketSource,
 		refreshMarketSource,
+		acceptChecks,
 		patchPluginInState,
 		showToast,
 		openManage,
@@ -25,7 +26,7 @@
 		const [installedFilterSources, setInstalledFilterSourcesRaw] = useState(() => SESSION_STORE.installedFilterSources);
 		const showingUpdates = view.type === "updates";
 		const [seenPluginUpdates, setSeenPluginUpdates] = useState(() => SESSION_STORE.seenPluginUpdates);
-		const availableUpdates = useMemo(() => getAvailablePluginUpdates(state.sources, state.plugins, rows), [state.sources, state.plugins, rows]);
+		const availableUpdates = useMemo(() => getAvailablePluginUpdates(state.sources, state.plugins, rows, state.updateChecks), [state.sources, state.plugins, rows, state.updateChecks]);
 		const totalUpdates = availableUpdates.size;
 		const hasNewUpdates = Array.from(availableUpdates.values()).some(({ key, version }) => compareSemver(version, seenPluginUpdates.get(key)) > 0);
 		const filter = showingUpdates
@@ -162,6 +163,7 @@
 					.then((body) => {
 						if ((detailEpochRef.current[sourceId] || 0) !== epoch) return;
 						if (body && body.plugin) {
+						acceptChecks?.(body.updateChecks);
 							detailCacheRef.current[cacheKey] = body.plugin;
 						}
 					})
@@ -1274,6 +1276,7 @@
 				.then((body) => {
 					if ((detailEpochRef.current[view.sourceId] || 0) !== epoch) return;
 					if (body && body.plugin) {
+						acceptChecks?.(body.updateChecks);
 						const fetchedDetail = body.plugin.detail || body.plugin;
 						const merged = {
 							...view.plugin,
@@ -1496,6 +1499,7 @@
 				const results = await runWithConcurrency([...targets], 3, async (id) => {
 					try {
 						const body = await refreshMarketSource(id, id === refreshSourceId);
+					acceptChecks?.(body?.updateChecks);
 						if (body?.ok === false || !Array.isArray(body?.plugins)) throw new Error(body?.error || "未收到插件列表");
 						return { id, plugins: body.plugins };
 					} catch (error) {
@@ -1516,6 +1520,7 @@
 				}
 				const failures = current.filter((result) => result.error);
 				if (failures.length) {
+					if (state.updateChecks) void api("/updates").then(acceptChecks).catch(() => {});
 					const title = loaded.length ? "部分来源刷新失败" : "刷新失败";
 					const message = failures.length === 1 ? failures[0].error.message : `${failures.length} 个插件来源未能刷新`;
 					showToast(title, message, { restart: false });
@@ -1818,7 +1823,11 @@
 						}),
 					),
 					h("div", { className: "cpm-topbar-right" },
-						h("button", { className: "cpm-icon-btn" + (isRefreshing ? " is-refreshing" : ""), "aria-label": "刷新", onClick: refresh, disabled: isRefreshing }, h(IconRefresh)),
+				h("button", {
+					className: "cpm-icon-btn" + (isRefreshing || (!mcpsOpen && activeSourceId !== "skills-local"
+						&& !state.updateChecks?.unavailable && state.updateChecks?.checking?.length) ? " is-refreshing" : ""),
+					"aria-label": "刷新", onClick: refresh, disabled: isRefreshing,
+				}, h(IconRefresh)),
 						!mcpsOpen && ((activeSourceId && activeSourceId !== "skills-local") || (showingUpdates && totalUpdates > 0)) &&
 							renderTopMenu("filter", "筛选插件", h("span", null, filterLabel), [
 								{ id: "all", label: "全部插件", count: totalSourcePluginsCount },
@@ -1905,7 +1914,7 @@
 			}),
 			!mcpsOpen && view.type === "manage" && h(ManagePage, {
 				key: view.pluginName || manageRecord?.name,
-				record: manageRecord || null, state, rows, isDark, refreshState, patchPluginInState, showToast,
+				record: manageRecord || null, state, rows, isDark, refreshState, patchPluginInState, showToast, acceptChecks,
 				iconPlugin: iconFor(manageRecord), artwork: artworkFor(manageRecord), displayedIcons,
 				updating: updatingPlugins.has(view.pluginName), onUpdate: updateInstalledPlugin,
 				containerRef: detailContainerRef,

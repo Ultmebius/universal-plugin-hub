@@ -47,6 +47,7 @@ interface HubRequestMap {
   '/skills/uninstall': { name: string }
   '/sources/reorder': { sourceIds: string[] }
   '/market/refresh': { sourceId: string }
+  '/updates': { reconnect?: boolean }
 }
 type HubPayload<P extends string> =
   P extends keyof HubRequestMap ? HubRequestMap[P] :
@@ -67,8 +68,19 @@ type HubResult = {
   applicationError?: string
   [field: string]: unknown
 }
+interface UpdateChecks {
+  instance: number
+  revision: number
+  entries: {sourceId:string; name:string; version?:string; sourceMissing?:boolean}[]
+  refreshed: Record<string,number>
+  unknown: {sourceId:string; name:string}[]
+  failed: string[]
+  checking: string[]
+  retryAt: number | null
+}
 interface HubReads {
-  '/state': { sources: HubSource[]; plugins: HubPlugin[] }
+  '/state': { sources: HubSource[]; plugins: HubPlugin[]; updateChecks?: UpdateChecks }
+  '/updates': UpdateChecks
   '/dsh-servers': DshList
   '/at-plugins': { plugins: HubCatalogPlugin[] }
   '/tool-call-icons': { groups: unknown[] }
@@ -88,7 +100,8 @@ interface HubWrites {
   '/skills/refresh': HubReads['/skills']
   '/sources/ensure': { sourceId: string; repoLabel: string; normalizedUrl: string; pluginCount: number; suggestedName: string }
   '/sources': { source: HubSource; plugins: HubCatalogPlugin[]; pluginCount: number }
-  '/market/refresh': HubReads['/market']
+  '/market/refresh': HubReads['/market'] & {updateChecks?: UpdateChecks}
+  '/updates': UpdateChecks
   '/mcps/oauth-status': { cancelled: boolean }
   '/mcps/reveal-bearer': { token: string }
 }

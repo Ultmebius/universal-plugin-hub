@@ -1,9 +1,9 @@
 import { statSync, realpathSync, readFileSync, readdirSync, openSync, readSync, closeSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { mkdir, readFile, writeFile, stat, realpath, rename, rm } from 'node:fs/promises'
-import { join, relative, isAbsolute, posix } from 'node:path'
+import { dirname, join, relative, isAbsolute, posix } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { PNG } from 'pngjs'
-import { marketRoot } from './store.js'
+import { marketRoot, sourceCacheDir, isSameOrInsidePath } from './store.js'
 import { pluginPath } from './market.js'
 
 const MAX_BYTES = 2 * 1024 * 1024
@@ -521,6 +521,42 @@ function manifestIconGroups(manifest, composer) {
   })
 }
 
+// Only an explicitly named plugin can borrow artwork. A marketplace title,
+// a guessed file and an adjacent package never establish ownership.
+function parentArtwork(sourceId, dir, childManifests) {
+  if (!sourceId || !dir || sourceId === 'local') return
+  const identity = entries => {
+    const names = new Set(entries.map(entry => entry?.name).filter(name => typeof name === 'string' && name.trim()))
+    return names.size === 1 ? [...names][0] : null
+  }
+  const child = childManifests || ICON_MANIFEST_PATHS.map(file => readIconManifest(dir, file))
+  const id = identity(child)
+  if (!id) return
+  try {
+    const root = realpathSync(sourceCacheDir(sourceId))
+    let current = realpathSync(dir)
+    if (!isSameOrInsidePath(current, root)) return
+    while (current !== root) {
+      const parent = dirname(current)
+      if (parent === current || !isSameOrInsidePath(parent, root)) return
+      current = parent
+      const manifests = ICON_MANIFEST_PATHS.map(file => readIconManifest(parent, file))
+      if (!manifests.some(Boolean)) continue
+      if (identity(manifests) !== id) return
+      const authors = manifests.filter(m => m?.name === id).flatMap(m => [m.extensions?.['com.openai'], m]).filter(Boolean)
+      return { dir: parent, authors }
+    }
+  } catch { /* a concurrently removed checkout has no usable artwork */ }
+}
+
+export function declaredParentIconDir(sourceId, dir, file) {
+  const owner = parentArtwork(sourceId, dir)
+  if (!owner || !file) return null
+  const declared = owner.authors.some(m => [false, true].some(composer =>
+    manifestIconGroups(m, composer).some(g => [...g.light, ...g.dark].some(v => typeof v === 'string' && v.trim() === file))))
+  return declared ? owner.dir : null
+}
+
 // Resolve the plugin's authored artwork before using marketplace hints or guesses.
 export function buildPluginIcons(meta, { sourceId, name, dir, source, marketplace = false, manifests, catalogArtwork = false } = {}) {
   const [codex, root, antigravity, claude] = manifests || (dir ? ICON_MANIFEST_PATHS.map(path => readIconManifest(dir, path)) : [])
@@ -536,20 +572,22 @@ export function buildPluginIcons(meta, { sourceId, name, dir, source, marketplac
   let realRoot
   const previews = {}
   const remoteFile = !dir && remoteRepositoryFiles(source)
-  const resolveUrl = (value) => {
+  const resolveUrl = (value, base = dir) => {
     if (typeof value !== 'string' || !value.trim()) return null
     value = value.trim()
     if (/^https?:\/\//i.test(value)) return proxy(value)
     if (/^data:image\/(png|jpeg|gif|webp|avif|svg\+xml);/i.test(value) && value.length <= MAX_BYTES) return value
-    if (dir) {
+    if (base) {
       try {
-        realRoot ??= realpathSync(dir)
-        const file = realpathSync(pluginPath(dir, value))
-        const rel = relative(realRoot, file)
+        const inherited = base !== dir
+        const root = inherited ? realpathSync(base) : (realRoot ??= realpathSync(dir))
+        const file = realpathSync(pluginPath(base, value))
+        const rel = relative(root, file)
         if (isAbsolute(rel) || rel === '..' || rel.startsWith('../') || rel.startsWith('..\\')) return null
         const info = statSync(file)
         if (!info.isFile() || info.size > MAX_BYTES) return null
-        const url = `/universal-plugin-hub/api/plugin-icon?sourceId=${encodeURIComponent(sourceId)}&name=${encodeURIComponent(name)}&path=${encodeURIComponent(value)}&v=${info.mtimeMs}-${info.size}${marketplace ? '&catalog=1' : ''}`
+        const scope = inherited ? '&catalog=1&parent=1' : marketplace ? '&catalog=1' : ''
+        const url = `/universal-plugin-hub/api/plugin-icon?sourceId=${encodeURIComponent(sourceId)}&name=${encodeURIComponent(name)}&path=${encodeURIComponent(value)}&v=${info.mtimeMs}-${info.size}${scope}`
         files.set(url, file)
         return url
       } catch { return null }
@@ -569,15 +607,29 @@ export function buildPluginIcons(meta, { sourceId, name, dir, source, marketplac
   const tiles = found.filter((f) => !f.portrait)
   const guesses = [...tiles.filter(file => !file.dark), ...tiles.filter(file => file.dark)].map(file => toUrl(file.path)).filter(Boolean)
   const portrait = found.filter((f) => f.portrait).map((f) => f.path)
-  const declared = (composer) => authored.flatMap(item => manifestIconGroups(item, composer)).flatMap(group => {
-    const resolve = (values) => values.find(value => toUrl(value))
-    const light = toUrl(resolve(group.light))
-    const dark = toUrl(resolve(group.dark))
+  const declared = (composer, items = authored, urlOf = toUrl) => items.flatMap(item => manifestIconGroups(item, composer)).flatMap(group => {
+    const resolve = values => {
+      for (const value of values) {
+        if (typeof value !== 'string') continue
+        const url = urlOf(value)
+        if (url) return url
+      }
+    }
+    const light = resolve(group.light)
+    const dark = resolve(group.dark)
     if (!light && !dark) return []
     return [{ light: light || dark, ...(light && dark && light !== dark ? { dark } : {}) }]
   })
   const listing = declared(false)
   const input = declared(true)
+  if ((!listing.length || !input.length) && dir && !manifests) {
+    const owner = parentArtwork(sourceId, dir, [codex, root, antigravity, claude])
+    if (owner) {
+      const fromParent = value => resolveUrl(value, owner.dir)
+      if (!listing.length) listing.push(...declared(false, owner.authors, fromParent))
+      if (!input.length) input.push(...declared(true, owner.authors, fromParent))
+    }
+  }
   // Older packages sometimes provide only composerIcon. Its default image is
   // still useful as a shared tile when there is no listing declaration.
   const shared = listing.length ? listing : input.map(({ light }) => ({ light }))

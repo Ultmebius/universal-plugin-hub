@@ -12,8 +12,9 @@ import {
   readState, writeState, sourceIdFromGitUrl, suggestSourceName, parseGitUrl, normalizeGitRepoUrl, findDuplicateSource, installedDir, sourceCacheDir, safeRmDir,
 } from './store.js'
 import { ensureSourceCloned, pullSource, safeSegment, materializePlugin } from './market.js'
-import { readMarketplace, readMarketplaceName, pluginDetail, invalidateMarketplaceCache, resolveMarketplacePluginDir } from './parser.js'
-import { getOrFetchIcon, readLocalIconCached, invalidateLocalIconCache } from './icons.js'
+import { readMarketplace, readMarketplaceName, pluginDetail, invalidateMarketplaceCache, resolveMarketplacePluginDir, completeMarketplaceListing } from './parser.js'
+import { createUpdateChecks } from './update-checks.js'
+import { getOrFetchIcon, readLocalIconCached, invalidateLocalIconCache, declaredParentIconDir } from './icons.js'
 import { readBrandIcon } from './brand-artwork.js'
 import { ARTWORK_FORMAT, discardMarketplaceArtwork, markMarketplaceArtworkChanged, openingMarketplaceArtwork, prepareMarketplaceArtwork, startupMarketplaceArtwork, visibleMarketplaceArtwork } from './catalog-artwork.js'
 import {
@@ -190,12 +191,48 @@ async function resolveLocalImportTarget(body) {
 }
 
 export function mountRoutes(webServer, skills = null, applyProfile = null, ensureHostPackages = null, host = null, hasDshToolGuard = () => false) {
+  const checks = createUpdateChecks({
+    readState, catalog: readMarketplace, complete: completeMarketplaceListing,
+    refresh: sourceId => withSourceLock(sourceId, async () => {
+      await ensureMarketCheckout(sourceId, sourceUrlOf(sourceId))
+      await pullSource(sourceId)
+      invalidateMarketplaceCache(sourceId)
+      // Some markets publish an immutable external SHA instead of a version.
+      // Probe just those installed pins with the normal verified checkout.
+      // Never update a moving branch or install code on a version check.
+      const state = readState()
+      const installed = new Set(state.plugins.filter(p => p.sourceId === sourceId && p.version).map(p => p.name))
+      const url = state.sources.find(s => s.id === sourceId)?.url
+      if (installed.size && /^https?:\/\//i.test(url)) {
+        const rows = readMarketplace(sourceId, undefined, { compactCatalog: true })
+        let changed = false
+        for (const row of rows) {
+          if (!installed.has(row.name) || row.version || !row.source?.sha) continue
+          try {
+            await materializePlugin(sourceId, row.name, row.source, { sourcePulled: true })
+            changed = true
+          } catch { /* An unresolved pin is reported as an unknown version. */ }
+        }
+        if (changed) invalidateMarketplaceCache(sourceId)
+      }
+      invalidateLocalIconCache(sourceId)
+      invalidateAtPluginsCache()
+      markMarketplaceArtworkChanged(sourceId)
+      return readMarketplace(sourceId, undefined, { compactCatalog: true })
+    }),
+  })
+  const boot = host && setTimeout(() => {
+    try { checks.check() } catch (error) { host.logger?.warn?.('插件更新检查暂不可用', error.message) }
+  }, 1500)
+  boot?.unref?.()
   const r = webServer.register({
     kind: 'prefix',
     path: API_PREFIX,
-    handler: (req, res) => handle(req, res, API_PREFIX, skills, applyProfile, ensureHostPackages, host, hasDshToolGuard),
+    handler: (req, res) => handle(req, res, API_PREFIX, skills, applyProfile, ensureHostPackages, host, hasDshToolGuard, checks),
   })
   return () => {
+    clearTimeout(boot)
+    checks.dispose()
     cleanupAllStagedUploads()
     try { if (typeof r === 'function') r() } catch {}
   }
@@ -295,7 +332,7 @@ function resolvePluginIconDir(sourceId, name) {
 }
 
 
-async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile = null, ensureHostPackages = null, host = null, hasDshToolGuard = () => false) {
+async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile = null, ensureHostPackages = null, host = null, hasDshToolGuard = () => false, checks) {
   const url = new URL(req.url, 'http://localhost')
   const path = url.pathname.slice(prefix.length).replace(/\/+$/, '') || '/'
   const method = req.method ?? 'GET'
@@ -330,9 +367,11 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
         const sourceId = safeSegment(url.searchParams.get('sourceId'), 'source id')
         const name = safeSegment(url.searchParams.get('name'), 'plugin name')
         const relPath = url.searchParams.get('path')
-        const dir = url.searchParams.get('catalog') === '1'
+        const pluginDir = url.searchParams.get('catalog') === '1'
           ? resolveMarketplacePluginDir(sourceId, name)
           : resolvePluginIconDir(sourceId, name)
+        const dir = url.searchParams.get('parent') === '1'
+          ? declaredParentIconDir(sourceId, pluginDir, relPath) : pluginDir
         if (!dir) return sendJson(res, 404, { error: 'Plugin icon not found' })
         const { buffer, contentType, etag, fileVersion } = await readLocalIconCached(dir, relPath, [sourceId, name, relPath])
         const requestedVersion = url.searchParams.get('v')
@@ -354,6 +393,12 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
       return sendJson(res, 200, { plugins: listAtPlugins() })
     }
 
+    if (path === '/updates' && method === 'POST') {
+      requireSameOrigin(req)
+      const body = await readJsonBody(req)
+      return sendJson(res, 200, checks.check({ reconnect: body.reconnect === true }))
+    }
+    if (path === '/updates' && method === 'GET') return sendJson(res, 200, checks.snapshot())
     if (method === 'GET' && path === '/state') {
       const state = readState()
       const details = installedDetails()
@@ -371,6 +416,7 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
       }
       return sendJson(res, 200, {
         sources,
+        updateChecks: checks.snapshot(),
         plugins: details.map((p) => ({
           ...p,
           skillsEnabled: isScanDirRegistered(join(installedDir(p.name), 'skills')),
@@ -461,24 +507,14 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
       requireSameOrigin(req)
       const body = await readJsonBody(req)
       const sourceId = safeSegment(body.sourceId || 'anthropic', 'source id')
-      const plugins = await withSourceLock(sourceId, async () => {
-        // Clone first if the source has never been fetched (fresh install), so a
-        // first-launch refresh does not fail with "尚未克隆".
-        await ensureMarketCheckout(sourceId, sourceUrlOf(sourceId))
-        await pullSource(sourceId)
-        invalidateMarketplaceCache(sourceId)
-        invalidateLocalIconCache(sourceId)
-        invalidateAtPluginsCache()
-        markMarketplaceArtworkChanged(sourceId)
-        let rows = readMarketplace(sourceId, undefined, { compactCatalog })
-        if (sourceId === 'local') {
-          const names = new Set(rows.map(r => r.name))
-          rows = [...rows, ...installedDetails().filter(p => p.sourceId === 'local' && existsSync(installedDir(p.name)) && !names.has(p.name)).map(p => ({ ...p, sourceMissing: true }))]
-        }
-        return rows
-      })
+      const compact = await checks.pull(sourceId)
+      let plugins = compactCatalog ? compact : readMarketplace(sourceId)
+      if (sourceId === 'local') {
+        const names = new Set(plugins.map(r => r.name))
+        plugins = [...plugins, ...installedDetails().filter(p => p.sourceId === 'local' && existsSync(installedDir(p.name)) && !names.has(p.name)).map(p => ({ ...p, sourceMissing: true }))]
+      }
       if (req.headers?.['x-uph-refresh-artwork'] === '1') void prepareMarketplaceArtwork(sourceId, { rebuild: true }).catch(() => {})
-      return sendJson(res, 200, { ok: true, plugins })
+      return sendJson(res, 200, { ok: true, plugins, updateChecks: checks.snapshot() })
     }
 
     // ── sources ──────────────────────────────────────────────────────────
@@ -1156,6 +1192,7 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
       // Defer the installed-tree scan until after a possible clone. Never
       // trigger repairs or registration on behalf of a different source.
       const installed = preferInstalled ? installedPluginDetail(pluginName) : null
+      if (installed?.sourceId === sourceId && row?.version) checks.observe(sourceId, [row])
       if (!detail && installed) {
         detail = installed
         if (!row) row = installed
@@ -1188,6 +1225,7 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
         }))
       }
       return sendJson(res, 200, {
+        ...(installed?.sourceId === sourceId ? { updateChecks: checks.snapshot() } : {}),
         plugin: {
           ...(row || { name: pluginName, displayName: pluginName, sourceId }),
           detail,

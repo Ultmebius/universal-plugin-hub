@@ -74,6 +74,89 @@ function version(dir) {
   return JSON.parse(fs.readFileSync(join(dir, '.claude-plugin', 'plugin.json'))).version
 }
 
+test('host boot finds an update via real Git before any panel or detail request and keeps it across partial catalogs', async () => {
+  const { mountRoutes } = await import('../src/routes.js')
+  const upstream = repo('boot-discovery')
+  const id = 'boot-discovery'
+  const initial = store.readState()
+  const file = join(upstream.dir, '.claude-plugin/marketplace.json')
+  const publish = entries => {
+    write(file, { name: id, plugins: entries })
+    upstream.commit()
+  }
+  const entry = version => ({ name:'cold-plugin', source:'./unit', version })
+  plugin(join(upstream.dir, 'unit'), 'cold-plugin', '0.10.45')
+  publish([entry('0.10.45')])
+  store.writeState({ ...initial, sources:[{id, name:id, url:upstream.url}],
+    plugins:[{name:'cold-plugin', sourceId:id, version:'0.10.45', enabled:false}] })
+  await market.ensureSourceCloned(id, upstream.url)
+  publish([entry('0.10.46')])
+  let handler
+  const stop = mountRoutes({ register(route) { handler = route.handler } }, null, null, null, {})
+  const status = async () => {
+    let value
+    await handler({method:'GET',url:'/universal-plugin-hub/api/updates',headers:{}},
+      {writeHead(code) { assert.equal(code,200) },end(body) { value=JSON.parse(body) }})
+    return value
+  }
+  try {
+    await delay(1600)
+    let current = await status()
+    for (let i=0; current.checking.length && i<100; i++) { await delay(100); current=await status() }
+    assert.equal(current.entries[0].version,'0.10.46')
+    assert.equal(store.readState().plugins[0].version,'0.10.45')
+    publish([{name:'another',source:'./unit'}, {name:'cold-plugin',source:'../bad'}])
+    const { Readable } = await import('node:stream')
+    const req = Object.assign(Readable.from([Buffer.from(JSON.stringify({sourceId:id}))]), {
+      method:'POST',url:'/universal-plugin-hub/api/market/refresh',
+      headers:{host:'localhost',origin:'http://localhost','content-type':'application/json'},
+    })
+    await handler(req, {writeHead(){},end(){}})
+    const after = await status()
+    assert.equal(after.entries[0].version,'0.10.46')
+    assert.deepEqual(after.failed,[id])
+  } finally { stop(); store.writeState(initial) }
+})
+
+test('update checks resolve a versionless pinned reference at that SHA without installing its newer HEAD', async () => {
+  const { mountRoutes } = await import('../src/routes.js')
+  const marketRepo = repo('pinned-market')
+  const external = repo('pinned-candidate')
+  const id = 'pinned-market'
+  const initial = store.readState()
+  plugin(external.dir, 'pinned-item', '2.0.0')
+  const sha = external.commit()
+  plugin(external.dir, 'pinned-item', '3.0.0')
+  external.commit()
+  write(join(marketRepo.dir, '.claude-plugin/marketplace.json'), { plugins: [
+    { name:'pinned-item', source:{source:'url', url:external.url, sha} },
+    { name:'no-version', source:'./unversioned' },
+  ] })
+  marketRepo.commit()
+  store.writeState({ ...initial, sources:[{id, name:id, url:marketRepo.url}],
+    plugins:[{name:'pinned-item', sourceId:id, version:'1.0.0'}, {name:'no-version',sourceId:id}] })
+  let handler
+  const stop = mountRoutes({ register(route) { handler = route.handler } })
+  async function call(method) {
+    const {Readable}=await import('node:stream')
+    let data
+    const req = Object.assign(Readable.from([Buffer.from('{}')]), {
+      method,url:'/universal-plugin-hub/api/updates',
+      headers:{host:'localhost',origin:'http://localhost','content-type':'application/json'},
+    })
+    await handler(req, {writeHead(status){ assert.equal(status,200) },end(body){data=JSON.parse(body)}})
+    return data
+  }
+  try {
+    let current = await call('POST')
+    for (let i=0; current.checking.length && i<120; i++) { await delay(100); current=await call('GET') }
+    assert.deepEqual(current.failed,[])
+    assert.equal(current.entries.find(r=>r.name==='pinned-item')?.version,'2.0.0')
+    assert.ok(current.unknown.some(r=>r.name==='no-version'))
+    assert.equal(fs.existsSync(store.installedDir('pinned-item')),false)
+  } finally { stop(); store.writeState(initial) }
+})
+
 test('one malformed catalog entry does not hide valid siblings during preview or install', async () => {
   const id = 'mixed-market'
   const cache = catalog(id, [null, { name: 'bad/name', source: { source: 'url', url: 'https://example.invalid/bad' } },

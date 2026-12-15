@@ -160,6 +160,30 @@ function loadMainComponent(opts) {
   return loadMainHarness(opts).MainComponent
 }
 
+test('silent version checks spin the refresh button and omit unversioned plugins from updates', async () => {
+  const sources = [{ id:'first', name:'First' }]
+  const plugins = [{sourceId:'first', name:'no-version', displayName:'No version', enabled:true}]
+  const rows = {first:[{...plugins[0], version:'1.4.0'}]}
+  for (const checking of [['first'], []]) {
+    const updateChecks = {instance:1, revision:1, checking, failed:checking.length?[]:['first'],
+      entries:rows.first, unknown:[{name:'no-version',sourceId:'first'}]}
+    const Main = loadMainComponent({sources,plugins,rows,readState:()=>({sources,plugins,updateChecks})})
+    let renderer
+    try {
+      await act(async () => { renderer = create(React.createElement(Main), {createNodeMock:makeMockNode}) })
+      await flush()
+      const refresh=renderer.root.findByProps({'aria-label':'刷新'})
+      const filter=renderer.root.find(n=>n.type==='button' && n.props.className?.split(' ').includes('cpm-filter'))
+      await act(async()=>{filter.props.onClick({})})
+      const top=renderer.root.findByProps({className:'cpm-topbar-right'})
+      assert.doesNotMatch(textOf(top), /正在检查|缺少版本|未完成检查|无法比较|可更新/)
+      assert.equal(refresh.props.className.includes('is-refreshing'),!!checking.length)
+      assert.equal(refresh.props.disabled,false)
+      assert.ok(renderer.root.findByProps({'aria-label':'已安装 (1)'}))
+    } finally { await act(async()=>renderer?.unmount()) }
+  }
+})
+
 async function flush() {
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 10))

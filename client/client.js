@@ -6451,8 +6451,8 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		}, image);
 	}
 
-	const CATALOG_ARTWORK_HEAD_VERSION = 5;
-	const CATALOG_ARTWORK_FORMAT = 8;
+	const CATALOG_ARTWORK_HEAD_VERSION = 6;
+	const CATALOG_ARTWORK_FORMAT = 9;
 	const CATALOG_ARTWORK_HEAD = `cpm_catalog_artwork_head_v${CATALOG_ARTWORK_HEAD_VERSION}`;
 	const CATALOG_OPENING_TIMEOUT = 2200;
 	const CATALOG_ICON_RETRY = 5000;
@@ -7973,19 +7973,16 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		return version && compareSemver(version, installed.version) > 0 ? String(version) : null;
 	}
 
-	function getAvailablePluginUpdates(sources, plugins, rows) {
+	function getAvailablePluginUpdates(sources, plugins, rows, snapshot) {
 		const updates = new Map();
-		const installed = new Map(plugins.map((plugin) => [plugin.name, plugin]));
-		const installedSources = new Set(plugins.map((plugin) => plugin.sourceId));
-		for (const source of sources) {
-			if (source.virtual || !installedSources.has(source.id)) continue;
-			for (const row of rows?.[source.id] || []) {
-				const plugin = installed.get(row.name);
-				const version = plugin?.sourceId === source.id ? getPluginUpdateVersion(plugin, row) : null;
-				if (version) {
-					updates.set(plugin.name, { key: JSON.stringify([source.id, plugin.name]), version });
-				}
-			}
+		const ids = new Set(sources.filter(source => !source.virtual).map(source => source.id));
+		const known = new Map((snapshot?.entries || []).map(row => [JSON.stringify([row.sourceId, row.name]), row]));
+		for (const plugin of plugins) {
+			if (!ids.has(plugin.sourceId)) continue;
+			const key = JSON.stringify([plugin.sourceId, plugin.name]);
+			const row = known.get(key) || rows?.[plugin.sourceId]?.find(item => item.name === plugin.name);
+			const version = getPluginUpdateVersion(plugin, row);
+			if (version) updates.set(plugin.name, { key, version });
 		}
 		return updates;
 	}
@@ -8507,7 +8504,8 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 			try {
 				const res = await api("/state", signal ? { signal } : undefined);
 				if (mountedRef.current && !signal?.aborted && seq === stateSeqRef.current) {
-					setState(res);
+					setState(prev => newerChecks(prev.updateChecks, res.updateChecks)
+						? { ...res, updateChecks: prev.updateChecks } : res);
 					if (typeof document !== "undefined") document.dispatchEvent(new Event("uph-at-plugins-changed"));
 				}
 				return res;
@@ -8553,6 +8551,74 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 			refreshState();
 		}, [refreshState]);
 
+		function newerChecks(a, b) {
+			return a && b && (a.instance > b.instance || (a.instance === b.instance && a.revision > b.revision));
+		}
+		const acceptChecks = useCallback(next => {
+			if (!mountedRef.current || !Array.isArray(next?.entries)) return;
+			setState(prev => newerChecks(prev.updateChecks, next) ? prev : { ...prev, updateChecks: next });
+		}, [setState]);
+		// Panel navigation only changes the consumer. Git work and retry timers
+		// belong to the server and continue after this view has gone away.
+		const checkKey = state.updateChecks && JSON.stringify([
+			state.sources.map(s => s.id), state.plugins.map(p => [p.sourceId, p.name, p.version]),
+		]);
+		useEffect(() => {
+			if (!checkKey) return;
+			let closed = false, seq = 0;
+			const read = async (reconnect = false) => {
+				const request = ++seq;
+				try {
+					const next = await api("/updates", { method: "POST", body: JSON.stringify({ reconnect }) });
+					if (closed || request !== seq) return;
+					acceptChecks(next);
+				} catch {
+					if (!closed && request === seq) setState(prev => ({ ...prev, updateChecks: { ...prev.updateChecks, unavailable: true } }));
+				}
+			};
+			const visible = () => { if (!document.hidden) void read(); };
+			const online = () => { void read(true); };
+			void read();
+			document.addEventListener("visibilitychange", visible);
+			window.addEventListener("online", online);
+			window.addEventListener("focus", visible);
+			return () => {
+				closed = true;
+				document.removeEventListener("visibilitychange", visible);
+				window.removeEventListener("online", online);
+				window.removeEventListener("focus", visible);
+			};
+		}, [checkKey, acceptChecks, setState]);
+		// Monitor the latest accepted snapshot, including manual refreshes.
+		useEffect(() => {
+			const current = state.updateChecks;
+			if (!current || current.unavailable) return;
+			const delay = current.checking?.length ? 1200 : current.retryAt ? Math.max(500, current.retryAt - Date.now() + 200) : 0;
+			if (!delay) return;
+			let closed = false;
+			const timer = setTimeout(async () => {
+				try {
+					const result = await api("/updates");
+					if (!closed) acceptChecks(result);
+				} catch {
+					if (!closed) setState(prev => ({ ...prev, updateChecks: { ...prev.updateChecks, unavailable: true } }));
+				}
+			}, delay);
+			return () => { closed = true; clearTimeout(timer); };
+		}, [state.updateChecks, acceptChecks, setState]);
+		const refreshedCatalogs = useRef(new Map());
+		useEffect(() => {
+			for (const [id, stamp] of Object.entries(state.updateChecks?.refreshed || {})) {
+				const before = SESSION_STORE.rows?.[id];
+				if (!before || refreshedCatalogs.current.get(id) >= stamp) continue;
+				refreshedCatalogs.current.set(id, stamp);
+				readCompactCatalog(id).then(body => {
+					if (mountedRef.current && refreshedCatalogs.current.get(id) === stamp && Array.isArray(body?.plugins)) {
+						setRows(prev => prev[id] === before ? { ...prev, [id]: body.plugins } : prev);
+					}
+				}).catch(() => refreshedCatalogs.current.delete(id));
+			}
+		}, [state.updateChecks, setRows]);
 		const marketRefreshesRef = useRef(new Map());
 		const marketReadsRef = useRef(new Map());
 		const loadMarketSource = useCallback((sourceId, signal) => {
@@ -8585,7 +8651,8 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		const installedSourceIds = new Set((state.plugins || []).map(plugin => plugin.sourceId));
 		const backgroundSourceIds = (state.sources || [])
 			.filter(source => !source.virtual && source.id !== "local" && !addedGitSourceIds.current.has(source.id)
-				&& (source.id === activeSourceId || installedSourceIds.has(source.id)))
+				&& (state.updateChecks ? source.id === activeSourceId && !installedSourceIds.has(source.id)
+					: source.id === activeSourceId || installedSourceIds.has(source.id)))
 			.map(source => source.id);
 		const backgroundSourcesKey = JSON.stringify(backgroundSourceIds);
 		useEffect(() => {
@@ -8600,16 +8667,13 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 				for (const id of ordered) {
 					if (!isMounted || document.hidden) break;
 					if (Date.now() - (checkedAt.get(id) ?? -Infinity) < cooldown) continue;
-					const started = Date.now();
-					checkedAt.set(id, started);
 					try {
 						const res = await refreshMarketSource(id);
 						if (isMounted && Array.isArray(res?.plugins)) {
+							checkedAt.set(id, Date.now());
 							setRows(prev => ({ ...prev, [id]: res.plugins }));
 						}
-					} catch {} finally {
-						if (!isMounted && checkedAt.get(id) === started) checkedAt.delete(id);
-					}
+					} catch {}
 				}
 			}, 1500);
 			return () => { isMounted = false; clearTimeout(timer); };
@@ -8657,6 +8721,7 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 				refreshState,
 				loadMarketSource,
 				refreshMarketSource,
+				acceptChecks,
 				patchPluginInState,
 				showToast,
 				openManage,
@@ -10758,6 +10823,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 		refreshState,
 		loadMarketSource,
 		refreshMarketSource,
+		acceptChecks,
 		patchPluginInState,
 		showToast,
 		openManage,
@@ -10776,7 +10842,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 		const [installedFilterSources, setInstalledFilterSourcesRaw] = useState(() => SESSION_STORE.installedFilterSources);
 		const showingUpdates = view.type === "updates";
 		const [seenPluginUpdates, setSeenPluginUpdates] = useState(() => SESSION_STORE.seenPluginUpdates);
-		const availableUpdates = useMemo(() => getAvailablePluginUpdates(state.sources, state.plugins, rows), [state.sources, state.plugins, rows]);
+		const availableUpdates = useMemo(() => getAvailablePluginUpdates(state.sources, state.plugins, rows, state.updateChecks), [state.sources, state.plugins, rows, state.updateChecks]);
 		const totalUpdates = availableUpdates.size;
 		const hasNewUpdates = Array.from(availableUpdates.values()).some(({ key, version }) => compareSemver(version, seenPluginUpdates.get(key)) > 0);
 		const filter = showingUpdates
@@ -10913,6 +10979,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 					.then((body) => {
 						if ((detailEpochRef.current[sourceId] || 0) !== epoch) return;
 						if (body && body.plugin) {
+						acceptChecks?.(body.updateChecks);
 							detailCacheRef.current[cacheKey] = body.plugin;
 						}
 					})
@@ -12025,6 +12092,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 				.then((body) => {
 					if ((detailEpochRef.current[view.sourceId] || 0) !== epoch) return;
 					if (body && body.plugin) {
+						acceptChecks?.(body.updateChecks);
 						const fetchedDetail = body.plugin.detail || body.plugin;
 						const merged = {
 							...view.plugin,
@@ -12247,6 +12315,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 				const results = await runWithConcurrency([...targets], 3, async (id) => {
 					try {
 						const body = await refreshMarketSource(id, id === refreshSourceId);
+					acceptChecks?.(body?.updateChecks);
 						if (body?.ok === false || !Array.isArray(body?.plugins)) throw new Error(body?.error || "未收到插件列表");
 						return { id, plugins: body.plugins };
 					} catch (error) {
@@ -12267,6 +12336,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 				}
 				const failures = current.filter((result) => result.error);
 				if (failures.length) {
+					if (state.updateChecks) void api("/updates").then(acceptChecks).catch(() => {});
 					const title = loaded.length ? "部分来源刷新失败" : "刷新失败";
 					const message = failures.length === 1 ? failures[0].error.message : `${failures.length} 个插件来源未能刷新`;
 					showToast(title, message, { restart: false });
@@ -12569,7 +12639,11 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 						}),
 					),
 					h("div", { className: "cpm-topbar-right" },
-						h("button", { className: "cpm-icon-btn" + (isRefreshing ? " is-refreshing" : ""), "aria-label": "刷新", onClick: refresh, disabled: isRefreshing }, h(IconRefresh)),
+				h("button", {
+					className: "cpm-icon-btn" + (isRefreshing || (!mcpsOpen && activeSourceId !== "skills-local"
+						&& !state.updateChecks?.unavailable && state.updateChecks?.checking?.length) ? " is-refreshing" : ""),
+					"aria-label": "刷新", onClick: refresh, disabled: isRefreshing,
+				}, h(IconRefresh)),
 						!mcpsOpen && ((activeSourceId && activeSourceId !== "skills-local") || (showingUpdates && totalUpdates > 0)) &&
 							renderTopMenu("filter", "筛选插件", h("span", null, filterLabel), [
 								{ id: "all", label: "全部插件", count: totalSourcePluginsCount },
@@ -12656,7 +12730,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			}),
 			!mcpsOpen && view.type === "manage" && h(ManagePage, {
 				key: view.pluginName || manageRecord?.name,
-				record: manageRecord || null, state, rows, isDark, refreshState, patchPluginInState, showToast,
+				record: manageRecord || null, state, rows, isDark, refreshState, patchPluginInState, showToast, acceptChecks,
 				iconPlugin: iconFor(manageRecord), artwork: artworkFor(manageRecord), displayedIcons,
 				updating: updatingPlugins.has(view.pluginName), onUpdate: updateInstalledPlugin,
 				containerRef: detailContainerRef,
@@ -15957,7 +16031,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 		return "";
 	}
 
-	function ManagePageContent({ record, state, rows, iconPlugin, artwork, displayedIcons, isDark, refreshState, patchPluginInState, showToast, onBack, onClose, initialTab, initialConnector, containerRef, scrollState, updating = false, onUpdate }) {
+	function ManagePageContent({ record, state, rows, iconPlugin, artwork, displayedIcons, isDark, refreshState, patchPluginInState, showToast, onBack, onClose, initialTab, initialConnector, containerRef, scrollState, updating = false, onUpdate, acceptChecks }) {
 		const dark = typeof isDark === "boolean" ? isDark : (typeof isDarkMode === "function" ? isDarkMode() : false);
 		const [tab, setTabRaw] = useState(scrollState?.manageTab || initialTab || "skills");
 		const setTab = (next) => { if (scrollState) scrollState.manageTab = next; setTabRaw(next); };
@@ -16333,13 +16407,14 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			if (!source || Array.isArray(sourceRows)) return;
 			let alive = true;
 			api("/plugins/" + encodeURIComponent(record.sourceId) + "/" + encodeURIComponent(record.name))
-				.then((res) => { if (alive) setLookedUpPlugin(res?.plugin || null); })
+				.then((res) => { acceptChecks?.(res?.updateChecks); if (alive) setLookedUpPlugin(res?.plugin || null); })
 				.catch(() => {});
 			return () => { alive = false; };
 		}, [record.name, record.sourceId, source?.id, sourceRows]);
 
 		const installedVersion = record.version || "1.0.0";
-		const latestVersion = source ? getPluginUpdateVersion(record, marketPlugin) : null;
+		const checked = state.updateChecks?.entries?.find(p => p.sourceId === record.sourceId && p.name === record.name);
+		const latestVersion = source ? getPluginUpdateVersion(record, checked || marketPlugin) : null;
 
 		const localManageRef = useRef(null);
 		const manageRef = containerRef || localManageRef;

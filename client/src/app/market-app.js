@@ -283,7 +283,8 @@
 			try {
 				const res = await api("/state", signal ? { signal } : undefined);
 				if (mountedRef.current && !signal?.aborted && seq === stateSeqRef.current) {
-					setState(res);
+					setState(prev => newerChecks(prev.updateChecks, res.updateChecks)
+						? { ...res, updateChecks: prev.updateChecks } : res);
 					if (typeof document !== "undefined") document.dispatchEvent(new Event("uph-at-plugins-changed"));
 				}
 				return res;
@@ -329,6 +330,74 @@
 			refreshState();
 		}, [refreshState]);
 
+		function newerChecks(a, b) {
+			return a && b && (a.instance > b.instance || (a.instance === b.instance && a.revision > b.revision));
+		}
+		const acceptChecks = useCallback(next => {
+			if (!mountedRef.current || !Array.isArray(next?.entries)) return;
+			setState(prev => newerChecks(prev.updateChecks, next) ? prev : { ...prev, updateChecks: next });
+		}, [setState]);
+		// Panel navigation only changes the consumer. Git work and retry timers
+		// belong to the server and continue after this view has gone away.
+		const checkKey = state.updateChecks && JSON.stringify([
+			state.sources.map(s => s.id), state.plugins.map(p => [p.sourceId, p.name, p.version]),
+		]);
+		useEffect(() => {
+			if (!checkKey) return;
+			let closed = false, seq = 0;
+			const read = async (reconnect = false) => {
+				const request = ++seq;
+				try {
+					const next = await api("/updates", { method: "POST", body: JSON.stringify({ reconnect }) });
+					if (closed || request !== seq) return;
+					acceptChecks(next);
+				} catch {
+					if (!closed && request === seq) setState(prev => ({ ...prev, updateChecks: { ...prev.updateChecks, unavailable: true } }));
+				}
+			};
+			const visible = () => { if (!document.hidden) void read(); };
+			const online = () => { void read(true); };
+			void read();
+			document.addEventListener("visibilitychange", visible);
+			window.addEventListener("online", online);
+			window.addEventListener("focus", visible);
+			return () => {
+				closed = true;
+				document.removeEventListener("visibilitychange", visible);
+				window.removeEventListener("online", online);
+				window.removeEventListener("focus", visible);
+			};
+		}, [checkKey, acceptChecks, setState]);
+		// Monitor the latest accepted snapshot, including manual refreshes.
+		useEffect(() => {
+			const current = state.updateChecks;
+			if (!current || current.unavailable) return;
+			const delay = current.checking?.length ? 1200 : current.retryAt ? Math.max(500, current.retryAt - Date.now() + 200) : 0;
+			if (!delay) return;
+			let closed = false;
+			const timer = setTimeout(async () => {
+				try {
+					const result = await api("/updates");
+					if (!closed) acceptChecks(result);
+				} catch {
+					if (!closed) setState(prev => ({ ...prev, updateChecks: { ...prev.updateChecks, unavailable: true } }));
+				}
+			}, delay);
+			return () => { closed = true; clearTimeout(timer); };
+		}, [state.updateChecks, acceptChecks, setState]);
+		const refreshedCatalogs = useRef(new Map());
+		useEffect(() => {
+			for (const [id, stamp] of Object.entries(state.updateChecks?.refreshed || {})) {
+				const before = SESSION_STORE.rows?.[id];
+				if (!before || refreshedCatalogs.current.get(id) >= stamp) continue;
+				refreshedCatalogs.current.set(id, stamp);
+				readCompactCatalog(id).then(body => {
+					if (mountedRef.current && refreshedCatalogs.current.get(id) === stamp && Array.isArray(body?.plugins)) {
+						setRows(prev => prev[id] === before ? { ...prev, [id]: body.plugins } : prev);
+					}
+				}).catch(() => refreshedCatalogs.current.delete(id));
+			}
+		}, [state.updateChecks, setRows]);
 		const marketRefreshesRef = useRef(new Map());
 		const marketReadsRef = useRef(new Map());
 		const loadMarketSource = useCallback((sourceId, signal) => {
@@ -361,7 +430,8 @@
 		const installedSourceIds = new Set((state.plugins || []).map(plugin => plugin.sourceId));
 		const backgroundSourceIds = (state.sources || [])
 			.filter(source => !source.virtual && source.id !== "local" && !addedGitSourceIds.current.has(source.id)
-				&& (source.id === activeSourceId || installedSourceIds.has(source.id)))
+				&& (state.updateChecks ? source.id === activeSourceId && !installedSourceIds.has(source.id)
+					: source.id === activeSourceId || installedSourceIds.has(source.id)))
 			.map(source => source.id);
 		const backgroundSourcesKey = JSON.stringify(backgroundSourceIds);
 		useEffect(() => {
@@ -376,16 +446,13 @@
 				for (const id of ordered) {
 					if (!isMounted || document.hidden) break;
 					if (Date.now() - (checkedAt.get(id) ?? -Infinity) < cooldown) continue;
-					const started = Date.now();
-					checkedAt.set(id, started);
 					try {
 						const res = await refreshMarketSource(id);
 						if (isMounted && Array.isArray(res?.plugins)) {
+							checkedAt.set(id, Date.now());
 							setRows(prev => ({ ...prev, [id]: res.plugins }));
 						}
-					} catch {} finally {
-						if (!isMounted && checkedAt.get(id) === started) checkedAt.delete(id);
-					}
+					} catch {}
 				}
 			}, 1500);
 			return () => { isMounted = false; clearTimeout(timer); };
@@ -433,6 +500,7 @@
 				refreshState,
 				loadMarketSource,
 				refreshMarketSource,
+				acceptChecks,
 				patchPluginInState,
 				showToast,
 				openManage,

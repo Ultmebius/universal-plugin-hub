@@ -514,7 +514,8 @@ test('older icon storage and late snapshots cannot override current artwork', ()
   const storage = new Map([
     ['cpm_catalog_artwork_head_v4', JSON.stringify(['fixture'])],
     ['cpm_catalog_artwork_head_v4:fixture', JSON.stringify({ updatedAt: 9999, icons: { plugin: old } })],
-    ['cpm_catalog_artwork_head_v5:fixture', JSON.stringify({ updatedAt: 200, icons: { plugin: old, other: old } })],
+    ['cpm_catalog_artwork_head_v5:fixture', JSON.stringify({ updatedAt: 9999, icons: { plugin: old } })],
+    ['cpm_catalog_artwork_head_v6:fixture', JSON.stringify({ updatedAt: 200, icons: { plugin: old, other: old } })],
     ['unrelated', 'keep'],
   ])
   const { context } = loadIconRuntime({
@@ -530,6 +531,7 @@ test('older icon storage and late snapshots cannot override current artwork', ()
   assert.equal(context.readArtworkHead('fixture').plugin, fresh, 'server wins a timestamp tie')
   assert.equal(context.readArtworkHead('fixture').other.src, old.src, 'the browser cache fills gaps from a different display order')
   assert.equal(storage.has('cpm_catalog_artwork_head_v4:fixture'), false)
+  assert.equal(storage.has('cpm_catalog_artwork_head_v5:fixture'), false)
   assert.equal(storage.has('cpm_catalog_artwork_head_v4'), false)
   assert.equal(storage.get('unrelated'), 'keep')
   context.saveArtworkHead('fixture', { plugin: fresh }, [{ name: 'plugin' }], 300)
@@ -546,7 +548,7 @@ test('older icon storage and late snapshots cannot override current artwork', ()
 test('saved browser previews cannot block a fresh host snapshot after cache reset', async () => {
   const old = { example: { src: 'data:image/png;base64,b2xk' } }
   const fresh = { example: { src: 'data:image/png;base64,bmV3' } }
-  const cacheKey = 'cpm_catalog_artwork_head_v5:fixture'
+  const cacheKey = 'cpm_catalog_artwork_head_v6:fixture'
   const storage = new Map([[cacheKey, JSON.stringify({ updatedAt: 900, icons: old })]])
   let deliver
   const { context } = loadIconRuntime({

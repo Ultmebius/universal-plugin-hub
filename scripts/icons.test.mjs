@@ -25,6 +25,58 @@ const client = readFileSync(new URL('../client/client.js', import.meta.url), 'ut
 test('plugin icon parsing, delivery and caching', async (t) => {
   try {
     let localUrl
+    await t.test('nested plugin entries serve only matching declared parent assets', async () => {
+      const sourceId = 'nested-images'
+      const cache = sourceCacheDir(sourceId)
+      const owner = join(cache, 'packages/video')
+      const source = './packages/video/modules'
+      const child = join(cache, source)
+      const manifest = join(child, '.claude-plugin/plugin.json')
+      write(join(cache, '.claude-plugin/marketplace.json'), JSON.stringify({ plugins: [
+        { name: 'studio', source }, { name: 'starter', source },
+      ] }))
+      write(manifest, JSON.stringify({ name: 'studio' }))
+      write(join(owner, '.codex-plugin/plugin.json'), JSON.stringify({
+        name: 'studio', interface: { logo: './images/list.svg', composerIcon: './images/write.svg' },
+      }))
+      write(join(owner, 'images/list.svg'), svg)
+      write(join(owner, 'images/write.svg'), Buffer.from(svg.toString().replace('circle', 'ellipse')))
+      write(join(owner, 'images/private.svg'), svg)
+      let handler
+      mountRoutes({ register(route) { handler = route.handler } })
+      const get = async url => {
+        const res = { writeHead(status) { this.status = status }, end(body) { this.body = body } }
+        await handler({ method: 'GET', url, headers: {} }, res)
+        return res
+      }
+      const catalog = readMarketplaceIconRows(sourceId)
+      assert.equal(catalog.length, 2)
+      for (const { icons, name } of catalog) {
+        assert.ok(icons.listing.length)
+        const url = icons.light.find(s => s.includes('/plugin-icon?'))
+        assert.ok(url)
+        assert.deepEqual((await get(url)).body, svg)
+        assert.equal((await get(url.replace('list.svg', 'private.svg'))).status, 404)
+        assert.ok(icons.composer.light.some(s => s.includes('write.svg')))
+        const row = readMarketplace(sourceId).find(r => r.name === name)
+        assert.ok(pluginDetail(sourceId, name, source, row).icons.light.length)
+      }
+      const stale = catalog[0].icons.light.find(s => s.includes('/plugin-icon?'))
+      write(manifest, JSON.stringify({ name: 'elsewhere' }))
+      invalidateMarketplaceCache(sourceId)
+      assert.equal((await get(stale)).status, 404)
+      assert.equal(readMarketplaceIconRows(sourceId)[0].icons.listing.length, 0)
+      write(manifest, JSON.stringify({ name: 'studio', icon: './own.svg' }))
+      write(join(child, 'own.svg'), svg)
+      invalidateMarketplaceCache(sourceId)
+      assert.ok(readMarketplaceIconRows(sourceId)[0].icons.light.some(s => s.includes('own.svg')))
+      assert.ok(readMarketplaceIconRows(sourceId)[0].icons.composer?.light.some(s => s.includes('write.svg')))
+      write(manifest, JSON.stringify({ name: 'studio', interface: {composerIcon:'./own.svg'} }))
+      invalidateMarketplaceCache(sourceId)
+      const { icons } = readMarketplaceIconRows(sourceId)[0]
+      assert.ok(icons.light.some(s => s.includes('list.svg')))
+      assert.ok(icons.composer.light.some(s => s.includes('own.svg')))
+    })
     await t.test('versioned bundled brands serve the original bytes and support HTTP caching', async () => {
       let handler
       mountRoutes({ register(route) { handler = route.handler } })

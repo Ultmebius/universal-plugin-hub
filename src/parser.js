@@ -898,6 +898,28 @@ export function parseMarketplaceFromDisk(sourceId, cache, names, options = {}) {
   return []
 }
 
+// Browsing tolerates broken siblings. An update check may only interpret an
+// absent installed name as removal when parsing did not lose catalog rows.
+export function completeMarketplaceListing(sourceId, rows) {
+  const cache = sourceCacheDir(sourceId)
+  for (const parts of MANIFEST_CANDIDATE_PARTS) {
+    const file = join(cache, ...parts)
+    if (!existsSync(file)) continue
+    try {
+      const raw = JSON.parse(readFileSync(file, 'utf8'))
+      const declared = Array.isArray(raw) ? raw : raw?.plugins
+      if (!Array.isArray(declared)) {
+        if (raw && Object.hasOwn(raw, 'plugins')) return false
+        continue
+      }
+      const names = new Set(rows.map(row => row.name))
+      return declared.length === rows.length && declared.every(entry =>
+        entry && (entry.name === undefined || (typeof entry.name === 'string' && names.has(entry.name.toLowerCase()))))
+    } catch { return false }
+  }
+  return true
+}
+
 /** Display metadata from the same marketplace formats used for listing. */
 export function readMarketplaceName(cache) {
   for (const parts of MANIFEST_CANDIDATE_PARTS) {
@@ -2126,11 +2148,13 @@ export function pluginDetail(sourceId, pluginName, source, rowFallback, { prefer
   // refresh alone must not change what an already installed copy advertises.
   const variant = rowFallback?.[SKILL_VARIANT]
   const entryTitle = variant?.displayName
+  const catalogIcons = rowFallback?.icons
   if (variant && dir === installedDir(pluginName)) rowFallback = undefined
   const plugin = describePlugin(dir, { sourceId, pluginName, source, rowFallback })
   const { name, displayName, description, author, version, icons, skills, prompts, hooks, lspServers } = plugin
   return {
-    name, displayName: entryTitle || displayName, description, author, version, icons, skills,
+    name, displayName: entryTitle || displayName, description, author, version,
+    icons: icons.light.length || icons.dark.length ? icons : catalogIcons || icons, skills,
     agents: plugin.agents.map((a) => ({
       file: a.file,
       name: a.name,
