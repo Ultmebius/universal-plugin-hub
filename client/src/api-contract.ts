@@ -69,6 +69,7 @@ type HubResult = {
   [field: string]: unknown
 }
 interface UpdateChecks {
+  bootPending?: boolean
   instance: number
   revision: number
   entries: {sourceId:string; name:string; version?:string; sourceMissing?:boolean}[]

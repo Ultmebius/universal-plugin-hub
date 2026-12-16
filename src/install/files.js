@@ -1,5 +1,5 @@
 // Filesystem layer used by installation, local overwrite and skill repair.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { copyFile, lstat, readdir, readFile, readlink, stat, symlink, unlink } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -35,14 +35,16 @@ export async function hasMatchingSkillCopy(source, destination) {
   }
 }
 
-export async function retryManagedDirOperation(operation, destination) {
+export async function retryManagedDirOperation(operation, destination, renameSource) {
   for (let attempt = 0; ; attempt++) {
     try {
       return await operation()
     } catch (err) {
       // Windows can keep a deleted directory name reserved until the last
       // handle closes. Keep retries scoped to directory cleanup and creation.
-      const insideDestination = !destination || !err.path || isSameOrInsidePath(err.path, destination)
+      const insideDestination = !destination || !err.path || (renameSource
+        ? err.path === renameSource || err.path === destination
+        : isSameOrInsidePath(err.path, destination))
       if (process.platform !== 'win32' || attempt >= 5 || !insideDestination ||
         ![undefined, 'lstat', 'stat', 'scandir', 'unlink', 'rmdir', 'rm', 'mkdir', 'rename'].includes(err.syscall) ||
         !['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY'].includes(err.code)) throw err
@@ -114,6 +116,22 @@ export function stageOrphanedMirrors(parent) {
   }
 }
 
+// A rename error's path points to the staged directory, not the destination.
+// Never clear a destination that appeared while waiting for a Windows handle.
+function moveStagedDirectory(from, target) {
+  return retryManagedDirOperation(() => {
+    if (lstatSync(target, { throwIfNoEntry: false })) throw new Error('安装目录已被重新创建')
+    renameSync(from, target)
+  }, target, from)
+}
+
+function checkDirectoryIdentity(target, expected) {
+  const actual = lstatSync(target, { bigint: true, throwIfNoEntry: false })
+  if (actual && (actual.dev !== expected.dev || actual.ino !== expected.ino || !actual.isDirectory())) {
+    throw new Error('安装目录已被其他目录替换')
+  }
+}
+
 /** Keep the old installation recoverable until registration and state publication succeed. */
 export async function stagePluginUpdate(from, target) {
   const workspace = mkdtempSync(join(dirname(target), '.update-'))
@@ -130,6 +148,7 @@ export async function stagePluginUpdate(from, target) {
   }
   let backedUp = false
   let inPlace = false
+  let publishedDirectory
   return {
     discard,
     async publish() {
@@ -138,19 +157,35 @@ export async function stagePluginUpdate(from, target) {
       } catch (err) {
         // A running Windows connector may hold the installation as its cwd.
         if (!['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY'].includes(err.code)) throw err
+        publishedDirectory = lstatSync(target, { bigint: true })
         await copyDirAsync(target, previous)
         inPlace = true
       }
       backedUp = true
-      if (inPlace) await syncDirInPlaceAsync(next, target)
-      else renameSync(next, target)
+      if (inPlace) {
+        checkDirectoryIdentity(target, publishedDirectory)
+        await syncDirInPlaceAsync(next, target)
+      } else {
+        const staged = lstatSync(next, { bigint: true })
+        await moveStagedDirectory(next, target)
+        publishedDirectory = staged
+      }
     },
     async restore() {
       if (backedUp) {
-        if (inPlace) await syncDirInPlaceAsync(previous, target)
-        else {
-          await removeManagedDirAsync(target, { deferCleanup: true })
-          renameSync(previous, target)
+        try {
+          if (inPlace) {
+            checkDirectoryIdentity(target, publishedDirectory)
+            await syncDirInPlaceAsync(previous, target)
+          } else {
+            if (publishedDirectory) await retryManagedDirOperation(() => {
+              checkDirectoryIdentity(target, publishedDirectory)
+              removeManagedDir(target, { deferCleanup: true })
+            }, target)
+            await moveStagedDirectory(previous, target)
+          }
+        } catch (cause) {
+          throw new Error(`无法恢复旧版。旧版备份保留在 ${previous}（${cause.message}）`, { cause })
         }
       }
       // Never delete the backup if restoration itself failed.

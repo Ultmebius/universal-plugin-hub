@@ -9,11 +9,11 @@ import { randomUUID } from 'node:crypto'
 import { join, dirname } from 'node:path'
 import { sendJson, readJsonBody, sameOrigin } from './http.js'
 import {
-  readState, writeState, sourceIdFromGitUrl, suggestSourceName, parseGitUrl, normalizeGitRepoUrl, findDuplicateSource, installedDir, sourceCacheDir, safeRmDir,
+  readState, writeState, sourceIdFromGitUrl, suggestSourceName, parseGitUrl, normalizeGitRepoUrl, findDuplicateSource, installedDir, sourceCacheDir, safeRmDir, marketRoot,
 } from './store.js'
 import { ensureSourceCloned, pullSource, safeSegment, materializePlugin } from './market.js'
 import { readMarketplace, readMarketplaceName, pluginDetail, invalidateMarketplaceCache, resolveMarketplacePluginDir, completeMarketplaceListing } from './parser.js'
-import { createUpdateChecks } from './update-checks.js'
+import { mountUpdateChecks } from './update-checks.js'
 import { getOrFetchIcon, readLocalIconCached, invalidateLocalIconCache, declaredParentIconDir } from './icons.js'
 import { readBrandIcon } from './brand-artwork.js'
 import { ARTWORK_FORMAT, discardMarketplaceArtwork, markMarketplaceArtworkChanged, openingMarketplaceArtwork, prepareMarketplaceArtwork, startupMarketplaceArtwork, visibleMarketplaceArtwork } from './catalog-artwork.js'
@@ -191,7 +191,8 @@ async function resolveLocalImportTarget(body) {
 }
 
 export function mountRoutes(webServer, skills = null, applyProfile = null, ensureHostPackages = null, host = null, hasDshToolGuard = () => false) {
-  const checks = createUpdateChecks({
+  const sessionKey = host && JSON.stringify([marketRoot(), process.env.DSH_PROFILE])
+  const { checks, release } = mountUpdateChecks(sessionKey, {
     readState, catalog: readMarketplace, complete: completeMarketplaceListing,
     refresh: sourceId => withSourceLock(sourceId, async () => {
       await ensureMarketCheckout(sourceId, sourceUrlOf(sourceId))
@@ -220,19 +221,14 @@ export function mountRoutes(webServer, skills = null, applyProfile = null, ensur
       markMarketplaceArtworkChanged(sourceId)
       return readMarketplace(sourceId, undefined, { compactCatalog: true })
     }),
-  })
-  const boot = host && setTimeout(() => {
-    try { checks.check() } catch (error) { host.logger?.warn?.('插件更新检查暂不可用', error.message) }
-  }, 1500)
-  boot?.unref?.()
+  }, host?.logger)
   const r = webServer.register({
     kind: 'prefix',
     path: API_PREFIX,
     handler: (req, res) => handle(req, res, API_PREFIX, skills, applyProfile, ensureHostPackages, host, hasDshToolGuard, checks),
   })
   return () => {
-    clearTimeout(boot)
-    checks.dispose()
+    release()
     cleanupAllStagedUploads()
     try { if (typeof r === 'function') r() } catch {}
   }
@@ -395,8 +391,10 @@ async function handle(req, res, prefix = API_PREFIX, skills = null, applyProfile
 
     if (path === '/updates' && method === 'POST') {
       requireSameOrigin(req)
-      const body = await readJsonBody(req)
-      return sendJson(res, 200, checks.check({ reconnect: body.reconnect === true }))
+      await readJsonBody(req)
+      // Older panels POST on focus/reconnect. Only the host's boot timer
+      // starts the automatic check. Standalone servers have no boot timer.
+      return sendJson(res, 200, host ? checks.snapshot() : checks.check())
     }
     if (path === '/updates' && method === 'GET') return sendJson(res, 200, checks.snapshot())
     if (method === 'GET' && path === '/state') {

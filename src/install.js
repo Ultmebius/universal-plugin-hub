@@ -392,6 +392,11 @@ async function installFromCheckoutLocked({ sourceId, pluginName, row, dir, insta
       await update.restore()
       invalidateParserCaches()
       if (installed.enabled !== false) await syncPluginSkillsToDsh(pluginName, undefined, { repairOnly: true, preferred })
+      if (!published && ((error.syscall === 'rename' && error.dest === target) ||
+          (error.syscall === 'lstat' && error.path === target)) &&
+          ['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY'].includes(error.code)) {
+        throw new Error(`无法替换插件目录（${error.code}），已恢复旧版。请关闭可能占用该目录的程序后重试。`, { cause: error })
+      }
     } else if (recovery) {
       await recovery.restore(isUploadedSkillTarget)
       await removeManagedDirAsync(target, { deferCleanup: true })

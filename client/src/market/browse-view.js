@@ -21,7 +21,6 @@
 		setActiveSourceId,
 		rows,
 		setRows,
-		addedGitSourceIds,
 	}) {
 		const [installedFilterSources, setInstalledFilterSourcesRaw] = useState(() => SESSION_STORE.installedFilterSources);
 		const showingUpdates = view.type === "updates";
@@ -1339,7 +1338,6 @@
 				if (SESSION_STORE[mapKey]) delete SESSION_STORE[mapKey][removedId];
 			}
 			if (SESSION_STORE.checkedCatalogs) SESSION_STORE.checkedCatalogs.delete(removedId);
-			addedGitSourceIds.current.delete(removedId);
 			if (tabRefs?.current) delete tabRefs.current[removedId];
 			setRows((prev) => omitSourceKey(prev, removedId));
 			syncCachedStore("rows", STORAGE_KEY_ROWS, rows, (prev) => omitSourceKey(prev, removedId));
@@ -2040,7 +2038,6 @@
 						if (typeof Image === "function") {
 							await withCatalogPreparation(signal => prepareMarketTab(newSourceId, market.plugins, signal));
 						}
-						addedGitSourceIds.current.add(newSourceId);
 						(SESSION_STORE.checkedCatalogs ||= new Set()).add(newSourceId);
 						setRows((prev) => ({ ...prev, [newSourceId]: market.plugins }));
 						setState((prev) => prev.sources.some((source) => source.id === newSourceId)

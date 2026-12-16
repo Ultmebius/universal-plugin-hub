@@ -8560,40 +8560,14 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		}, [setState]);
 		// Panel navigation only changes the consumer. Git work and retry timers
 		// belong to the server and continue after this view has gone away.
-		const checkKey = state.updateChecks && JSON.stringify([
-			state.sources.map(s => s.id), state.plugins.map(p => [p.sourceId, p.name, p.version]),
-		]);
-		useEffect(() => {
-			if (!checkKey) return;
-			let closed = false, seq = 0;
-			const read = async (reconnect = false) => {
-				const request = ++seq;
-				try {
-					const next = await api("/updates", { method: "POST", body: JSON.stringify({ reconnect }) });
-					if (closed || request !== seq) return;
-					acceptChecks(next);
-				} catch {
-					if (!closed && request === seq) setState(prev => ({ ...prev, updateChecks: { ...prev.updateChecks, unavailable: true } }));
-				}
-			};
-			const visible = () => { if (!document.hidden) void read(); };
-			const online = () => { void read(true); };
-			void read();
-			document.addEventListener("visibilitychange", visible);
-			window.addEventListener("online", online);
-			window.addEventListener("focus", visible);
-			return () => {
-				closed = true;
-				document.removeEventListener("visibilitychange", visible);
-				window.removeEventListener("online", online);
-				window.removeEventListener("focus", visible);
-			};
-		}, [checkKey, acceptChecks, setState]);
 		// Monitor the latest accepted snapshot, including manual refreshes.
 		useEffect(() => {
 			const current = state.updateChecks;
-			if (!current || current.unavailable) return;
-			const delay = current.checking?.length ? 1200 : current.retryAt ? Math.max(500, current.retryAt - Date.now() + 200) : 0;
+			if (!current) return;
+			const pending = current.bootPending || current.checking?.length;
+			const due = pending ? 1200 : current.retryAt ? Math.max(500, current.retryAt - Date.now() + 200) : 0;
+			// Only retry the local snapshot read. Remote retries belong to the host.
+			const delay = due && current.unavailable ? Math.max(5000, due) : due;
 			if (!delay) return;
 			let closed = false;
 			const timer = setTimeout(async () => {
@@ -8601,7 +8575,8 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 					const result = await api("/updates");
 					if (!closed) acceptChecks(result);
 				} catch {
-					if (!closed) setState(prev => ({ ...prev, updateChecks: { ...prev.updateChecks, unavailable: true } }));
+					if (!closed) setState(prev => prev.updateChecks !== current ? prev :
+						{ ...prev, updateChecks: { ...current, unavailable: true } });
 				}
 			}, delay);
 			return () => { closed = true; clearTimeout(timer); };
@@ -8646,38 +8621,6 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 			entry.promise.then(clear, clear);
 			return entry.promise;
 		}, []);
-
-		const addedGitSourceIds = useRef(new Set());
-		const installedSourceIds = new Set((state.plugins || []).map(plugin => plugin.sourceId));
-		const backgroundSourceIds = (state.sources || [])
-			.filter(source => !source.virtual && source.id !== "local" && !addedGitSourceIds.current.has(source.id)
-				&& (state.updateChecks ? source.id === activeSourceId && !installedSourceIds.has(source.id)
-					: source.id === activeSourceId || installedSourceIds.has(source.id)))
-			.map(source => source.id);
-		const backgroundSourcesKey = JSON.stringify(backgroundSourceIds);
-		useEffect(() => {
-			if (view.type !== "browse" || !activeSourceId) return;
-			const ids = JSON.parse(backgroundSourcesKey);
-			if (!ids.length) return;
-			const checkedAt = SESSION_STORE.marketRefreshTimes ||= new Map();
-			const cooldown = 5 * 60_000;
-			let isMounted = true;
-			const timer = setTimeout(async () => {
-				const ordered = ids.includes(activeSourceId) ? [activeSourceId, ...ids.filter(id => id !== activeSourceId)] : ids;
-				for (const id of ordered) {
-					if (!isMounted || document.hidden) break;
-					if (Date.now() - (checkedAt.get(id) ?? -Infinity) < cooldown) continue;
-					try {
-						const res = await refreshMarketSource(id);
-						if (isMounted && Array.isArray(res?.plugins)) {
-							checkedAt.set(id, Date.now());
-							setRows(prev => ({ ...prev, [id]: res.plugins }));
-						}
-					} catch {}
-				}
-			}, 1500);
-			return () => { isMounted = false; clearTimeout(timer); };
-		}, [activeSourceId, backgroundSourcesKey, view.type, refreshMarketSource, setRows]);
 
 		const onInstalled = useCallback(() => {
 			refreshState();
@@ -8735,7 +8678,6 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 				setActiveSourceId,
 				rows,
 				setRows,
-				addedGitSourceIds,
 			}),
 			toast && h("div", {
 				className: "cpm-toast", role: "status", "aria-live": "polite", "aria-atomic": "true",
@@ -10837,7 +10779,6 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 		setActiveSourceId,
 		rows,
 		setRows,
-		addedGitSourceIds,
 	}) {
 		const [installedFilterSources, setInstalledFilterSourcesRaw] = useState(() => SESSION_STORE.installedFilterSources);
 		const showingUpdates = view.type === "updates";
@@ -12155,7 +12096,6 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 				if (SESSION_STORE[mapKey]) delete SESSION_STORE[mapKey][removedId];
 			}
 			if (SESSION_STORE.checkedCatalogs) SESSION_STORE.checkedCatalogs.delete(removedId);
-			addedGitSourceIds.current.delete(removedId);
 			if (tabRefs?.current) delete tabRefs.current[removedId];
 			setRows((prev) => omitSourceKey(prev, removedId));
 			syncCachedStore("rows", STORAGE_KEY_ROWS, rows, (prev) => omitSourceKey(prev, removedId));
@@ -12856,7 +12796,6 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 						if (typeof Image === "function") {
 							await withCatalogPreparation(signal => prepareMarketTab(newSourceId, market.plugins, signal));
 						}
-						addedGitSourceIds.current.add(newSourceId);
 						(SESSION_STORE.checkedCatalogs ||= new Set()).add(newSourceId);
 						setRows((prev) => ({ ...prev, [newSourceId]: market.plugins }));
 						setState((prev) => prev.sources.some((source) => source.id === newSourceId)

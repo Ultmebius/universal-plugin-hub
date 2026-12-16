@@ -1,5 +1,31 @@
-// One instance per mounted Hub. Keep only version metadata for installed
-// entries, never the filtered rows or the credentials of a marketplace.
+// The web server and Hub can be remounted without restarting DSH. Keep the
+// same check queue for that process/profile, including its retry deadlines.
+export function mountUpdateChecks(key, dependencies, logger) {
+  if (!key) {
+    const checks = createUpdateChecks(dependencies)
+    return { checks, release: checks.dispose }
+  }
+  const sessions = globalThis[Symbol.for('universal-plugin-hub.updateChecks')] ??= new Map()
+  let session = sessions.get(key)
+  if (!session) {
+    session = { checks: createUpdateChecks(dependencies), mounts: new Set() }
+    sessions.set(key, session)
+  }
+  const { checks, mounts } = session
+  const mount = { dependencies, logger }
+  mounts.add(mount)
+  checks.resume(dependencies, logger)
+  return {
+    checks,
+    release() {
+      if (!mounts.delete(mount)) return
+      const active = [...mounts].at(-1)
+      if (active) checks.resume(active.dependencies, active.logger)
+      else checks.pause()
+    },
+  }
+}
+
 export function createUpdateChecks({
   readState, catalog, refresh, complete = () => true, now = Date.now, later = setTimeout, cancel = clearTimeout,
 }) {
@@ -10,11 +36,23 @@ export function createUpdateChecks({
   let running = 0
   let disposed = false
   let revision = 0
+  let started = false
+  let bootTimer = null
+  let paused = false
 
   function clearRetry(item) {
     if (item.timer != null) cancel(item.timer)
     item.timer = null
     item.retryAt = null
+  }
+
+  function scheduleRetry(item) {
+    if (paused || item.retryAt == null || item.timer != null) return
+    item.timer = later(() => {
+      clearRetry(item)
+      if (current(item)) enqueue(item).catch(() => {})
+    }, Math.max(0, item.retryAt - now()))
+    item.timer?.unref?.()
   }
 
   function merge(item, rows, authoritative, baseline) {
@@ -69,7 +107,7 @@ export function createUpdateChecks({
   }
 
   function pump() {
-    while (running < 2 && queue.length) {
+    while (!paused && running < 2 && queue.length) {
       const { item, resolve, reject } = queue.shift()
       if (!current(item)) { resolve([]); continue }
       running++
@@ -101,11 +139,7 @@ export function createUpdateChecks({
           const ms = !item.local && backoff[item.attempts++]
           if (ms) {
             item.retryAt = now() + ms
-            item.timer = later(() => {
-              clearRetry(item)
-              if (current(item)) enqueue(item).catch(() => {})
-            }, ms)
-            item.timer?.unref?.()
+            scheduleRetry(item)
           }
         }
         throw error
@@ -132,6 +166,7 @@ export function createUpdateChecks({
     const all = [...sources.values()]
     const retry = all.map(s=>s.retryAt).filter(Boolean)
     return {
+      bootPending: bootTimer != null,
       instance, revision, entries:all.flatMap(s=>[...s.entries.values()]),
       unknown: all.flatMap(s => [...s.names].filter(name => s.unversioned.has(name) ||
         !s.entries.has(name)).map(name => ({ sourceId: s.id, name }))),
@@ -142,18 +177,20 @@ export function createUpdateChecks({
     }
   }
 
-  function check({ reconnect = false } = {}) {
+  function check() {
     reconcile()
+    const first = !started
+    started = true
+    if (first) revision++
     for (const item of sources.values()) {
-      if (item.pending || (!reconnect && item.timer != null)) continue
+      if (item.pending || item.timer != null) continue
       try {
         const rows = catalog(item.id, item.names)
         merge(item, rows, false)
         if (item.local) item.failed = !rows.length
       } catch { item.failed = true }
       if (item.local || item.unversioned.size === item.names.size) continue
-      if (!item.failed && now() - item.success < 300_000) continue
-      item.attempts = 0
+      if (!first || Number.isFinite(item.success) || item.attempts) continue
       enqueue(item).catch(() => {})
     }
     return snapshot()
@@ -161,6 +198,33 @@ export function createUpdateChecks({
 
   return {
     snapshot, check,
+    resume(dependencies, logger) {
+      // A hot reload can replace the parser, source locks and caches.
+      // Preserve the queue and its clock, but use the active host services.
+      readState = dependencies.readState
+      catalog = dependencies.catalog
+      refresh = dependencies.refresh
+      complete = dependencies.complete ?? (() => true)
+      paused = false
+      if (!started && bootTimer == null) {
+        bootTimer = later(() => {
+          bootTimer = null
+          try { check() } catch (error) { logger?.warn?.('插件更新检查暂不可用', error.message) }
+        }, 1500)
+        bootTimer?.unref?.()
+      }
+      for (const item of sources.values()) scheduleRetry(item)
+      pump()
+    },
+    pause() {
+      paused = true
+      if (bootTimer != null) cancel(bootTimer)
+      bootTimer = null
+      for (const item of sources.values()) {
+        if (item.timer != null) cancel(item.timer)
+        item.timer = null
+      }
+    },
     observe(id, rows) {
       reconcile()
       const item = sources.get(id)
@@ -175,6 +239,8 @@ export function createUpdateChecks({
     },
     dispose() {
       disposed = true
+      if (bootTimer != null) cancel(bootTimer)
+      paused = false
       for (const item of sources.values()) clearRetry(item)
       sources.clear()
       pump()

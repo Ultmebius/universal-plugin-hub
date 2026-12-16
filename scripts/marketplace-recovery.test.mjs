@@ -92,7 +92,8 @@ test('host boot finds an update via real Git before any panel or detail request 
   await market.ensureSourceCloned(id, upstream.url)
   publish([entry('0.10.46')])
   let handler
-  const stop = mountRoutes({ register(route) { handler = route.handler } }, null, null, null, {})
+  const mount = () => mountRoutes({ register(route) { handler = route.handler } }, null, null, null, {})
+  let stop = mount()
   const status = async () => {
     let value
     await handler({method:'GET',url:'/universal-plugin-hub/api/updates',headers:{}},
@@ -100,11 +101,34 @@ test('host boot finds an update via real Git before any panel or detail request 
     return value
   }
   try {
+    assert.equal((await status()).bootPending,true)
     await delay(1600)
     let current = await status()
     for (let i=0; current.checking.length && i<100; i++) { await delay(100); current=await status() }
     assert.equal(current.entries[0].version,'0.10.46')
     assert.equal(store.readState().plugins[0].version,'0.10.45')
+    stop()
+    publish([entry('0.10.47')])
+    stop = mount()
+    assert.equal((await status()).instance,current.instance)
+    await delay(1700)
+    assert.deepEqual((await status()).checking,[])
+    assert.equal((await status()).entries[0].version,'0.10.46')
+    const child = spawn(process.execPath, ['--input-type=module','-e', `
+      import {mountRoutes} from './src/routes.js'
+      import {setTimeout as wait} from 'node:timers/promises'
+      let handler
+      const stop = mountRoutes({ register(route){ handler=route.handler } },null,null,null,{})
+      for (let i=0; i<150; i++) {
+        await wait(100)
+        let data
+        await handler({method:'GET',url:'/universal-plugin-hub/api/updates',headers:{}},
+          {writeHead(){}, end(body){data=JSON.parse(body)}})
+        if (data.entries[0]?.version==='0.10.47') { stop(); process.exit(0) }
+      }
+      process.exit(1)
+    `], { windowsHide:true, stdio:'inherit', cwd:new URL('../',import.meta.url) })
+    assert.equal((await once(child,'exit'))[0],0,'fresh process checks the updated Git repository')
     publish([{name:'another',source:'./unit'}, {name:'cold-plugin',source:'../bad'}])
     const { Readable } = await import('node:stream')
     const req = Object.assign(Readable.from([Buffer.from(JSON.stringify({sourceId:id}))]), {
@@ -435,6 +459,93 @@ test('losing the marketplace cache does not strand an installed plugin on its ol
   assert.equal(update.plugin.enabled, false)
   assert.equal(fs.existsSync(join(store.dshSkillsDir(), name)), false)
 })
+
+test('rollback leaves an unrelated replacement intact after successful publication', async () => {
+  const {stagePluginUpdate} = await import('../src/install/files.js')
+  const base = join(root,'replacement')
+  const target = join(base,'installed')
+  const source = join(base,'source')
+  plugin(target,'replacement','1.0.0')
+  plugin(source,'replacement','2.0.0')
+  const stage = await stagePluginUpdate(source,target)
+  await stage.publish()
+  fs.renameSync(target, join(base,'moved'))
+  write(join(target,'unrelated'),'keep')
+  const backup = join(base,fs.readdirSync(base).find(p=>p.startsWith('.update-')),'previous')
+  await assert.rejects(stage.restore(), err=>err.message.includes(backup))
+  assert.equal(fs.readFileSync(join(target,'unrelated'),'utf8'),'keep')
+  assert.equal(version(backup),'1.0.0')
+})
+
+test('Windows staged update retries a temporarily inaccessible destination check', {skip:process.platform!=='win32'}, async t => {
+  const {stagePluginUpdate} = await import('../src/install/files.js')
+  const target = join(root,'temporarily-locked')
+  const source = join(root,'new-version')
+  plugin(target,'locked','1.0.0')
+  plugin(source,'locked','2.0.0')
+  const stage = await stagePluginUpdate(source,target)
+  const lstat = fs.lstatSync
+  let blocked = false
+  const fault = t.mock.method(fs,'lstatSync',(file,options)=>{
+    if (file===target && !fs.existsSync(target) && !blocked) {
+      blocked = true
+      throw Object.assign(Error('busy'),{path:target,syscall:'lstat',code:'EPERM'})
+    }
+    return lstat(file,options)
+  })
+  syncBuiltinESMExports()
+  t.after(()=>{fault.mock.restore();syncBuiltinESMExports()})
+  await stage.publish()
+  assert.ok(blocked)
+  assert.equal(version(target),'2.0.0')
+  stage.discard()
+})
+
+for (const scenario of ['temporary', 'persistent', 'backup-locked', 'unexpected-target']) {
+  test('Windows staged update: ' + scenario, { skip: process.platform !== 'win32' }, async t => {
+    const name = 'rename-' + scenario
+    const dir = join(catalog(name, [{ name, source: './bundle' }]), 'bundle')
+    plugin(dir, name, '1.0.0')
+    await installPlugin({ sourceId: name, pluginName: name })
+    const target = store.installedDir(name)
+    const skill = join(store.dshSkillsDir(), name, 'SKILL.md')
+    plugin(dir, name, '2.0.0')
+    const rename = fs.renameSync
+    let attempts = 0, restores = 0, backup
+    const fault = t.mock.method(fs, 'renameSync', (from, to) => {
+      if (from === target && basename(to) === 'previous') backup = to
+      if (to === target && ['next', 'previous'].includes(basename(from))) {
+        const publish = basename(from) === 'next'
+        if (publish) attempts++
+        else restores++
+        if (publish && scenario === 'unexpected-target') write(join(target, 'other'), 'unrelated')
+        if (publish ? scenario !== 'temporary' || attempts === 1
+                    : scenario === 'backup-locked' || (scenario === 'persistent' && restores === 1)) {
+          throw Object.assign(new Error('locked'), { code:'EPERM', syscall:'rename', path:from, dest:to })
+        }
+      }
+      return rename(from, to)
+    })
+    syncBuiltinESMExports()
+    t.after(() => { fault.mock.restore(); syncBuiltinESMExports() })
+    if (scenario === 'temporary') {
+      assert.equal((await updatePlugin(name)).plugin.version, '2.0.0')
+      assert.equal(attempts, 2)
+      assert.match(fs.readFileSync(skill, 'utf8'), /2\.0\.0/)
+    } else if (scenario === 'persistent') {
+      await assert.rejects(updatePlugin(name), /已恢复旧版/)
+      assert.equal(attempts, 6)
+      assert.equal(restores, 2)
+      assert.equal(version(target), '1.0.0')
+      assert.match(fs.readFileSync(skill, 'utf8'), /1\.0\.0/)
+      assert.equal(store.readState().plugins.find(p=>p.name===name).version,'1.0.0')
+    } else {
+      await assert.rejects(updatePlugin(name), err => err.message.includes(backup))
+      assert.equal(version(backup), '1.0.0')
+      if (scenario === 'unexpected-target') assert.equal(fs.readFileSync(join(target, 'other'), 'utf8'), 'unrelated')
+    }
+  })
+}
 
 test('a failed projection restores installed files and native skills, and allows a retry', async () => {
   const name = 'recovery-skill'

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
-import { createUpdateChecks } from '../src/update-checks.js'
+import { createUpdateChecks, mountUpdateChecks } from '../src/update-checks.js'
 
 const tick = () => new Promise(resolve => setImmediate(resolve))
 const versions = readFileSync(new URL('../client/src/market/version.js', import.meta.url), 'utf8')
@@ -44,6 +44,52 @@ test('malformed marketplace containers cannot confirm removal of an installed va
   fs.writeFileSync(join(dir,'marketplace.json'),'{"plugins":{}}')
   assert.equal(completeMarketplaceListing('example',[{name:'standalone'}]),false)
 })
+test('mount, visibility, focus and online never start update checks, even before boot finishes', async () => {
+  const raw = readFileSync(new URL('../client/src/app/market-app.js', import.meta.url), 'utf8')
+  const snippet = raw.slice(raw.indexOf('function newerChecks'), raw.indexOf('const refreshedCatalogs'))
+  for (const bootPending of [true, false]) {
+    const calls = [], timers = [], listeners = new Map()
+    const events = { addEventListener:(name, fn) => listeners.set(name, fn) }
+    vm.runInNewContext(snippet, {
+      state:{sources:[],plugins:[],updateChecks:{bootPending, entries:[]}},
+      mountedRef:{current:true}, document:events, window:events,
+      setState(){}, useCallback:fn=>fn, useEffect:fn=>fn(),
+      setTimeout(fn){ timers.push(fn) },
+      async api(path,opts){ calls.push([path,opts?.method || 'GET']); return {entries:[]} },
+    })
+    for (const name of ['visibilitychange','focus','online']) listeners.get(name)?.()
+    for (const fn of timers) await fn()
+    assert.ok(calls.every(([path, method])=>path==='/updates' && method==='GET'))
+    assert.equal(timers.length, Number(bootPending))
+  }
+})
+
+test('a temporary local read failure cannot strand the panel on the boot snapshot', async () => {
+  const raw = readFileSync(new URL('../client/src/app/market-app.js', import.meta.url), 'utf8')
+  const snippet = raw.slice(raw.indexOf('function newerChecks'), raw.indexOf('const refreshedCatalogs'))
+  let state = {updateChecks:{instance:1, revision:0, bootPending:true, entries:[]}}
+  const calls = [], timers = []
+  const render = () => vm.runInNewContext(snippet, {
+    state, mountedRef:{current:true}, setState(fn){state=fn(state)}, useCallback:fn=>fn, useEffect:fn=>fn(),
+    setTimeout(fn,ms){timers.push({fn,ms})},
+    async api(path,opts) {
+      calls.push([path,opts?.method || 'GET'])
+      if (calls.length === 1) throw Error('local service restarting')
+      return {instance:1,revision:2,entries:[]}
+    },
+  })
+  render()
+  await timers.shift().fn()
+  render()
+  assert.equal(timers.length,1)
+  assert.ok(timers[0].ms > 1200)
+  await timers.shift().fn()
+  render()
+  assert.equal(timers.length,0)
+  assert.equal(state.updateChecks.revision,2)
+  assert.deepEqual(calls,[['/updates','GET'],['/updates','GET']])
+})
+
 test('a later manual refresh can resume polling after the opening check is done', async () => {
   const raw = readFileSync(new URL('../client/src/app/market-app.js', import.meta.url), 'utf8')
   const snippet = raw.slice(raw.indexOf('function newerChecks'), raw.indexOf('const refreshedCatalogs'))
@@ -90,12 +136,14 @@ function fixture() {
   return {checks, state, calls, handlers, row, timers, disk, advance(ms) { time += ms }}
 }
 
-test('panel reopen rechecks disk during Git cooldown and manual local refresh updates the shared result', async () => {
-  const {checks, disk, row, calls, handlers} = fixture()
+test('repeated checks can read disk but never pull again even hours later', async () => {
+  const {checks, disk, row, calls, handlers, advance} = fixture()
   checks.check()
   await tick()
   disk.a = [row('a','0.10.47')]
+  advance(3600000)
   let snap = checks.check()
+  await tick()
   assert.equal(snap.entries.find(p=>p.sourceId==='a').version,'0.10.47')
   assert.equal(calls.length,2)
   handlers.local = () => [row('local','0.10.48')]
@@ -156,22 +204,80 @@ test('failed sources keep known versions, retry twice, allow manual recovery and
   for (const delay of [15000,60000]) {
     const [[callback,ms]] = timers
     assert.equal(ms,delay)
+    checks.check({reconnect:true})
+    await tick()
+    assert.equal(timers.get(callback),delay)
     advance(ms)
     timers.delete(callback)
     callback()
     await tick()
   }
   assert.equal(timers.size,0)
+  advance(300001)
+  checks.check({reconnect:true})
+  await tick()
   assert.equal(calls.filter(x=>x==='a').length,3)
+  assert.equal(calls.filter(x=>x==='b').length,1)
   delete handlers.a
   await checks.pull('a')
   assert.deepEqual(checks.snapshot().failed,[])
   advance(300001)
   handlers.a = () => { throw Error('offline') }
-  checks.check()
-  await tick()
+  await assert.rejects(checks.pull('a'), /offline/)
+  assert.equal(timers.size,1)
   checks.dispose()
   assert.equal(timers.size,0)
+})
+
+test('overlapping Hub mounts share one boot and never use the detached reader', async () => {
+  for (const remove of [0,1]) {
+    const calls = [], timers = new Set()
+    const services = [0,1].map(id=>mountUpdateChecks('overlap-'+remove, {
+      readState:()=>({sources:[{id:'a'}],plugins:[{sourceId:'a',name:'p',version:'1'}]}),
+      catalog:()=>[], refresh:()=>{calls.push(id);return [{sourceId:'a',name:'p',version:'2'}]},
+      later(fn){timers.add(fn);return fn},cancel(fn){timers.delete(fn)},
+    }))
+    try {
+      services[remove].release()
+      assert.equal(timers.size,1)
+      const [run] = timers
+      run()
+      await tick()
+      assert.deepEqual(calls,[1-remove])
+    } finally { services.forEach(service=>service.release()) }
+  }
+})
+
+test('remount keeps the retry deadline but uses the newly mounted market reader', async () => {
+  let now = 0
+  const timers = new Map()
+  const calls = []
+  const key = 'test-retry-remount'
+  const attach = refresh => mountUpdateChecks(key, {
+    readState:()=>({sources:[{id:'a'}],plugins:[{sourceId:'a',name:'p',version:'1'}]}),
+    catalog:()=>[], refresh, now:()=>now,
+    later(fn,ms){timers.set(fn,ms);return fn}, cancel(fn){timers.delete(fn)},
+  })
+  const run = async ms => {
+    const [[fn,delay]] = timers
+    assert.equal(delay,ms)
+    timers.delete(fn)
+    now += ms
+    fn()
+    await tick()
+  }
+  const first = attach(() => { calls.push('first'); throw Error('offline') })
+  await run(1500)
+  first.release()
+  assert.equal(timers.size,0)
+  now += 4000
+  const second = attach(() => { calls.push('second'); return [{sourceId:'a',name:'p',version:'2'}] })
+  try {
+    await run(11000)
+    assert.deepEqual(calls,['first','second'])
+    assert.equal(timers.size,0)
+    assert.equal(second.checks.snapshot().entries[0].version,'2')
+  } finally { second.release() }
 })
 
 test('old responses cannot revive removed sources, partial reads never clear a known update', async () => {
