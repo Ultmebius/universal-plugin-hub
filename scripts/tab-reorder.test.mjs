@@ -155,7 +155,8 @@ test('reversing over the same boundary remains stable and tracks the pointer wit
   const renders = h.renders
   for (const dx of [1, 2, -1, -2, 0]) h.move(4, h.destination(4, 3) + dx)
   assert.equal(h.renders, renders)
-  assert.match(h.overlay.style.transform, /translate3d\(/)
+  assert.equal(h.overlay.style.transform, `translate3d(${80 + h.slots[3].offsetLeft}px, 100px, 0)`,
+    'pointer tracking must not overwrite the independent lift and scale')
   for (const to of [2, 3, 4, 3, 2, 4]) {
     h.move(4, h.destination(4, to))
     assert.equal(h.controls.dragLiveRef.current.toIndex, to)
@@ -185,6 +186,20 @@ test('duplicate release and another pointer cannot start a second drop or activa
   assert.equal(h.timers.size, 0)
 })
 
+test('adding the middle button cancels both pending and active left-button reorders', () => {
+  for (const active of [false, true]) {
+    const h = harness()
+    if (active) h.begin(4)
+    else h.down(4)
+    h.move(4, h.slots[4].offsetLeft + 30, { buttons: 5, button: 1 })
+    assert.equal(h.timers.size, 0)
+    assert.equal(h.drag, null)
+    assert.equal(h.controls.dragLiveRef.current.pointerId, null)
+    h.up(2, h.slots[2].offsetLeft + 10)
+    assert.equal(h.requests.length, 0)
+  }
+})
+
 test('cancelled capture clears a pending hold and cancels an active preview without persisting', () => {
   const h = harness()
   h.down(4)
@@ -209,4 +224,26 @@ test('transition fallback completes exactly once, including reduced motion', () 
     assert.equal(h.requests.length, 1)
     assert.equal(h.controls.snapFinishRef.current, null)
   }
+})
+
+test('return time follows the remaining gap in either direction, with a bounded fallback', () => {
+  function drop(from, to, gap, reduced = false) {
+    const h = harness({ reduced, scroll: 87 })
+    h.begin(from)
+    const target = h.destination(from, to)
+    h.up(from, target + gap)
+    assert.equal(h.drag.toIndex, to)
+    const duration = h.drag.snapDuration
+    assert.equal([...h.timers.values()][0].delay, reduced ? 0 : duration + 80)
+    h.flushTimer()
+    assert.equal(h.requests.length, 1)
+    return duration
+  }
+  assert.equal(drop(0, 4, 0), 240, 'a long drag that ends in its slot needs no extra time')
+  const near = drop(0, 4, 40)
+  const far = drop(0, 4, 585)
+  assert.ok(near < far && far > 360)
+  assert.equal(drop(4, 0, -585), far)
+  assert.ok(drop(0, 4, 4000) <= 480)
+  assert.equal(drop(0, 4, 585, true), 0)
 })

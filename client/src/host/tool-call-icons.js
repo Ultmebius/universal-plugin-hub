@@ -27,11 +27,9 @@
 		const selectors = [];
 		for (const name of names) {
 			if (!/^mcp__[A-Za-z0-9_-]{1,59}$/.test(name)) continue;
-			// DSH ToolCallTree → generic ToolRow → collapsed DisclosureRow.
-			// The idle span fades on hover, so the native chevron still wins.
-			const row = `${TOOL_CALL_ROW}[data-tool="${name}"]:not([data-state="error"], [data-state="stopped"]) > div:not([data-open]) > [data-disclosure-header] > [data-disclosure-row]`;
-			const leading = `${row} > span:first-child`;
-			selectors.push(`${leading} > svg:only-child`, `${leading} > span:first-child > svg:only-child`);
+			// DSH swaps the contents of this slot on hover and expansion.
+			const row = `${TOOL_CALL_ROW}[data-tool="${name}"]:not([data-state="stopped"]) > div > [data-disclosure-header] > [data-disclosure-row]`;
+			selectors.push(`${row} > span:first-child`);
 		}
 		if (!selectors.length) return "";
 		const corners = clip ? `
@@ -41,24 +39,32 @@
 						corner-shape: var(--cpm-icon-corner-shape);
 					}` : "";
 		return `@media (forced-colors: none) {
-			${selectors.join(",\n")} {
+			${selectors.map(selector => `${selector}::before`).join(",\n")} {
+					content: "";
+					position: absolute;
+					inset: 1px;
+					pointer-events: none;
 					background: url(${JSON.stringify(url)}) center / contain no-repeat;${corners}
 			}
-			${selectors.map(selector => `${selector} > *`).join(",\n")} { opacity: 0; }
+			${selectors.map(selector => `${selector} > *`).join(",\n")} { visibility: hidden; }
 		}`;
 	}
 
-	function formatToolCallLabel(name, summary, pluginName, rawName) {
-		if (summary !== name && !summary.startsWith(name + " · ")) return summary;
-		const label = `${pluginName} MCP ${rawName.replace(/_+/g, " ").trim()}`;
-		return label + summary.slice(name.length);
+	function formatToolCallLabel(name, summary, pluginName, rawName, failed = false) {
+		const prefix = name + " · ";
+		const isSummary = summary === name || summary.startsWith(prefix);
+		if (!isSummary && !failed) return null;
+		return {
+			title: `${pluginName} MCP ${rawName.replace(/_+/g, " ").trim()}`,
+			// A failure without output keeps the normal tool summary.
+			detail: isSummary ? summary.slice(prefix.length) : null,
+		};
 	}
 
 	function createToolCallLabels(onRow) {
 		const rowSelector = `${TOOL_CALL_ROW}[data-tool]`;
 		const headerSelector = ':scope > div > [data-disclosure-header] > [data-disclosure-row]';
 		const shimmerAttribute = "data-shimmer-text";
-		const summaryAttribute = "data-uph-tool-summary";
 		const brandKey = "uph-mcp-brand";
 		const registry = globalThis.CSS?.highlights;
 		const brandHighlight = registry && typeof Highlight === "function" ? new Highlight() : null;
@@ -88,57 +94,77 @@
 			for (const node of changes.keys()) restoreChange(node);
 		}
 
-		function updateRow(row) {
+		function replace(node, attribute, label, pluginName) {
+			const current = read(node, attribute);
+			if (current === label) return;
+			restoreChange(node);
+			const original = read(node, attribute);
+			write(node, attribute, label);
+			let brandRange;
+			if (pluginName && brandHighlight && !attribute) {
+				brandRange = document.createRange();
+				brandRange.setStart(node, 0);
+				brandRange.setEnd(node, pluginName.length + " MCP".length);
+				brandHighlight.add(brandRange);
+			}
+			changes.set(node, { attribute, original, label, brandRange });
+		}
+
+		function updateRow(row, sameTextWrites) {
 			const name = row.getAttribute("data-tool");
 			if (name?.startsWith("mcp__")) onRow?.(name);
 			const identity = labelsByName.get(name);
-			if (!identity && !row.querySelector(`[${summaryAttribute}]`)) return;
+			if (!identity && !observedTextRows.has(row)) return;
 			if (identity && observer && !observedTextRows.has(row)) {
-				observer.observe(row, { subtree: true, characterData: true });
+				observer.observe(row, { subtree: true, characterData: true, characterDataOldValue: true, attributeFilter: ["data-state"] });
 				observedTextRows.add(row);
 			}
 			const header = row.querySelector(headerSelector);
 			if (!header) return;
+			const failed = row.getAttribute("data-state") === "error";
 			for (const summary of header.querySelectorAll("[data-shimmer-decoration] + *")) {
+				const separator = summary.previousElementSibling;
+				const title = separator?.previousElementSibling;
+				if (!title) continue;
+				// Running rows also have a decorative copy backed by attributes.
+				const titleNode = title.getAttribute(shimmerAttribute) !== null
+					? title : document.createTreeWalker(title, 4).nextNode();
 				const shimmer = summary.querySelector(`[${shimmerAttribute}]`);
-				const node = shimmer || document.createTreeWalker(summary, 4).nextNode();
-				if (!node || !identity) {
-					if (node) restoreChange(node);
-					restoreChange(summary);
-					continue;
-				}
+				const detailNode = shimmer || document.createTreeWalker(summary, 4).nextNode();
 				const attribute = shimmer ? shimmerAttribute : null;
-				const original = read(node, attribute);
-				const label = formatToolCallLabel(name, original, identity.pluginName, identity.rawName);
-				if (label === original) {
-					if (changes.get(node)?.label !== original) {
-						restoreChange(node);
-						restoreChange(summary);
-					}
+				// React can write a real error equal to the trimmed arguments.
+				// A state-only change, in contrast, leaves our edit in place.
+				if (failed && sameTextWrites?.has(detailNode)) changes.delete(detailNode);
+				const prior = changes.get(detailNode);
+				const current = detailNode && read(detailNode, attribute);
+				const original = prior && current === prior.label ? prior.original : current;
+				const label = identity && titleNode && detailNode &&
+					formatToolCallLabel(name, original, identity.pluginName, identity.rawName, failed);
+				if (!label) {
+					restoreChange(titleNode);
+					restoreChange(separator);
+					restoreChange(detailNode);
 					continue;
 				}
-				restoreChange(node);
-				write(node, attribute, label);
-				let brandRange;
-				if (brandHighlight && !attribute) {
-					brandRange = document.createRange();
-					brandRange.setStart(node, 0);
-					brandRange.setEnd(node, identity.pluginName.length + " MCP".length);
-					brandHighlight.add(brandRange);
+				// If stripping the tool name would empty the red summary, reuse DSH's localized status.
+				if (failed && label.detail !== null && !label.detail.trim()) {
+					label.detail = row.querySelector(":scope > span:first-child")?.textContent?.trim() || "调用失败";
 				}
-				changes.set(node, { attribute, original, label, brandRange });
-				if (!changes.has(summary)) {
-					changes.set(summary, { attribute: summaryAttribute, original: read(summary, summaryAttribute), label: "" });
-					write(summary, summaryAttribute, "");
-				}
+				// Keep DSH's separator and the error message in their native slots.
+				replace(titleNode, titleNode === title ? shimmerAttribute : null, label.title, identity.pluginName);
+				replace(separator, "data-uph-tool-separator", label.detail === "" ? "empty" : "");
+				if (label.detail === null) changes.delete(detailNode);
+				else replace(detailNode, attribute, label.detail);
 			}
 		}
 
 		const observer = typeof MutationObserver === "undefined" ? null : new MutationObserver(records => {
 			const rows = new Set();
-			for (const { target, addedNodes } of records) {
+			const sameTextWrites = new Set();
+			for (const { target, addedNodes, type, oldValue } of records) {
+				if (type === "characterData" && oldValue === target.data) sameTextWrites.add(target);
 				const element = target.nodeType === 1 ? target : target.parentElement;
-				const row = element?.closest(rowSelector);
+				const row = observedTextRows.has(element) ? element : element?.closest(rowSelector);
 				if (row) rows.add(row);
 				for (const node of addedNodes) {
 					if (node.nodeType !== 1) continue;
@@ -146,7 +172,7 @@
 					for (const child of node.querySelectorAll(rowSelector)) rows.add(child);
 				}
 			}
-			for (const row of rows) if (row.isConnected) updateRow(row);
+			for (const row of rows) if (row.isConnected) updateRow(row, sameTextWrites);
 			if (records.some(record => record.removedNodes.length)) {
 				for (const node of changes.keys()) if (!node.isConnected) restoreChange(node);
 			}
@@ -177,8 +203,16 @@
 		style.dataset.plugin = "universal-plugin-hub";
 		style.dataset.uphToolCallIcons = "";
 		const chatCss = `
-[data-disclosure-row] [data-shimmer-decoration]:has(+ [data-uph-tool-summary]),
-[data-disclosure-row] :has(+ [data-shimmer-decoration] + [data-uph-tool-summary]) {
+[data-disclosure-row] > span:has([data-uph-tool-separator]) {
+	width: 100%;
+}
+[data-disclosure-row] span:has(+ [data-uph-tool-separator]) {
+	max-inline-size: 65%;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+[data-disclosure-row] [data-uph-tool-separator="empty"] {
 	display: none;
 }
 @media (forced-colors: none) {

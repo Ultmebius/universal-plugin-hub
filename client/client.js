@@ -666,6 +666,8 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	--cpm-tab-active-bg: rgba(0, 0, 0, 0.07);
 	--cpm-tab-active-text: #18181b;
 	--cpm-tab-hover: rgba(0, 0, 0, 0.045);
+	--cpm-tab-raised: #fff;
+	--cpm-tab-shadow: 0 2px 4px #00000012, 0 8px 18px -4px #00000030;
 	--cpm-btn-primary-bg: #18181b;
 	--cpm-btn-primary-text: #ffffff;
 	--cpm-btn-primary-hover: #27272a;
@@ -732,6 +734,8 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	--cpm-tab-active-bg: rgba(255, 255, 255, 0.15);
 	--cpm-tab-active-text: #ffffff;
 	--cpm-tab-hover: rgba(255, 255, 255, 0.08);
+	--cpm-tab-raised: #323236;
+	--cpm-tab-shadow: 0 2px 4px #0003, 0 9px 20px -4px #0008;
 	--cpm-btn-primary-bg: #f4f4f5;
 	--cpm-btn-primary-text: #09090b;
 	--cpm-btn-primary-hover: #ffffff;
@@ -988,6 +992,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	height: 30px;
 	padding: 0 10px;
 	border-radius: var(--dsw-radius-md, 12px);
+	corner-shape: squircle;
 	font-size: 12.5px;
 	color: var(--cpm-tab-text);
 	cursor: pointer;
@@ -1015,40 +1020,61 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1), background .15s ease, color .15s ease !important;
 	will-change: transform;
 }
-.cpm-tab-drag-overlay {
-	position: fixed !important;
+.cpm-tab.cpm-tab-drag-overlay {
+	position: fixed;
 	left: 0;
 	top: 0;
-	z-index: 9999999 !important;
-	pointer-events: none !important;
-	box-sizing: border-box !important;
-	display: inline-flex !important;
-	align-items: center !important;
-	justify-content: center !important;
-	height: 30px !important;
-	padding: 0 10px !important;
-	border-radius: 8px !important;
-	font-size: 12.5px !important;
-	font-weight: 600 !important;
-	white-space: nowrap !important;
-	user-select: none !important;
-	transform-origin: center center;
-	background: rgba(255, 255, 255, 0.98) !important;
-	color: #18181b !important;
-	border: 1.5px solid #2563eb !important;
-	box-shadow: 0 16px 36px -4px rgba(0, 0, 0, 0.32), 0 8px 16px -2px rgba(37, 99, 235, 0.25), 0 0 0 1px rgba(37, 99, 235, 0.4) !important;
-	backdrop-filter: blur(8px);
-	-webkit-backdrop-filter: blur(8px);
-	will-change: transform;
+	z-index: 9999999;
+	pointer-events: none;
+	transition: none;
 }
-.cpm-dark .cpm-tab-drag-overlay,
-.cpm-tab-drag-overlay.cpm-dark {
-	background: rgba(36, 36, 39, 0.98) !important;
-	color: #f4f4f5 !important;
-	border: 1.5px solid #3b82f6 !important;
-	box-shadow: 0 20px 42px -4px rgba(0, 0, 0, 0.75), 0 10px 22px -2px rgba(59, 130, 246, 0.4), 0 0 0 1px rgba(59, 130, 246, 0.5) !important;
-	backdrop-filter: blur(8px);
-	-webkit-backdrop-filter: blur(8px);
+/* Grow only the raised surface, keeping the label at its original raster size. */
+.cpm-tab-drag-overlay::before {
+	content: "";
+	position: absolute;
+	inset: -1px;
+	z-index: -1;
+	border-radius: inherit;
+	corner-shape: inherit;
+	background: var(--cpm-tab-raised);
+	border: 1px solid var(--cpm-accent);
+	border-color: color-mix(in srgb, var(--cpm-accent) 72%, transparent);
+	box-shadow: var(--cpm-tab-shadow);
+}
+.cpm-tab-drag-overlay.is-snapping::before {
+	opacity: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+	.cpm-tab.cpm-tab-drag-overlay {
+		--lift: 220ms cubic-bezier(.28, .55, .24, 1);
+		translate: 0 -4px;
+		transition: translate var(--lift);
+	}
+	.cpm-tab-drag-overlay::before {
+		transform: scale(1.035);
+		transition: transform var(--lift), opacity var(--lift);
+	}
+	.cpm-tab-drag-overlay.is-snapping {
+		/* Glide horizontally right away. Keep the surface raised until the
+		   final approach so the label stays readable over neighboring tabs. */
+		--landing: min(240ms, var(--cpm-tab-snap-duration));
+		--lift: var(--landing) cubic-bezier(.38, .08, .26, 1) calc(var(--cpm-tab-snap-duration) - var(--landing));
+		translate: 0 0;
+		transition: transform var(--cpm-tab-snap-duration) cubic-bezier(.24, .32, .19, 1),
+			translate var(--lift), color var(--lift), background-color var(--lift);
+	}
+	.cpm-tab-drag-overlay.is-snapping::before {
+		transform: scale(1);
+	}
+}
+@starting-style {
+	@media (prefers-reduced-motion: no-preference) {
+		.cpm-tab.cpm-tab-drag-overlay { translate: 0 0; }
+		.cpm-tab-drag-overlay::before { transform: scale(1); opacity: 0; }
+	}
+}
+@media (forced-colors: active) {
+	.cpm-tab-drag-overlay::before { border-color: Highlight; }
 }
 .cpm-topbar-left.is-dragging-mode {
 	cursor: grabbing !important;
@@ -1057,7 +1083,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 .cpm-topbar-left.is-dragging-mode .cpm-tab-del-zone {
 	pointer-events: none !important;
 }
-.cpm-tab:hover {
+.cpm-tab:hover, .cpm-tab.is-hovered {
 	color: var(--cpm-text);
 	background: var(--cpm-tab-hover);
 }
@@ -1119,6 +1145,49 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 	color: #ffffff !important;
 	border-color: #dc2626 !important;
 	box-shadow: 0 2px 6px rgba(239, 68, 68, 0.35) !important;
+}
+/* Chromium Windows panning cursors, unchanged .cur files with embedded hotspots.
+   https://chromium.googlesource.com/chromium/src/+/main/ui/resources/cursors/
+
+Copyright 2015 The Chromium Authors
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google LLC nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+*/
+:root[data-cpm-pan=horizontal] {
+	cursor: url(data:image/x-icon;base64,AAACAAEAICAAABAAEACoEAAAFgAAACgAAAAgAAAAQAAAAAEAIAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAgIACbm5ubUtLS9UhISH6BQUF/wUFBf8hISH6S0tL1W5ubm2AgIACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAZWVlkwUFBf+EhIT/3Nzc//v7+/////////////v7+//c3Nz/hISE/wUFBf9lZWWTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgICAEDg4OOyEhIT/+/v7////////////////////////////////////////////+/v7/4SEhP84ODjsgICAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAICAgBAhISH6wsLC/////////////////////////////////////////////////////////////////8LCwv8hISH6gICAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAARkZG/8LCwv///////////////////////////////////////////////////////////////////////////8LCwv84ODjsAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGVlZZOEhIT//////////////////////////////////////////////////////////////////////////////////////4SEhP9lZWWTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAgIACBQUF//v7+///////////////////////////////////////////////////////////////////////////////////////+/v7/wUFBf+AgIACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAG5ubm2EhIT/////////////////////////////////////////////////////////////////////////////////////////////////hISE/25ubm0AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAS0tL1dzc3P////////////////8DAAD//////////////////////////////////////////////////////wMAAP/////////////////c3Nz/S0tL1QAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAhISH6+/v7////////////AwAA/wMAAP//////////////////////AAAA/wAAAP//////////////////////AwAA/wMAAP////////////v7+/8hISH6AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAUFBf///////////wMAAP8DAAD/AwAA/////////////////wAAAP8AAAD/AAAA/wAAAP////////////////8DAAD/AwAA/wMAAP///////////wUFBf8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABQUF////////////AwAA/wMAAP8DAAD/////////////////AAAA/wAAAP8AAAD/AAAA/////////////////wMAAP8DAAD/AwAA////////////BQUF/wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAhISH6+/v7////////////AwAA/wMAAP//////////////////////AAAA/wAAAP//////////////////////AwAA/wMAAP////////////v7+/8hISH6AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEtLS9Xc3Nz/////////////////AwAA////////////7e3t//////////////////////////////////////8DAAD/////////////////3Nzc/0tLS9UAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAbm5ubYSEhP////////////////////////////////////////////////////////////////////////////////////////////////+EhIT/bm5ubQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAgIACBQUF//v7+///////////////////////////////////////////////////////////////////////////////////////+/v7/wUFBf+AgIACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABlZWWThISE//////////////////////////////////////////////////////////////////////////////////////+EhIT/ZWVlkwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA4ODjswsLC////////////////////////////////////////////////////////////////////////////wsLC/zg4OOwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAICAgBAhISH6wsLC/////////////////////////////////////////////////////////////////8LCwv8hISH6gICAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAICAgBA4ODjshISE//v7+/////////////////////////////////////////////v7+/+EhIT/ODg47ICAgBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABlZWWTBQUF/4SEhP/c3Nz/+/v7////////////+/v7/9zc3P+EhIT/BQUF/2VlZZMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAgIACbm5ubUtLS9UhISH6BQUF/wUFBf8hISH6S0tL1W5ubm2AgIACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA////////////////////////////+B///8AD//+AAf//AAD//gAAf/wAAD/8AAA//AAAP/gAAB/4AAAf+AAAH/gAAB/4AAAf+AAAH/wAAD/8AAA//AAAP/4AAH//AAD//4AB///AA///+B////////////////////////////8=), ew-resize;
+}
+:root[data-cpm-pan=west] {
+	cursor: url(data:image/x-icon;base64,AAACAAEAICAAABAAEACoEAAAFgAAACgAAAAgAAAAQAAAAAEAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA////lP////3///+UAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP///4n////9LS0t//T09P////8NAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD///+J////8jY2Nv8rKyv/9PT0/////w0AAAAA////jP////X/////////lgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA////if////I2Njb/Kysr/ysrK//09PT/////Df///4ni4uL/NDQ0/yoqKv/R0dH/////lgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD////yNjY2/ysrK/8rKyv/Kysr//T09P////8N////8jY2Nv8rKyv/Kysr/ysrK///////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP////I2Njb/Kysr/ysrK/8rKyv/9PT0/////w3////yNjY2/ysrK/8rKyv/Kysr//////8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA////if////I2Njb/Kysr/ysrK//09PT/////Df///4ng4OD/NjY2/yoqKv/R0dH/////lgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA////if////I2Njb/Kysr//T09P////8NAAAAAP///47////3/////////5YAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA////if////0tLS3/9PT0/////w0AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA////lP////3///+UAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA////////////////////////////////////////////////////////////j////wf///4EP//8AB///AAf//wAH//8AB///gQ///8H////j/////////////////////////////////////////////////////////////8=), ew-resize;
+}
+:root[data-cpm-pan=east] {
+	cursor: url(data:image/x-icon;base64,AAACAAEAICAAABAAEACoEAAAFgAAACgAAAAgAAAAQAAAAAEAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD///+W/////////5YAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP////8rKyv//////////5YAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA////lv//////////////lgAAAAAAAAAA/////ysrK/8rKyv//////////5YAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP///5ba2tr/Kysr/ysrK//a2tr/////lgAAAAD/////Kysr/ysrK/8rKyv//////////5YAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/////ysrK/8rKyv/Kysr/ysrK///////AAAAAP////8rKyv/Kysr/ysrK/8rKyv//////wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD/////Kysr/ysrK/8rKyv/Kysr//////8AAAAA/////ysrK/8rKyv/Kysr/ysrK///////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP///5ba2tr/Kysr/ysrK//a2tr/////lgAAAAD/////Kysr/ysrK/8rKyv//////////5YAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP///5b//////////////5YAAAAAAAAAAP////8rKyv/Kysr//////////+WAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/////ysrK///////////lgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD///+W/////////5YAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA//////////////////////////////////////////////////////////////H////w///8MH//+BA///gQP//4ED//+BA///wwf///8P////H///////////////////////////////////////////////////////////8=), ew-resize;
+}
+:root[data-cpm-pan] * {
+	cursor: inherit !important;
 }
 
 /* Floating Preview Popover */
@@ -7789,6 +7858,106 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 
 	let currentTabAnim = null;
 	let currentTabTarget = null;
+
+	function stopTabAnimation() {
+		if (currentTabAnim !== null) cancelAnimationFrame(currentTabAnim);
+		currentTabAnim = null;
+		currentTabTarget = null;
+	}
+
+	// Like Chromium middle-click panning: displacement controls speed, not position.
+	function bindTabAutoScroll(bar) {
+		let stop = null;
+		function start(event) {
+			if (stop || event.pointerType !== "mouse" || event.button !== 1 || !bar.clientWidth || bar.scrollWidth <= bar.clientWidth) return;
+			const { pointerId, clientX } = event;
+			bar.setPointerCapture(pointerId);
+			event.preventDefault();
+			stopTabAnimation();
+
+			const controller = new AbortController();
+			const { signal } = controller;
+			const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+			// Pointer capture routes movement to the bar, but the cursor still follows
+			// the element under the mouse, including outside the bar.
+			const root = document.documentElement;
+			root.dataset.cpmPan = "horizontal";
+
+			let frame = null, lastTime = 0, speed = 0, target = 0;
+			// Keep fractions between frames even when the browser rounds scrollLeft.
+			let position = bar.scrollLeft;
+			function pause() {
+				if (frame !== null) cancelAnimationFrame(frame);
+				frame = null;
+				speed = 0;
+			}
+			function tick(now) {
+				frame = null;
+				const dt = Math.max(0, Math.min(now - lastTime, 50));
+				lastTime = now;
+				const { scrollWidth, clientWidth } = bar;
+				const max = scrollWidth - clientWidth;
+				if (max <= 0 || !clientWidth) return stop();
+				speed += (target - speed) * (reducedMotion ? 1 : 1 - Math.exp(-dt / 32));
+				// A resize can clamp the browser's position before the next frame.
+				position = Math.min(max, position);
+				position = Math.max(0, Math.min(max, position + speed * dt));
+				bar.scrollLeft = position;
+				if (position === (target > 0 ? max : 0)) pause();
+				else frame = requestAnimationFrame(tick);
+			}
+			function move(e) {
+				if (e.pointerId !== pointerId) return;
+				// A second button changes buttons via pointermove, not pointerdown.
+				// Keep capture until the final release so it cannot select a source.
+				if (e.buttons !== 4) return stop(e.buttons !== 0);
+				const dx = e.clientX - clientX;
+				const cursor = dx > 15 ? "east" : dx < -15 ? "west" : "horizontal";
+				if (root.dataset.cpmPan !== cursor) root.dataset.cpmPan = cursor;
+				if (Math.abs(dx) <= 15) return pause();
+				// CSS px/ms, capped for short strips. Never coast the wrong way.
+				target = Math.sign(dx) * Math.min(2.4, 0.00004 * Math.abs(dx) ** 2.2);
+				if (speed * target < 0) speed = 0;
+				if (frame === null) {
+					position = bar.scrollLeft;
+					lastTime = performance.now();
+					frame = requestAnimationFrame(tick);
+				}
+			}
+			stop = (keepCapture = false) => {
+				controller.abort();
+				pause();
+				delete root.dataset.cpmPan;
+				if (!keepCapture && bar.hasPointerCapture(pointerId)) bar.releasePointerCapture(pointerId);
+				stop = null;
+			};
+			const cancel = () => stop();
+			const end = (e) => { if (e.pointerId === pointerId) stop(); };
+			bar.addEventListener("pointermove", move, { signal });
+			bar.addEventListener("pointerup", end, { signal });
+			bar.addEventListener("pointercancel", end, { signal });
+			bar.addEventListener("lostpointercapture", end, { signal });
+			// Wheel events follow the hit-tested element even during pointer capture.
+			window.addEventListener("wheel", cancel, { signal, capture: true, passive: true });
+			window.addEventListener("keydown", (e) => {
+				if (e.key !== "Escape") return;
+				e.preventDefault();
+				e.stopPropagation();
+				stop();
+			}, { signal, capture: true });
+			window.addEventListener("blur", cancel, { signal });
+			document.addEventListener("visibilitychange", cancel, { signal });
+		}
+		bar.addEventListener("pointerdown", start, true);
+		return {
+			stop: () => stop?.(),
+			dispose() {
+				bar.removeEventListener("pointerdown", start, true);
+				stop?.();
+			},
+		};
+	}
+
 	/** Compute the clamped scrollLeft needed to fully expose a tab outside edge fade masks. */
 	function computeTabRevealScrollLeft(container, tabEl, baseScroll) {
 		if (!container || !tabEl) return null;
@@ -7844,11 +8013,7 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		// Finish instantly when already at target or when reduced motion is enabled.
 		if (Math.abs(startLeft - clampTarget) < 0.5 || reducedMotion || duration <= 0) {
 			container.scrollLeft = clampTarget;
-			if (currentTabAnim) {
-				cancelAnimationFrame(currentTabAnim);
-				currentTabAnim = null;
-			}
-			currentTabTarget = null;
+			stopTabAnimation();
 			if (typeof SESSION_STORE === "object" && SESSION_STORE) SESSION_STORE.tabsScrollLeft = clampTarget;
 			if (typeof onUpdate === "function") onUpdate();
 			return;
@@ -7858,11 +8023,7 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 			return;
 		}
 
-		if (currentTabAnim) {
-			cancelAnimationFrame(currentTabAnim);
-			currentTabAnim = null;
-		}
-
+		stopTabAnimation();
 		currentTabTarget = clampTarget;
 		const startTime = performance.now();
 		const distance = clampTarget - startLeft;
@@ -10858,6 +11019,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 		const mcpGridRef = useRef(null);
 		const detailContainerRef = useRef(null);
 		const tabsRef = useRef(null);
+		const tabAutoScrollRef = useRef(null);
 		const tabRefs = useRef({});
 		const [tabsMaskClass, setTabsMaskClass] = useState("");
 		const [gridMaskClass, setGridMaskClass] = useState("");
@@ -11029,6 +11191,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			if (!el) return;
 			const { scrollLeft, scrollWidth, clientWidth } = el;
 			const maxScroll = scrollWidth - clientWidth;
+			if (maxScroll <= 0 || !clientWidth) tabAutoScrollRef.current?.stop();
 			if (maxScroll <= 2) {
 				setTabsMaskClass("");
 				return;
@@ -11089,6 +11252,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			const container = tabsRef.current;
 			const tabEl = tabRefs.current[tabId];
 			if (!container || !tabEl) return;
+			tabAutoScrollRef.current?.stop();
 
 			const baseScroll = (currentTabAnim && currentTabTarget !== null) ? currentTabTarget : container.scrollLeft;
 			const targetScroll = computeTabRevealScrollLeft(container, tabEl, baseScroll);
@@ -11098,11 +11262,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 				if (animated) {
 					smoothScrollTabsTo(container, targetScroll, 280, updateTabsMask);
 				} else {
-					if (currentTabAnim) {
-						cancelAnimationFrame(currentTabAnim);
-						currentTabAnim = null;
-					}
-					currentTabTarget = null;
+					stopTabAnimation();
 					container.scrollLeft = targetScroll;
 					tabsScrollLeftRef.current = targetScroll;
 					if (didRestoreTabScrollRef.current) SESSION_STORE.tabsScrollLeft = targetScroll;
@@ -11198,8 +11358,13 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 				tabsScrollLeftRef.current = el.scrollLeft;
 				if (didRestoreTabScrollRef.current) SESSION_STORE.tabsScrollLeft = el.scrollLeft;
 			};
+			tabAutoScrollRef.current = bindTabAutoScroll(el);
 			el.addEventListener("scroll", handler, { passive: true });
-			return () => el.removeEventListener("scroll", handler);
+			return () => {
+				tabAutoScrollRef.current.dispose();
+				tabAutoScrollRef.current = null;
+				el.removeEventListener("scroll", handler);
+			};
 		}, []);
 
 		useEffect(() => {
@@ -11211,11 +11376,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 						: tabsScrollLeftRef.current;
 					SESSION_STORE.tabsScrollLeft = final;
 				}
-				if (currentTabAnim) {
-					cancelAnimationFrame(currentTabAnim);
-					currentTabAnim = null;
-					currentTabTarget = null;
-				}
+				stopTabAnimation();
 			};
 		}, []);
 
@@ -11262,6 +11423,28 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 		const snapFinishRef = useRef(null);
 		const dragOverlayRef = useRef(null);
 
+		// Keep the pointer's transform independent of the CSS lift. Write the
+		// landing position even when it equals React's last rendered position:
+		// the pointer may have moved within the same slot since that render.
+		useSafeLayoutEffect(() => {
+			const overlay = dragOverlayRef.current;
+			if (!overlay || !dragState) return;
+			const { currentOverlayX, startOverlayY } = dragLiveRef.current;
+			const { isSnapping, snapTargetX, snapTargetY } = dragState;
+			const x = isSnapping ? snapTargetX : currentOverlayX;
+			const y = isSnapping ? snapTargetY : startOverlayY;
+			overlay.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+			if (!isSnapping || !overlay.getAnimations) return;
+
+			// A quick release can reverse a partial lift. Wait for both the
+			// surface and position, even on a drop with no horizontal travel.
+			const finish = snapFinishRef.current;
+			const animations = overlay.getAnimations({ subtree: true });
+			Promise.allSettled(animations.map(animation => animation.finished)).then(() => {
+				if (snapFinishRef.current === finish) finish?.();
+			});
+		}, [dragState]);
+
 		const stopAutoScroll = useCallback(() => {
 			if (autoScrollRafRef.current) {
 				cancelAnimationFrame(autoScrollRafRef.current);
@@ -11299,7 +11482,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 				}
 			}
 			if (dragOverlayRef.current) {
-				dragOverlayRef.current.style.transform = `translate3d(${overlayX}px, ${startOverlayY - 4}px, 0) scale(1.04)`;
+				dragOverlayRef.current.style.transform = `translate3d(${overlayX}px, ${startOverlayY}px, 0)`;
 			}
 			// Pointer tracking stays off React's render path. Only crossing an
 			// insertion boundary needs to render a new surrounding-tab preview.
@@ -11308,8 +11491,6 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			setDragState((prev) => prev ? {
 				...prev,
 				toIndex: newIdx,
-				overlayX,
-				overlayY: startOverlayY,
 			} : null);
 		}, []);
 
@@ -11377,14 +11558,19 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			if (dragLiveRef.current.active || dragState) {
 				cancelOrResetDrag();
 			}
-			if (!state.sources.some((item) => item.id !== s.id && tabRefs.current[item.id]?.isConnected)) return;
-
 			const pointerId = e.pointerId;
 			const clientX = e.clientX;
 			const clientY = e.clientY;
 			const targetEl = e.currentTarget;
+			// Pointer capture can clear matches(":hover") while the tab still
+			// paints its hover colors. Carry them through the handoff.
+			const hovered = e.pointerType !== "touch";
 
 			isLongPressTriggeredRef.current = false;
+			// Even a lone, non-reorderable source needs a matching press to select it.
+			dragLiveRef.current.pointerId = pointerId;
+			dragLiveRef.current.sourceId = s.id;
+			if (!state.sources.some((item) => item.id !== s.id && tabRefs.current[item.id]?.isConnected)) return;
 			if (snapTimerRef.current) {
 				clearTimeout(snapTimerRef.current);
 				snapTimerRef.current = null;
@@ -11394,8 +11580,6 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			dragLiveRef.current.startX = clientX;
 			dragLiveRef.current.startY = clientY;
 			dragLiveRef.current.lastClientX = clientX;
-			dragLiveRef.current.pointerId = pointerId;
-			dragLiveRef.current.sourceId = s.id;
 			dragLiveRef.current.active = false;
 			dragLiveRef.current.isSnapping = false;
 			try { targetEl.setPointerCapture(pointerId); } catch {}
@@ -11473,8 +11657,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 					sourceName: s.name,
 					fromIndex: idx,
 					toIndex: idx,
-					overlayX: startOverlayX,
-					overlayY: startOverlayY,
+					hovered,
 					width: draggedWidth,
 					height: draggedHeight,
 					snapTargetX: startOverlayX,
@@ -11485,6 +11668,10 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 
 		const handleTabPointerMove = useCallback((e) => {
 			if (e.pointerId !== dragLiveRef.current.pointerId) return;
+			if ((e.buttons & 4) && !dragLiveRef.current.isSnapping) {
+				cancelOrResetDrag();
+				return;
+			}
 			if (longPressTimerRef.current && !dragLiveRef.current.active) {
 				if (Math.hypot(e.clientX - dragLiveRef.current.startX, e.clientY - dragLiveRef.current.startY) > 8) {
 					clearTimeout(longPressTimerRef.current);
@@ -11512,7 +11699,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 					stopAutoScroll();
 				}
 			}
-		}, [startAutoScroll, stopAutoScroll, updateDragPosition]);
+		}, [cancelOrResetDrag, startAutoScroll, stopAutoScroll, updateDragPosition]);
 
 		const tabSelection = useRef(null);
 		useSafeLayoutEffect(() => () => tabSelection.current?.abort(), [isDark, query, sortBy, filter]);
@@ -11578,7 +11765,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 
 		const handleTabPointerUp = useCallback((e, s) => {
 			if (dragLiveRef.current.isSnapping) return;
-			if (dragLiveRef.current.pointerId !== null && e?.pointerId !== dragLiveRef.current.pointerId) return;
+			if (dragLiveRef.current.pointerId === null || e?.pointerId !== dragLiveRef.current.pointerId) return;
 			if (longPressTimerRef.current) {
 				clearTimeout(longPressTimerRef.current);
 				longPressTimerRef.current = null;
@@ -11613,11 +11800,20 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 					}
 				}
 
+				// Only the gap left at release matters. Keep small corrections quick
+				// and taper off below 480ms even far outside the tab strip.
+				const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+				const distance = Math.abs(dragLiveRef.current.currentOverlayX - snapX);
+				const travel = Math.max(0, distance - 32);
+				const snapDuration = reducedMotion ? 0 : 240 + Math.round(240 * (1 - Math.exp(-travel / 300)));
 				setDragState((prev) => prev ? {
 					...prev,
 					isSnapping: true,
+					snapDuration,
 					snapTargetX: snapX,
 					snapTargetY: snapY,
+					hovered: e.pointerType !== "touch" && e.clientX >= snapX && e.clientX < snapX + draggedWidth
+						&& e.clientY >= snapY && e.clientY < snapY + prev.height,
 				} : null);
 
 				snapFinishRef.current = () => {
@@ -11657,14 +11853,13 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 					snapTimerRef.current = null;
 					updateTabsMask();
 				};
-				// transitionend is the normal completion path; the timer handles
-				// interrupted transitions and reduced-motion (which has no event).
-				const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-				snapTimerRef.current = setTimeout(() => snapFinishRef.current?.(), reducedMotion ? 0 : 320);
+				// Safety net for hosts without animation promises or a stalled timeline.
+				snapTimerRef.current = setTimeout(() => snapFinishRef.current?.(), reducedMotion ? 0 : snapDuration + 80);
 				return;
 			}
 
-			if (!isLongPressTriggeredRef.current && s) selectSourceTab(s.id);
+			dragLiveRef.current.pointerId = null;
+			if (e.button === 0 && !isLongPressTriggeredRef.current && s && s.id === dragLiveRef.current.sourceId) selectSourceTab(s.id);
 		}, [state.sources, selectSourceTab, setState, showToast, stopAutoScroll, updateTabsMask, updateDragPosition]);
 
 		useEffect(() => {
@@ -12512,7 +12707,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 
 							if (dragState?.active) {
 								if (isBeingDragged) {
-									tabClassExtra = " is-placeholder";
+									tabClassExtra = dragState.hovered ? " is-placeholder is-hovered" : " is-placeholder";
 								} else {
 									const slotSize = dragLiveRef.current.slotSize || (dragLiveRef.current.draggedWidth ? dragLiveRef.current.draggedWidth + 2 : 60);
 									if (dragState.fromIndex < dragState.toIndex) {
@@ -12891,20 +13086,20 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 				}),
 			),
 
-			// ────────────────────────────── Modern Floating Drag Overlay (Zero Container Clipping) ──────────────────────────────
-			dragState?.active && h("div", {
+			// Outside the scrolling mask, with the same typography and contour as the source.
+			dragState?.active && h("button", {
 				ref: dragOverlayRef,
-				className: "cpm-tab-drag-overlay" + (isDark ? " cpm-dark" : ""),
-				onTransitionEnd: (e) => {
-					if (e.target === e.currentTarget && e.propertyName === "transform") snapFinishRef.current?.();
-				},
+				type: "button",
+				tabIndex: -1,
+				"aria-hidden": true,
+				className: "cpm-tab cpm-tab-drag-overlay"
+					+ (dragState.sourceId === activeSourceId && !isMcpTab && !showingUpdates ? " active" : "")
+					+ (dragState.hovered ? " is-hovered" : "")
+					+ (dragState.isSnapping ? " is-snapping" : ""),
 				style: {
-					width: dragState.width || "auto",
-					height: dragState.height || 30,
-					transform: dragState.isSnapping
-						? `translate3d(${dragState.snapTargetX}px, ${dragState.snapTargetY}px, 0) scale(1)`
-						: `translate3d(${dragLiveRef.current.currentOverlayX}px, ${dragLiveRef.current.startOverlayY - 4}px, 0) scale(1.04)`,
-					transition: dragState.isSnapping ? "transform 260ms cubic-bezier(0.16, 1, 0.3, 1)" : "none",
+					width: dragState.width,
+					height: dragState.height,
+					"--cpm-tab-snap-duration": dragState.isSnapping ? `${dragState.snapDuration}ms` : undefined,
 				},
 			},
 				h("span", null, dragState.sourceName)
@@ -17378,11 +17573,9 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 		const selectors = [];
 		for (const name of names) {
 			if (!/^mcp__[A-Za-z0-9_-]{1,59}$/.test(name)) continue;
-			// DSH ToolCallTree → generic ToolRow → collapsed DisclosureRow.
-			// The idle span fades on hover, so the native chevron still wins.
-			const row = `${TOOL_CALL_ROW}[data-tool="${name}"]:not([data-state="error"], [data-state="stopped"]) > div:not([data-open]) > [data-disclosure-header] > [data-disclosure-row]`;
-			const leading = `${row} > span:first-child`;
-			selectors.push(`${leading} > svg:only-child`, `${leading} > span:first-child > svg:only-child`);
+			// DSH swaps the contents of this slot on hover and expansion.
+			const row = `${TOOL_CALL_ROW}[data-tool="${name}"]:not([data-state="stopped"]) > div > [data-disclosure-header] > [data-disclosure-row]`;
+			selectors.push(`${row} > span:first-child`);
 		}
 		if (!selectors.length) return "";
 		const corners = clip ? `
@@ -17392,24 +17585,32 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 						corner-shape: var(--cpm-icon-corner-shape);
 					}` : "";
 		return `@media (forced-colors: none) {
-			${selectors.join(",\n")} {
+			${selectors.map(selector => `${selector}::before`).join(",\n")} {
+					content: "";
+					position: absolute;
+					inset: 1px;
+					pointer-events: none;
 					background: url(${JSON.stringify(url)}) center / contain no-repeat;${corners}
 			}
-			${selectors.map(selector => `${selector} > *`).join(",\n")} { opacity: 0; }
+			${selectors.map(selector => `${selector} > *`).join(",\n")} { visibility: hidden; }
 		}`;
 	}
 
-	function formatToolCallLabel(name, summary, pluginName, rawName) {
-		if (summary !== name && !summary.startsWith(name + " · ")) return summary;
-		const label = `${pluginName} MCP ${rawName.replace(/_+/g, " ").trim()}`;
-		return label + summary.slice(name.length);
+	function formatToolCallLabel(name, summary, pluginName, rawName, failed = false) {
+		const prefix = name + " · ";
+		const isSummary = summary === name || summary.startsWith(prefix);
+		if (!isSummary && !failed) return null;
+		return {
+			title: `${pluginName} MCP ${rawName.replace(/_+/g, " ").trim()}`,
+			// A failure without output keeps the normal tool summary.
+			detail: isSummary ? summary.slice(prefix.length) : null,
+		};
 	}
 
 	function createToolCallLabels(onRow) {
 		const rowSelector = `${TOOL_CALL_ROW}[data-tool]`;
 		const headerSelector = ':scope > div > [data-disclosure-header] > [data-disclosure-row]';
 		const shimmerAttribute = "data-shimmer-text";
-		const summaryAttribute = "data-uph-tool-summary";
 		const brandKey = "uph-mcp-brand";
 		const registry = globalThis.CSS?.highlights;
 		const brandHighlight = registry && typeof Highlight === "function" ? new Highlight() : null;
@@ -17439,57 +17640,77 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 			for (const node of changes.keys()) restoreChange(node);
 		}
 
-		function updateRow(row) {
+		function replace(node, attribute, label, pluginName) {
+			const current = read(node, attribute);
+			if (current === label) return;
+			restoreChange(node);
+			const original = read(node, attribute);
+			write(node, attribute, label);
+			let brandRange;
+			if (pluginName && brandHighlight && !attribute) {
+				brandRange = document.createRange();
+				brandRange.setStart(node, 0);
+				brandRange.setEnd(node, pluginName.length + " MCP".length);
+				brandHighlight.add(brandRange);
+			}
+			changes.set(node, { attribute, original, label, brandRange });
+		}
+
+		function updateRow(row, sameTextWrites) {
 			const name = row.getAttribute("data-tool");
 			if (name?.startsWith("mcp__")) onRow?.(name);
 			const identity = labelsByName.get(name);
-			if (!identity && !row.querySelector(`[${summaryAttribute}]`)) return;
+			if (!identity && !observedTextRows.has(row)) return;
 			if (identity && observer && !observedTextRows.has(row)) {
-				observer.observe(row, { subtree: true, characterData: true });
+				observer.observe(row, { subtree: true, characterData: true, characterDataOldValue: true, attributeFilter: ["data-state"] });
 				observedTextRows.add(row);
 			}
 			const header = row.querySelector(headerSelector);
 			if (!header) return;
+			const failed = row.getAttribute("data-state") === "error";
 			for (const summary of header.querySelectorAll("[data-shimmer-decoration] + *")) {
+				const separator = summary.previousElementSibling;
+				const title = separator?.previousElementSibling;
+				if (!title) continue;
+				// Running rows also have a decorative copy backed by attributes.
+				const titleNode = title.getAttribute(shimmerAttribute) !== null
+					? title : document.createTreeWalker(title, 4).nextNode();
 				const shimmer = summary.querySelector(`[${shimmerAttribute}]`);
-				const node = shimmer || document.createTreeWalker(summary, 4).nextNode();
-				if (!node || !identity) {
-					if (node) restoreChange(node);
-					restoreChange(summary);
-					continue;
-				}
+				const detailNode = shimmer || document.createTreeWalker(summary, 4).nextNode();
 				const attribute = shimmer ? shimmerAttribute : null;
-				const original = read(node, attribute);
-				const label = formatToolCallLabel(name, original, identity.pluginName, identity.rawName);
-				if (label === original) {
-					if (changes.get(node)?.label !== original) {
-						restoreChange(node);
-						restoreChange(summary);
-					}
+				// React can write a real error equal to the trimmed arguments.
+				// A state-only change, in contrast, leaves our edit in place.
+				if (failed && sameTextWrites?.has(detailNode)) changes.delete(detailNode);
+				const prior = changes.get(detailNode);
+				const current = detailNode && read(detailNode, attribute);
+				const original = prior && current === prior.label ? prior.original : current;
+				const label = identity && titleNode && detailNode &&
+					formatToolCallLabel(name, original, identity.pluginName, identity.rawName, failed);
+				if (!label) {
+					restoreChange(titleNode);
+					restoreChange(separator);
+					restoreChange(detailNode);
 					continue;
 				}
-				restoreChange(node);
-				write(node, attribute, label);
-				let brandRange;
-				if (brandHighlight && !attribute) {
-					brandRange = document.createRange();
-					brandRange.setStart(node, 0);
-					brandRange.setEnd(node, identity.pluginName.length + " MCP".length);
-					brandHighlight.add(brandRange);
+				// If stripping the tool name would empty the red summary, reuse DSH's localized status.
+				if (failed && label.detail !== null && !label.detail.trim()) {
+					label.detail = row.querySelector(":scope > span:first-child")?.textContent?.trim() || "调用失败";
 				}
-				changes.set(node, { attribute, original, label, brandRange });
-				if (!changes.has(summary)) {
-					changes.set(summary, { attribute: summaryAttribute, original: read(summary, summaryAttribute), label: "" });
-					write(summary, summaryAttribute, "");
-				}
+				// Keep DSH's separator and the error message in their native slots.
+				replace(titleNode, titleNode === title ? shimmerAttribute : null, label.title, identity.pluginName);
+				replace(separator, "data-uph-tool-separator", label.detail === "" ? "empty" : "");
+				if (label.detail === null) changes.delete(detailNode);
+				else replace(detailNode, attribute, label.detail);
 			}
 		}
 
 		const observer = typeof MutationObserver === "undefined" ? null : new MutationObserver(records => {
 			const rows = new Set();
-			for (const { target, addedNodes } of records) {
+			const sameTextWrites = new Set();
+			for (const { target, addedNodes, type, oldValue } of records) {
+				if (type === "characterData" && oldValue === target.data) sameTextWrites.add(target);
 				const element = target.nodeType === 1 ? target : target.parentElement;
-				const row = element?.closest(rowSelector);
+				const row = observedTextRows.has(element) ? element : element?.closest(rowSelector);
 				if (row) rows.add(row);
 				for (const node of addedNodes) {
 					if (node.nodeType !== 1) continue;
@@ -17497,7 +17718,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 					for (const child of node.querySelectorAll(rowSelector)) rows.add(child);
 				}
 			}
-			for (const row of rows) if (row.isConnected) updateRow(row);
+			for (const row of rows) if (row.isConnected) updateRow(row, sameTextWrites);
 			if (records.some(record => record.removedNodes.length)) {
 				for (const node of changes.keys()) if (!node.isConnected) restoreChange(node);
 			}
@@ -17528,8 +17749,16 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
 		style.dataset.plugin = "universal-plugin-hub";
 		style.dataset.uphToolCallIcons = "";
 		const chatCss = `
-[data-disclosure-row] [data-shimmer-decoration]:has(+ [data-uph-tool-summary]),
-[data-disclosure-row] :has(+ [data-shimmer-decoration] + [data-uph-tool-summary]) {
+[data-disclosure-row] > span:has([data-uph-tool-separator]) {
+	width: 100%;
+}
+[data-disclosure-row] span:has(+ [data-uph-tool-separator]) {
+	max-inline-size: 65%;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+[data-disclosure-row] [data-uph-tool-separator="empty"] {
 	display: none;
 }
 @media (forced-colors: none) {

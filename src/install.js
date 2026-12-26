@@ -11,7 +11,7 @@ import { installedDir, pluginDataDir, compiledHooksPath, marketRoot, readState, 
 import { ensureSourceCloned, materializePlugin, pullSource, sourceRepositoryDir, normalizeRemotePluginSource, remoteCheckoutDir, pluginPath } from './market.js'
 import { normalizeVersion, describePlugin, readPluginManifest, readPluginShortDescription, formatDisplayName, invalidateParserCaches, invalidateMarketplaceCache, readMarketplace, resolvePluginCommand, compileResolvedHooks } from './parser.js'
 import { marketplaceComponentOverrides } from './ecosystems/plugin.js'
-import { SKILL_VARIANT, usesCodexManifest } from './parser.js'
+import { SKILL_VARIANT, marketplaceEntryTitle, usesCodexManifest } from './parser.js'
 import { cleanupLegacyPresets } from './agents-map.js'
 import { buildPluginIcons } from './icons.js'
 import { invalidateHooksCache } from './hooks.js'
@@ -756,7 +756,7 @@ export function installedPluginIconIdentity(rec, target, manifest, marketRow) {
   return {
     name: rec.name,
     // Older installs of shared entries cached a title derived from the alias.
-    displayName: marketRow?.[SKILL_VARIANT]?.displayName || rec.displayName,
+    displayName: marketplaceEntryTitle(marketRow) || rec.displayName,
     sourceId: rec.sourceId,
     author: rec.author || author || marketRow?.author || rec.author,
     homepage: rec.homepage || marketRow?.homepage,

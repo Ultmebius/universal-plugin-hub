@@ -1,5 +1,105 @@
 	let currentTabAnim = null;
 	let currentTabTarget = null;
+
+	function stopTabAnimation() {
+		if (currentTabAnim !== null) cancelAnimationFrame(currentTabAnim);
+		currentTabAnim = null;
+		currentTabTarget = null;
+	}
+
+	// Like Chromium middle-click panning: displacement controls speed, not position.
+	function bindTabAutoScroll(bar) {
+		let stop = null;
+		function start(event) {
+			if (stop || event.pointerType !== "mouse" || event.button !== 1 || !bar.clientWidth || bar.scrollWidth <= bar.clientWidth) return;
+			const { pointerId, clientX } = event;
+			bar.setPointerCapture(pointerId);
+			event.preventDefault();
+			stopTabAnimation();
+
+			const controller = new AbortController();
+			const { signal } = controller;
+			const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+			// Pointer capture routes movement to the bar, but the cursor still follows
+			// the element under the mouse, including outside the bar.
+			const root = document.documentElement;
+			root.dataset.cpmPan = "horizontal";
+
+			let frame = null, lastTime = 0, speed = 0, target = 0;
+			// Keep fractions between frames even when the browser rounds scrollLeft.
+			let position = bar.scrollLeft;
+			function pause() {
+				if (frame !== null) cancelAnimationFrame(frame);
+				frame = null;
+				speed = 0;
+			}
+			function tick(now) {
+				frame = null;
+				const dt = Math.max(0, Math.min(now - lastTime, 50));
+				lastTime = now;
+				const { scrollWidth, clientWidth } = bar;
+				const max = scrollWidth - clientWidth;
+				if (max <= 0 || !clientWidth) return stop();
+				speed += (target - speed) * (reducedMotion ? 1 : 1 - Math.exp(-dt / 32));
+				// A resize can clamp the browser's position before the next frame.
+				position = Math.min(max, position);
+				position = Math.max(0, Math.min(max, position + speed * dt));
+				bar.scrollLeft = position;
+				if (position === (target > 0 ? max : 0)) pause();
+				else frame = requestAnimationFrame(tick);
+			}
+			function move(e) {
+				if (e.pointerId !== pointerId) return;
+				// A second button changes buttons via pointermove, not pointerdown.
+				// Keep capture until the final release so it cannot select a source.
+				if (e.buttons !== 4) return stop(e.buttons !== 0);
+				const dx = e.clientX - clientX;
+				const cursor = dx > 15 ? "east" : dx < -15 ? "west" : "horizontal";
+				if (root.dataset.cpmPan !== cursor) root.dataset.cpmPan = cursor;
+				if (Math.abs(dx) <= 15) return pause();
+				// CSS px/ms, capped for short strips. Never coast the wrong way.
+				target = Math.sign(dx) * Math.min(2.4, 0.00004 * Math.abs(dx) ** 2.2);
+				if (speed * target < 0) speed = 0;
+				if (frame === null) {
+					position = bar.scrollLeft;
+					lastTime = performance.now();
+					frame = requestAnimationFrame(tick);
+				}
+			}
+			stop = (keepCapture = false) => {
+				controller.abort();
+				pause();
+				delete root.dataset.cpmPan;
+				if (!keepCapture && bar.hasPointerCapture(pointerId)) bar.releasePointerCapture(pointerId);
+				stop = null;
+			};
+			const cancel = () => stop();
+			const end = (e) => { if (e.pointerId === pointerId) stop(); };
+			bar.addEventListener("pointermove", move, { signal });
+			bar.addEventListener("pointerup", end, { signal });
+			bar.addEventListener("pointercancel", end, { signal });
+			bar.addEventListener("lostpointercapture", end, { signal });
+			// Wheel events follow the hit-tested element even during pointer capture.
+			window.addEventListener("wheel", cancel, { signal, capture: true, passive: true });
+			window.addEventListener("keydown", (e) => {
+				if (e.key !== "Escape") return;
+				e.preventDefault();
+				e.stopPropagation();
+				stop();
+			}, { signal, capture: true });
+			window.addEventListener("blur", cancel, { signal });
+			document.addEventListener("visibilitychange", cancel, { signal });
+		}
+		bar.addEventListener("pointerdown", start, true);
+		return {
+			stop: () => stop?.(),
+			dispose() {
+				bar.removeEventListener("pointerdown", start, true);
+				stop?.();
+			},
+		};
+	}
+
 	/** Compute the clamped scrollLeft needed to fully expose a tab outside edge fade masks. */
 	function computeTabRevealScrollLeft(container, tabEl, baseScroll) {
 		if (!container || !tabEl) return null;
@@ -55,11 +155,7 @@
 		// Finish instantly when already at target or when reduced motion is enabled.
 		if (Math.abs(startLeft - clampTarget) < 0.5 || reducedMotion || duration <= 0) {
 			container.scrollLeft = clampTarget;
-			if (currentTabAnim) {
-				cancelAnimationFrame(currentTabAnim);
-				currentTabAnim = null;
-			}
-			currentTabTarget = null;
+			stopTabAnimation();
 			if (typeof SESSION_STORE === "object" && SESSION_STORE) SESSION_STORE.tabsScrollLeft = clampTarget;
 			if (typeof onUpdate === "function") onUpdate();
 			return;
@@ -69,11 +165,7 @@
 			return;
 		}
 
-		if (currentTabAnim) {
-			cancelAnimationFrame(currentTabAnim);
-			currentTabAnim = null;
-		}
-
+		stopTabAnimation();
 		currentTabTarget = clampTarget;
 		const startTime = performance.now();
 		const distance = clampTarget - startLeft;

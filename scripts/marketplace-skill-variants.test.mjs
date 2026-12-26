@@ -45,6 +45,147 @@ const detail = name => {
 }
 const names = plugin => plugin.skills.map(s=>s.name).sort()
 
+for (const [sourceId, name, brand, source] of [
+  ['moved-skills', 'hyperframes', 'HyperFrames by HeyGen', './skills'],
+  ['another-market', 'example-kit', 'ExampleKIT Pro', './bundles/creative/modules'],
+]) {
+  test('nested shared plugin keeps its own brand and independent entries: ' + sourceId, () => {
+    const cache = sourceCacheDir(sourceId)
+    const parent = sourceId === 'moved-skills' ? cache : join(cache, 'bundles/creative')
+    const dir = join(cache, source)
+    write(join(cache, '.claude-plugin/marketplace.json'), { plugins: [
+      { name, source, description: 'Full', skills: ['./one', './two'] },
+      { name: 'core-skills', source, description: 'Core', skills: ['./one'] },
+      { name: 'named', source, meta: { title: 'Special edition' } },
+      { name: 'elsewhere', source: './unrelated' },
+      { name: 'another', source: './unrelated' },
+    ] })
+    write(join(parent, '.claude-plugin/plugin.json'), { name })
+    write(join(parent, '.codex-plugin/plugin.json'), {
+      name, interface: { displayName: brand }, description: 'Never inherited',
+      skills: ['./outside'], mcpServers: { outside: { command: 'ignored' } },
+    })
+    write(join(dir, '.claude-plugin/plugin.json'), { name })
+    write(join(cache, 'unrelated/.claude-plugin/plugin.json'), { name: 'other' })
+    for (const skill of ['one', 'two']) write(join(dir, skill, 'SKILL.md'), 'Test')
+    const [core] = readMarketplace(sourceId, new Set(['core-skills']))
+    assert.equal(core.displayName, brand)
+    const detail = pluginDetail(sourceId, core.name, source, core, { preferInstalled: false })
+    assert.equal(detail.displayName, brand)
+    assert.equal(detail.description, 'Core')
+    assert.deepEqual(names(detail), ['one'])
+    assert.equal(detail.connectors.length, 0)
+    assert.equal(installedPluginIconIdentity({ name: core.name, sourceId, displayName: 'Core skills' }, undefined, null, core).displayName, brand)
+    const rows = readMarketplace(sourceId, undefined, { compactCatalog: true })
+    assert.deepEqual(rows.map(row => row.displayName), [brand, brand, 'Special edition', 'Elsewhere', 'Another'])
+    assert.deepEqual(rows.slice(0, 2).map(row => row.name), [name, 'core-skills'])
+    write(join(dir, '.claude-plugin/plugin.json'), { name, displayName: 'Local Brand' })
+    invalidateMarketplaceCache(sourceId)
+    assert.equal(readMarketplace(sourceId)[0].displayName, 'Local Brand')
+  })
+}
+
+for (const conflict of ['parent', 'child']) {
+  test('nested titles reject conflicting plugin identities in the ' + conflict, () => {
+    const sourceId = 'conflicting-' + conflict
+    const cache = sourceCacheDir(sourceId)
+    const name = 'studio-kit'
+    const source = './modules'
+    write(join(cache, '.claude-plugin/marketplace.json'), { plugins: [{ name, source }] })
+    write(join(cache, '.claude-plugin/plugin.json'), { name })
+    write(join(cache, '.codex-plugin/plugin.json'), {
+      name: conflict === 'parent' ? 'unrelated' : name, interface: { displayName: 'StudioKit Pro' },
+    })
+    write(join(cache, source, '.claude-plugin/plugin.json'), { name })
+    if (conflict === 'child') write(join(cache, source, '.codex-plugin/plugin.json'), { name: 'unrelated' })
+    const [row] = readMarketplace(sourceId)
+    assert.equal(row.displayName, 'Studio kit')
+    assert.equal(installedPluginIconIdentity({ name, sourceId, displayName: 'Installed' }, undefined, null, row).displayName, 'Installed')
+  })
+}
+
+test('nested titles read the parent plugin.json without borrowing a marketplace sibling title', () => {
+  const sourceId = 'nested-root-json'
+  const cache = sourceCacheDir(sourceId)
+  const name = 'studio-kit'
+  write(join(cache, '.claude-plugin/marketplace.json'), { plugins: [
+    { name, source: './other', displayName: 'Different edition' },
+    { name: 'starter', source: './modules' },
+    { name: 'complete', source: './modules' },
+  ] })
+  write(join(cache, 'plugin.json'), { name, displayName: 'StudioKit Pro' })
+  write(join(cache, 'modules/.claude-plugin/plugin.json'), { name })
+  assert.deepEqual(readMarketplace(sourceId).map(row => row.displayName), ['Different edition', 'StudioKit Pro', 'StudioKit Pro'])
+})
+
+test('nested titles preserve portable manifest precedence over the Codex sidecar', () => {
+  const sourceId = 'nested-portable'
+  const cache = sourceCacheDir(sourceId)
+  const name = 'studio-kit'
+  write(join(cache, '.claude-plugin/marketplace.json'), { plugins: [{ name, source: './modules' }] })
+  write(join(cache, 'modules/.claude-plugin/plugin.json'), { name })
+  write(join(cache, '.codex-plugin/plugin.json'), { name, interface: { displayName: 'Sidecar' } })
+  write(join(cache, 'plugin.json'), {
+    name, extensions: { 'com.openai': { interface: { displayName: 'Portable' } } },
+  })
+  assert.equal(readMarketplace(sourceId)[0].displayName, 'Portable')
+})
+
+test('a child manifest meta.title takes precedence over the enclosing plugin title', () => {
+  const sourceId = 'nested-child-title'
+  const cache = sourceCacheDir(sourceId)
+  const name = 'studio-kit'
+  const source = './modules'
+  const market = join(cache, '.claude-plugin/marketplace.json')
+  write(join(cache, '.claude-plugin/plugin.json'), { name, displayName: 'Parent Brand' })
+  write(join(cache, source, '.claude-plugin/plugin.json'), { name, meta: { title: 'Local Edition' } })
+  write(market, { plugins: [{ name, source }] })
+  const [row] = readMarketplace(sourceId)
+  assert.equal(row.displayName, 'Local Edition')
+  assert.equal(pluginDetail(sourceId, name, source, row).displayName, 'Local Edition')
+
+  write(market, { plugins: [{ name, source, meta: { description: 'Local tools' } }] })
+  invalidateMarketplaceCache(sourceId)
+  assert.equal(readMarketplace(sourceId)[0].displayName, 'Local Edition')
+
+  write(market, { plugins: [{ name, source }, { name: 'starter', source, meta: { title: 'Starter' } }] })
+  invalidateMarketplaceCache(sourceId)
+  const rows = readMarketplace(sourceId, undefined, { compactCatalog: true })
+  assert.deepEqual(rows.map(r => r.displayName), ['Local Edition', 'Starter'])
+})
+
+test('nested titles match mixed-case IDs before and after an alias is added', () => {
+  const sourceId = 'nested-case'
+  const cache = sourceCacheDir(sourceId)
+  const name = 'StudioKit'
+  const source = './modules'
+  write(join(cache, '.codex-plugin/plugin.json'), { name, interface: { displayName: 'StudioKit Pro' } })
+  write(join(cache, source, '.claude-plugin/plugin.json'), { name })
+  const plugins = [{ name, source }]
+  const market = join(cache, '.claude-plugin/marketplace.json')
+  write(market, { plugins })
+  assert.equal(readMarketplace(sourceId)[0].displayName, 'StudioKit Pro')
+  plugins.push({ name: 'starter', source })
+  write(market, { plugins })
+  invalidateMarketplaceCache(sourceId)
+  assert.deepEqual(readMarketplace(sourceId).map(row => row.displayName), ['StudioKit Pro', 'StudioKit Pro'])
+})
+
+test('one nested plugin has the same brand before a second entry is added', () => {
+  const sourceId = 'single-nested'
+  const cache = sourceCacheDir(sourceId)
+  const name = 'studio-tools'
+  const source = './modules'
+  write(join(cache, '.claude-plugin/marketplace.json'), { plugins: [{ name, source }] })
+  write(join(cache, '.codex-plugin/plugin.json'), { name, interface: { displayName: 'StudioTools' } })
+  write(join(cache, source, '.claude-plugin/plugin.json'), { name })
+  const [row] = readMarketplace(sourceId)
+  assert.equal(row.displayName, 'StudioTools')
+  assert.equal(pluginDetail(sourceId, name, source, row).displayName, 'StudioTools')
+  assert.equal(installedPluginIconIdentity({name, sourceId, displayName:'Studio tools'}, undefined, null, row).displayName, 'StudioTools')
+  assert.ok(!row.skillVariant)
+})
+
 test('same directory, distinct descriptions and skill sets even on a single-name read',()=>{
   for(const first of ['core-skills','hyperframes']) {
     catalog()

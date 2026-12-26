@@ -35,6 +35,7 @@ window.__ModuleLoader__.load({ id: "universal-plugin-hub", factory: (require) =>
 
 	const CSS = `${ICON_SHAPE_CSS}
 /* @include styles/theme-and-navigation.css */
+/* @include styles/tab-pan-cursors.css */
 
 /* @include styles/market-cards.css */
 

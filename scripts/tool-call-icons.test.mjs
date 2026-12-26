@@ -130,7 +130,7 @@ test('tool calls use the shared marketplace brand instead of a cached alias titl
   }
 })
 
-test('tool-call icon CSS targets only exact generic DSH rows and preserves native chevrons', () => {
+test('plugin icons stay in the leading slot on hover, expansion and errors', () => {
   const source = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
   const start = source.indexOf('\tconst TOOL_CALL_ROW =')
   const end = source.indexOf('\tfunction formatToolCallLabel(', start)
@@ -138,8 +138,11 @@ test('tool-call icon CSS targets only exact generic DSH rows and preserves nativ
   const css = vm.runInNewContext(source.slice(start, end) +
     '\ntoolCallIconCss(["mcp__exa__web_search_exa", "not a tool"], "data:image/png;base64,AAAA")')
   assert.match(css, /:is\(\[data-chat-call-id\], \[data-chat-call-id\] > \[data-slot="tool\.call\.toolview"\]\) > \[data-variant="others"\]\[data-tool="mcp__exa__web_search_exa"\]/)
-  assert.match(css, /:not\(\[data-open\]\)/)
-  assert.match(css, /svg:only-child/)
+  assert.doesNotMatch(css, /data-open|data-state="error"/)
+  assert.match(css, /:not\(\[data-state="stopped"\]\)/)
+  assert.match(css, /span:first-child::before/)
+  assert.match(css, /span:first-child > \*\s*\{\s*visibility: hidden/)
+  assert.match(css, /@media \(forced-colors: none\)/)
   assert.doesNotMatch(css, /border(?:-radius)?:|corner-shape:|box-shadow:/)
   assert.doesNotMatch(source, /\.cpm-connector-owner-icon \{[^}]*--cpm-icon-radius:/)
   assert.match(css, /data:image\/png;base64,AAAA/)
@@ -186,7 +189,7 @@ test('chat preserves Exa’s supplied tile and uses transparent artwork supplied
   assert.match(source, /const urls = getPluginIconCandidates\(plugin, dark\)/)
 })
 
-test('tool-call labels show plugin name, MCP and the raw tool name while preserving the query', () => {
+test('tool-call labels split off only the first separator for the native DSH dot', () => {
   const source = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
   const start = source.indexOf('\tfunction formatToolCallLabel(')
   const end = source.indexOf('\n\tfunction ', start + 1)
@@ -194,40 +197,57 @@ test('tool-call labels show plugin name, MCP and the raw tool name while preserv
   const format = vm.runInNewContext(source.slice(start, end) + '\nformatToolCallLabel')
   const name = 'mcp__exa__web_search_exa'
   const summary = value => format(name, value, 'Exa', 'web_search_exa')
-  assert.equal(summary(name + ' · latest_news from MCP'), 'Exa MCP web search exa · latest_news from MCP')
-  assert.equal(summary(name), 'Exa MCP web search exa')
-  assert.equal(summary('latest_news from ' + name), 'latest_news from ' + name)
-  assert.equal(summary(name + '_other · latest'), name + '_other · latest')
+  assert.equal(summary(name + ' · latest_news · from MCP').detail, 'latest_news · from MCP')
+  assert.equal(summary(name).title, 'Exa MCP web search exa')
+  assert.equal(summary(name).detail, '')
+  assert.equal(summary('latest_news from ' + name), null)
+  assert.equal(summary(name + '_other · latest'), null)
 })
 
-test('only a rewritten plugin MCP summary hides the native title and colors its brand prefix', () => {
+function toolLabelFixture() {
   const source = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
   const start = source.indexOf('\tconst TOOL_CALL_ROW =')
   const end = source.indexOf('\tfunction installToolCallIcons(', start)
-  function row(name, suffix) {
+  function row(name, suffix, state = 'ok') {
     const text = { isConnected: true, data: name + suffix }
+    const title = { text: { isConnected: true, data: '工具调用' }, getAttribute: () => null }
     const attributes = new Map()
-    const summary = {
+    const separator = {
+      previousElementSibling: title,
       isConnected: true,
-      querySelector: () => null,
       getAttribute: key => attributes.get(key) ?? null,
       setAttribute: (key, value) => attributes.set(key, value),
       removeAttribute: key => attributes.delete(key),
-      text,
     }
+    const summary = { previousElementSibling: separator, querySelector: () => null, text }
     return {
-      text, attributes,
-      getAttribute: () => name,
-      querySelector: () => ({ querySelectorAll: () => [summary] }),
+      text, separator, title: title.text, state, isConnected: true, nodeType: 1,
+      name,
+      closest(selector) { return !this.name && selector.includes('[data-tool]') ? null : this },
+      getAttribute(key) { return key === 'data-state' ? this.state : this.name },
+      querySelector(selector) {
+        if (selector === ':scope > span:first-child') return this.status ? { textContent: this.status } : null
+        return { querySelectorAll: () => [summary] }
+      },
     }
   }
-  const exa = row('mcp__exa__search', ' · latest headlines')
-  const standalone = row('mcp__standalone__search', ' · latest headlines')
+  const rows = []
+  let notify
   const highlights = new Map()
   const observed = new Map()
   const body = {}
   const labels = vm.runInNewContext(source.slice(start, end) + '\ncreateToolCallLabels()', {
     MutationObserver: class {
+      constructor(callback) {
+        notify = (target, previousText) => {
+          const records = [{ type: 'attributes', target, addedNodes: [], removedNodes: [] }]
+          if (previousText !== undefined) {
+            target.text.parentElement = target
+            records.push({ type: 'characterData', target: target.text, oldValue: previousText, addedNodes: [], removedNodes: [] })
+          }
+          callback(records)
+        }
+      }
       observe(target, options) { observed.set(target, options) }
       disconnect() { observed.clear() }
     },
@@ -237,7 +257,7 @@ test('only a rewritten plugin MCP summary hides the native title and colors its 
       body,
       querySelectorAll: selector => {
         assert.match(selector, /\[data-chat-call-id\] > \[data-slot="tool\.call\.toolview"\]/)
-        return [exa, standalone]
+        return rows
       },
       createTreeWalker: summary => ({ nextNode: () => summary.text }),
       createRange: () => ({
@@ -246,20 +266,144 @@ test('only a rewritten plugin MCP summary hides the native title and colors its 
       }),
     },
   })
-  labels.update([{ plugin: { displayName: 'Exa' }, tools: [{ name: 'mcp__exa__search', rawName: 'search' }] }])
+  const groups = [
+    { plugin: { displayName: 'Exa' }, tools: [{ name: 'mcp__exa__search', rawName: 'search' }] },
+    { plugin: { displayName: 'Computer use' }, tools: [{ name: 'mcp__computer_use__js', rawName: 'js' }] },
+  ]
+  return { labels, groups, row, rows, notify, highlights, observed, body, source }
+}
+
+test('a live failure without output restores the full summary when branding is removed', () => {
+  const { labels, groups, row, rows, notify } = toolLabelFixture()
+  const call = row('mcp__exa__search', ' · latest headlines', 'running')
+  rows.push(call)
+  labels.update(groups)
+  assert.equal(call.text.data, 'latest headlines')
+  call.state = 'error'
+  notify(call)
+  labels.update([])
+  assert.equal(call.text.data, 'mcp__exa__search · latest headlines')
+  assert.equal(call.title.data, '工具调用')
+  labels.dispose()
+})
+
+test('a restored failure without output shows the tool name exactly once', () => {
+  const { labels, groups, row, rows, notify } = toolLabelFixture()
+  const call = row('mcp__exa__search', ' · latest headlines', 'error')
+  const empty = row('mcp__exa__search', '', 'error')
+  empty.status = '调用失败'
+  rows.push(call, empty)
+  labels.update(groups)
+  notify(call)
+  assert.equal(call.title.data, 'Exa MCP search')
+  assert.equal(call.text.data, 'latest headlines')
+  assert.equal(empty.title.data, 'Exa MCP search')
+  assert.equal(empty.text.data, '调用失败')
+  assert.equal(empty.separator.getAttribute('data-uph-tool-separator'), '')
+  labels.dispose()
+  assert.equal(call.text.data, 'mcp__exa__search · latest headlines')
+  assert.equal(empty.text.data, 'mcp__exa__search')
+})
+
+test('a failed call with blank arguments stays visible even without a host status span', () => {
+  const { labels, groups, row, rows } = toolLabelFixture()
+  const call = row('mcp__exa__search', ' ·   ', 'error')
+  rows.push(call)
+  labels.update(groups)
+  assert.equal(call.text.data, '调用失败')
+  labels.dispose()
+  assert.equal(call.text.data, 'mcp__exa__search ·   ')
+})
+
+test('a name-only live call shows the host failure status until output arrives or the state changes', () => {
+  const { labels, groups, row, rows, notify } = toolLabelFixture()
+  const call = row('mcp__computer_use__js', '', 'running')
+  rows.push(call)
+  labels.update(groups)
+  assert.equal(call.text.data, '')
+  call.state = 'error'
+  call.status = 'Failed'
+  notify(call)
+  notify(call)
+  assert.equal(call.text.data, 'Failed')
+  assert.equal(call.separator.getAttribute('data-uph-tool-separator'), '')
+  call.state = 'ok'
+  notify(call)
+  assert.equal(call.text.data, '')
+  assert.equal(call.separator.getAttribute('data-uph-tool-separator'), 'empty')
+  call.state = 'error'
+  notify(call)
+  call.text.data = 'Window closed'
+  notify(call, 'Failed')
+  assert.equal(call.text.data, 'Window closed')
+  labels.dispose()
+  assert.equal(call.text.data, 'Window closed')
+})
+
+test('success and failure share the branded title and native separator, preserving the red error', () => {
+  const { labels, groups, row, rows, notify, highlights, observed, body, source } = toolLabelFixture()
+  const exa = row('mcp__exa__search', ' · latest headlines')
+  const repeated = row('mcp__exa__search', ' · failed cmd', 'running')
+  const standalone = row('mcp__standalone__search', ' · latest headlines')
+  const failed = row('mcp__computer_use__js', '', 'error')
+  const error = 'Error: Error: The selected window lost foreground or changed bounds during capture.'
+  failed.text.data = error
+  rows.push(exa, standalone, failed, repeated)
+  labels.update(groups)
   assert.equal(!!observed.get(body).characterData, false, 'do not observe text across unrelated chats')
   assert.equal(observed.get(exa).characterData, true, 'observe streamed text on the branded row')
   assert.equal(observed.has(standalone), false)
-  assert.equal(exa.text.data, 'Exa MCP search · latest headlines')
-  assert.equal(exa.attributes.has('data-uph-tool-summary'), true)
-  assert.equal(standalone.attributes.has('data-uph-tool-summary'), false)
-  assert.match(source, /\[data-shimmer-decoration\]:has\(\+ \[data-uph-tool-summary\]\)/)
+  assert.equal(exa.title.data, 'Exa MCP search')
+  assert.equal(exa.text.data, 'latest headlines')
+  repeated.state = 'error'
+  const previousText = repeated.text.data
+  repeated.text.data = 'failed cmd'
+  notify(repeated, previousText)
+  assert.equal(repeated.text.data, 'failed cmd')
+  assert.equal(exa.separator.getAttribute('data-uph-tool-separator'), '')
+  assert.equal(standalone.title.data, '工具调用')
+  assert.equal(standalone.text.data, 'mcp__standalone__search · latest headlines')
+  assert.match(source, /\[data-uph-tool-separator="empty"\]/)
   const [brand] = highlights.get('uph-mcp-brand')
   assert.equal(brand.node.data.slice(brand.start, brand.end), 'Exa MCP')
-  assert.equal(highlights.get('uph-mcp-brand').size, 1)
+  assert.equal(failed.title.data, 'Computer use MCP js')
+  assert.equal(failed.separator.getAttribute('data-uph-tool-separator'), '')
+  assert.match(source, /\[data-uph-tool-separator\]\)\s*\{[^}]*max-inline-size:[^}]*text-overflow: ellipsis/)
+  assert.equal(failed.text.data, error)
+  assert.ok(observed.get(failed).attributeFilter.includes('data-state'))
+  notify(failed)
+  const ranges = [...highlights.get('uph-mcp-brand')]
+  assert.equal(ranges.length, 3)
+  assert.equal(ranges[1].node, failed.title)
+  assert.equal(ranges[1].node.data.slice(ranges[1].start, ranges[1].end), 'Computer use MCP')
+  exa.state = 'error'
+  exa.text.data = error
+  notify(exa)
+  assert.equal(exa.title.data, 'Exa MCP search')
+  assert.equal(exa.text.data, error)
+  exa.state = 'ok'
+  exa.text.data = 'mcp__exa__search'
+  notify(exa)
+  notify(exa)
+  assert.equal(exa.separator.getAttribute('data-uph-tool-separator'), 'empty')
+  assert.equal(exa.text.data, '')
+  exa.text.data = 'mcp__exa__search · latest headlines'
+  notify(exa)
+  assert.equal(exa.title.data, 'Exa MCP search')
+  assert.equal(exa.separator.getAttribute('data-uph-tool-separator'), '')
+  assert.equal(exa.text.data, 'latest headlines')
   assert.match(source, /::highlight\(uph-mcp-brand\)\s*\{\s*color: #4d6bfe/i)
+  exa.name = null
+  notify(exa)
+  assert.equal(exa.title.data, '工具调用')
+  assert.equal(exa.text.data, 'mcp__exa__search · latest headlines')
   labels.dispose()
-  assert.equal(exa.attributes.has('data-uph-tool-summary'), false)
+  assert.equal(repeated.text.data, 'failed cmd')
+  assert.equal(failed.title.data, '工具调用')
+  assert.equal(failed.separator.getAttribute('data-uph-tool-separator'), null)
+  assert.equal(failed.text.data, error)
+  assert.equal(exa.separator.getAttribute('data-uph-tool-separator'), null)
+  assert.equal(exa.title.data, '工具调用')
   assert.equal(exa.text.data, 'mcp__exa__search · latest headlines')
   assert.equal(highlights.has('uph-mcp-brand'), false)
 })

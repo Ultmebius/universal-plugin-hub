@@ -195,6 +195,7 @@ function setupClientAppHarness(t, { sources, plugins = [], rowsBySource = {}, re
   setTempGlobal('Event', class { constructor(type) { this.type = type } })
   setTempGlobal('Image', class { set src(_) {} })
   setTempGlobal('matchMedia', mockWin.matchMedia)
+  setTempGlobal('getComputedStyle', () => ({ columnGap: String(tabGap) }))
   setTempGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   setTempGlobal('fetch', fetchHandler)
 
@@ -390,6 +391,51 @@ test('computeTabRevealScrollLeft accurately reveals clipped tabs regardless of o
   assert.equal(compute(narrow, wideTab, currentScroll), 92)
 })
 
+test('a same-slot drop returns to the exact origin and waits for both position and surface', async (t) => {
+  const sources = [{ id: 'anthropic', name: 'Anthropic', builtin: true }, { id: 'ocr', name: 'Open Code Review' }]
+  const h = setupClientAppHarness(t, { sources })
+  const position = Promise.withResolvers()
+  const surface = Promise.withResolvers()
+  const overlay = {
+    style: {},
+    getAnimations: ({ subtree }) => {
+      assert.equal(subtree, true)
+      return [{ finished: position.promise }, { finished: surface.promise }]
+    },
+  }
+  const isOverlay = node => node.props.className?.includes('cpm-tab-drag-overlay')
+  const createNodeMock = node => isOverlay(node) ? overlay : h.createNodeMock(node)
+  let renderer
+  await h.act(async () => {
+    renderer = h.TestRenderer.create(h.React.createElement(h.MainSection, { ctx: h.mockCtx }), { createNodeMock })
+  })
+  try {
+    const tab = renderer.root.find(n => n.type === 'button' && n.props.onPointerMove && extractLabel(n.props.children) === 'Open Code Review')
+    const target = h.createNodeMock(tab)
+    const { left, top } = target.getBoundingClientRect()
+    const e = { currentTarget: target, pointerId: 7, pointerType: 'mouse', clientX: left + 30, clientY: top + 15, button: 0, preventDefault() {} }
+    await h.act(async () => {
+      tab.props.onPointerDown(e)
+      await new Promise(resolve => setTimeout(resolve, 220))
+    })
+    const overlays = () => renderer.root.findAll(isOverlay)
+    assert.match(overlays()[0].props.className, /\bis-hovered\b/)
+    assert.equal(overlays()[0].props['aria-hidden'], true)
+    const moved = { ...e, clientX: e.clientX + 10 }
+    await h.act(async () => tab.props.onPointerMove(moved))
+    assert.equal(overlay.style.transform, `translate3d(${left + 10}px, ${top}px, 0)`)
+    await h.act(async () => tab.props.onPointerUp(moved))
+    assert.equal(overlay.style.transform, `translate3d(${left}px, ${top}px, 0)`)
+    await h.act(async () => position.resolve())
+    assert.match(overlays()[0].props.className, /\bis-snapping\b/)
+    await h.act(async () => surface.resolve())
+    assert.equal(overlays().length, 0)
+    assert.doesNotMatch(tab.props.className, /is-placeholder|\bactive\b/)
+  } finally {
+    await h.act(async () => renderer.unmount())
+  }
+})
+
 test('entering ManagePage and refreshing state keeps the scrolled tab position, and clicking clipped tabs or MCP reveals them fully', { timeout: 15000 }, async (t) => {
   const sources = [
     { id: 'anthropic', name: 'Anthropic', builtin: true, width: 84 },
@@ -422,6 +468,12 @@ test('entering ManagePage and refreshing state keeps the scrolled tab position, 
   const findTab = (label) => renderer.root.findAll((n) => n.type === 'button' && String(n.props.className || '').includes('cpm-tab') && extractLabel(n.props.children) === label)[0]
 
   try {
+    // A middle release can land on a source after capture was cancelled.
+    await h.act(async () => {
+      findTab('PPT Master').props.onPointerUp({ button: 1, pointerId: 1 })
+    })
+    assert.doesNotMatch(findTab('PPT Master').props.className, /\bactive\b/)
+
     // 1. Rapid wheel events accumulate cleanly all the way to the end instead of dropping intermediate deltas.
     await h.act(async () => {
       h.tabBarEl.dispatchWheel(110)

@@ -409,12 +409,16 @@ function resolveCaseAEntryDir(sourceId, cache, r, pluginRootMeta, resolveOwnChec
   return { source, dir }
 }
 
+function isPortableManifest(raw) {
+  return /^https:\/\/agent-plugins\.org\//.test(raw?.$schema || '') || Boolean(raw?.extensions?.['com.openai'])
+}
+
 function isPortableRootManifest(dir) {
   const rootPath = join(dir, 'plugin.json')
   if (!existsSync(rootPath)) return false
   try {
     const raw = JSON.parse(readFileSync(rootPath, 'utf8'))
-    return /^https:\/\/agent-plugins\.org\//.test(raw?.$schema || '') || Boolean(raw?.extensions?.['com.openai'])
+    return isPortableManifest(raw)
   } catch { return false }
 }
 
@@ -696,6 +700,11 @@ export function resolveMarketplacePluginDir(sourceId, pluginName) {
 // Keep the selection on the resolved row, never on the shared root manifest.
 // This also prevents a manifest from supplying the hub's internal scope.
 export const SKILL_VARIANT = Symbol('marketplace skill variant')
+const ENCLOSING_TITLE = Symbol('enclosing plugin title')
+
+export function marketplaceEntryTitle(row) {
+  return row?.[SKILL_VARIANT]?.displayName || row?.[ENCLOSING_TITLE]
+}
 
 function declaredPaths(row) {
   const paths = Array.isArray(row.skills) ? row.skills : isDotRelativePath(row.skills) ? [row.skills] : null
@@ -748,6 +757,52 @@ function resolveSkillVariant(row, siblings, dir) {
   return declared ? validSkillPaths(dir, declared) : {paths:null, missing:0}
 }
 
+// The general manifest reader can combine different files or fall back to a
+// marketplace entry. Check ownership before taking a title from any of them.
+function readTitleOwner(dir) {
+  try {
+    const manifests = ['.claude-plugin/plugin.json', '.codex-plugin/plugin.json', 'plugin.json'].map(file => {
+      const path = join(dir, file)
+      return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : undefined
+    })
+    const [claude, codex, root] = manifests
+    const primary = claude ?? (isPortableManifest(root) ? root : codex ?? root)
+    if (manifests.every(raw => raw === undefined)) return null
+    const name = typeof primary?.name === 'string' && primary.name.toLowerCase()
+    // An ambiguous owner stops the search, unlike an empty directory.
+    if (!name || manifests.some(raw => raw !== undefined && (
+      typeof raw?.name !== 'string' || raw.name.toLowerCase() !== name || Array.isArray(raw.plugins)
+    ))) return {}
+    const { displayName } = adaptManifest(primary, {
+      readCodexOverlay: () => codex,
+      readPackageVersion: () => undefined,
+    })
+    return { name, displayName: typeof displayName === 'string' ? displayName.trim() : undefined }
+  } catch { return {} }
+}
+
+// A marketplace may point several entries at a plugin's content subdirectory.
+// Only borrow an authored title from the same plugin inside this checkout.
+// Parent skills, connectors, versions and descriptions stay out of the row.
+function enclosingPluginTitle(cache, dir, id, owners) {
+  const root = resolve(cache)
+  let current = resolve(dir)
+  if (current === root || !isSameOrInsidePath(current, root)) return
+  const ownerOf = path => {
+    if (!owners.has(path)) owners.set(path, readTitleOwner(path))
+    return owners.get(path)
+  }
+  while (current !== root) {
+    const parent = dirname(current)
+    if (parent === current || !isSameOrInsidePath(parent, root)) return
+    current = parent
+    const owner = ownerOf(parent)
+    if (!owner) continue
+    if (owner.name !== id) return
+    if (owner.displayName) return ownerOf(resolve(dir))?.name === id ? owner.displayName : undefined
+  }
+}
+
 export function parseMarketplaceFromDisk(sourceId, cache, names, options = {}) {
   // 1. Check Multi-Plugin Manifest Candidates
   for (const parts of MANIFEST_CANDIDATE_PARTS) {
@@ -764,6 +819,7 @@ export function parseMarketplaceFromDisk(sourceId, cache, names, options = {}) {
           const marketVersion = normalizeVersion(content.metadata?.version) || normalizeVersion(content.version)
           // Group before filtering names, including cold single-entry detail reads.
           const groups = new Map()
+          const titleOwners = new Map()
           const entries = plugins.map(r => {
             const entry = resolveCaseAEntryDir(sourceId, cache, r, pluginRootMeta, resolveOwnCheckout)
             if (entry.dir) {
@@ -786,22 +842,33 @@ export function parseMarketplaceFromDisk(sourceId, cache, names, options = {}) {
               || normalizeVersion(r.extensions?.['com.openai']?.version)
               || normalizeVersion(manifest?.version)
               || marketVersion
+            // The entry's meta object can carry only a description. Keep the child's title in that case.
+            const metaTitle = r.meta?.title || manifest?.meta?.title
             const row = normalizeRow({ ...manifest, ...r,
               version: resolvedVersion,
-              displayName: r.displayName || r.interface?.displayName || manifest?.displayName,
+              displayName: r.displayName || r.interface?.displayName || manifest?.displayName || metaTitle,
               description: r.description || r.interface?.shortDescription || manifest?.description,
             }, sourceId, dir, { ...options, pluginRootMeta })
             const variant = row && resolveSkillVariant(r, groups.get(dir), dir)
+            const brand = manifest?.[GENERATED_DISPLAY_NAME] ? undefined : manifest?.displayName
+            const title = [r.displayName, r.interface?.displayName, r.meta?.title, brand, manifest?.meta?.title]
+              .find(value => typeof value === 'string' && value.trim())
+            const pluginId = typeof manifest?.name === 'string' && manifest.name.toLowerCase()
+            if (row && !title && dir && pluginId && (variant || row.name === pluginId)
+              && !manifest[GENERATED_DISPLAY_NAME] && !manifest[INVALID_PLUGIN_MANIFEST]) {
+              const inherited = enclosingPluginTitle(cache, dir, pluginId, titleOwners)
+              if (inherited) {
+                row[ENCLOSING_TITLE] = inherited
+                row.displayName = inherited
+              }
+            }
             if (variant) {
               row[SKILL_VARIANT] = variant
               row.skillVariant = true
               // An alias identifies the entry. Only an explicit title overrides the shared brand.
-              const brand = manifest?.[GENERATED_DISPLAY_NAME] ? undefined : manifest?.displayName
-              const title = [r.displayName, r.interface?.displayName, r.meta?.title, brand]
-                .find(value => typeof value === 'string' && value.trim())
-              if (title) {
+              if (title || row[ENCLOSING_TITLE]) {
                 // The ID-based fallback in normalizeRow must not replace an installed title.
-                variant.displayName = title.trim()
+                variant.displayName = title?.trim() || row[ENCLOSING_TITLE]
                 row.displayName = variant.displayName
               }
               if (!r.description && !r.interface?.shortDescription && typeof r.meta?.description === 'string') {
@@ -2147,7 +2214,7 @@ export function pluginDetail(sourceId, pluginName, source, rowFallback, { prefer
   // Installed variants carry their own manifest and projection. A catalog
   // refresh alone must not change what an already installed copy advertises.
   const variant = rowFallback?.[SKILL_VARIANT]
-  const entryTitle = variant?.displayName
+  const entryTitle = marketplaceEntryTitle(rowFallback)
   const catalogIcons = rowFallback?.icons
   if (variant && dir === installedDir(pluginName)) rowFallback = undefined
   const plugin = describePlugin(dir, { sourceId, pluginName, source, rowFallback })

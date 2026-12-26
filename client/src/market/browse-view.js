@@ -100,6 +100,7 @@
 		const mcpGridRef = useRef(null);
 		const detailContainerRef = useRef(null);
 		const tabsRef = useRef(null);
+		const tabAutoScrollRef = useRef(null);
 		const tabRefs = useRef({});
 		const [tabsMaskClass, setTabsMaskClass] = useState("");
 		const [gridMaskClass, setGridMaskClass] = useState("");
@@ -271,6 +272,7 @@
 			if (!el) return;
 			const { scrollLeft, scrollWidth, clientWidth } = el;
 			const maxScroll = scrollWidth - clientWidth;
+			if (maxScroll <= 0 || !clientWidth) tabAutoScrollRef.current?.stop();
 			if (maxScroll <= 2) {
 				setTabsMaskClass("");
 				return;
@@ -331,6 +333,7 @@
 			const container = tabsRef.current;
 			const tabEl = tabRefs.current[tabId];
 			if (!container || !tabEl) return;
+			tabAutoScrollRef.current?.stop();
 
 			const baseScroll = (currentTabAnim && currentTabTarget !== null) ? currentTabTarget : container.scrollLeft;
 			const targetScroll = computeTabRevealScrollLeft(container, tabEl, baseScroll);
@@ -340,11 +343,7 @@
 				if (animated) {
 					smoothScrollTabsTo(container, targetScroll, 280, updateTabsMask);
 				} else {
-					if (currentTabAnim) {
-						cancelAnimationFrame(currentTabAnim);
-						currentTabAnim = null;
-					}
-					currentTabTarget = null;
+					stopTabAnimation();
 					container.scrollLeft = targetScroll;
 					tabsScrollLeftRef.current = targetScroll;
 					if (didRestoreTabScrollRef.current) SESSION_STORE.tabsScrollLeft = targetScroll;
@@ -440,8 +439,13 @@
 				tabsScrollLeftRef.current = el.scrollLeft;
 				if (didRestoreTabScrollRef.current) SESSION_STORE.tabsScrollLeft = el.scrollLeft;
 			};
+			tabAutoScrollRef.current = bindTabAutoScroll(el);
 			el.addEventListener("scroll", handler, { passive: true });
-			return () => el.removeEventListener("scroll", handler);
+			return () => {
+				tabAutoScrollRef.current.dispose();
+				tabAutoScrollRef.current = null;
+				el.removeEventListener("scroll", handler);
+			};
 		}, []);
 
 		useEffect(() => {
@@ -453,11 +457,7 @@
 						: tabsScrollLeftRef.current;
 					SESSION_STORE.tabsScrollLeft = final;
 				}
-				if (currentTabAnim) {
-					cancelAnimationFrame(currentTabAnim);
-					currentTabAnim = null;
-					currentTabTarget = null;
-				}
+				stopTabAnimation();
 			};
 		}, []);
 
@@ -504,6 +504,28 @@
 		const snapFinishRef = useRef(null);
 		const dragOverlayRef = useRef(null);
 
+		// Keep the pointer's transform independent of the CSS lift. Write the
+		// landing position even when it equals React's last rendered position:
+		// the pointer may have moved within the same slot since that render.
+		useSafeLayoutEffect(() => {
+			const overlay = dragOverlayRef.current;
+			if (!overlay || !dragState) return;
+			const { currentOverlayX, startOverlayY } = dragLiveRef.current;
+			const { isSnapping, snapTargetX, snapTargetY } = dragState;
+			const x = isSnapping ? snapTargetX : currentOverlayX;
+			const y = isSnapping ? snapTargetY : startOverlayY;
+			overlay.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+			if (!isSnapping || !overlay.getAnimations) return;
+
+			// A quick release can reverse a partial lift. Wait for both the
+			// surface and position, even on a drop with no horizontal travel.
+			const finish = snapFinishRef.current;
+			const animations = overlay.getAnimations({ subtree: true });
+			Promise.allSettled(animations.map(animation => animation.finished)).then(() => {
+				if (snapFinishRef.current === finish) finish?.();
+			});
+		}, [dragState]);
+
 		const stopAutoScroll = useCallback(() => {
 			if (autoScrollRafRef.current) {
 				cancelAnimationFrame(autoScrollRafRef.current);
@@ -541,7 +563,7 @@
 				}
 			}
 			if (dragOverlayRef.current) {
-				dragOverlayRef.current.style.transform = `translate3d(${overlayX}px, ${startOverlayY - 4}px, 0) scale(1.04)`;
+				dragOverlayRef.current.style.transform = `translate3d(${overlayX}px, ${startOverlayY}px, 0)`;
 			}
 			// Pointer tracking stays off React's render path. Only crossing an
 			// insertion boundary needs to render a new surrounding-tab preview.
@@ -550,8 +572,6 @@
 			setDragState((prev) => prev ? {
 				...prev,
 				toIndex: newIdx,
-				overlayX,
-				overlayY: startOverlayY,
 			} : null);
 		}, []);
 
@@ -619,14 +639,19 @@
 			if (dragLiveRef.current.active || dragState) {
 				cancelOrResetDrag();
 			}
-			if (!state.sources.some((item) => item.id !== s.id && tabRefs.current[item.id]?.isConnected)) return;
-
 			const pointerId = e.pointerId;
 			const clientX = e.clientX;
 			const clientY = e.clientY;
 			const targetEl = e.currentTarget;
+			// Pointer capture can clear matches(":hover") while the tab still
+			// paints its hover colors. Carry them through the handoff.
+			const hovered = e.pointerType !== "touch";
 
 			isLongPressTriggeredRef.current = false;
+			// Even a lone, non-reorderable source needs a matching press to select it.
+			dragLiveRef.current.pointerId = pointerId;
+			dragLiveRef.current.sourceId = s.id;
+			if (!state.sources.some((item) => item.id !== s.id && tabRefs.current[item.id]?.isConnected)) return;
 			if (snapTimerRef.current) {
 				clearTimeout(snapTimerRef.current);
 				snapTimerRef.current = null;
@@ -636,8 +661,6 @@
 			dragLiveRef.current.startX = clientX;
 			dragLiveRef.current.startY = clientY;
 			dragLiveRef.current.lastClientX = clientX;
-			dragLiveRef.current.pointerId = pointerId;
-			dragLiveRef.current.sourceId = s.id;
 			dragLiveRef.current.active = false;
 			dragLiveRef.current.isSnapping = false;
 			try { targetEl.setPointerCapture(pointerId); } catch {}
@@ -715,8 +738,7 @@
 					sourceName: s.name,
 					fromIndex: idx,
 					toIndex: idx,
-					overlayX: startOverlayX,
-					overlayY: startOverlayY,
+					hovered,
 					width: draggedWidth,
 					height: draggedHeight,
 					snapTargetX: startOverlayX,
@@ -727,6 +749,10 @@
 
 		const handleTabPointerMove = useCallback((e) => {
 			if (e.pointerId !== dragLiveRef.current.pointerId) return;
+			if ((e.buttons & 4) && !dragLiveRef.current.isSnapping) {
+				cancelOrResetDrag();
+				return;
+			}
 			if (longPressTimerRef.current && !dragLiveRef.current.active) {
 				if (Math.hypot(e.clientX - dragLiveRef.current.startX, e.clientY - dragLiveRef.current.startY) > 8) {
 					clearTimeout(longPressTimerRef.current);
@@ -754,7 +780,7 @@
 					stopAutoScroll();
 				}
 			}
-		}, [startAutoScroll, stopAutoScroll, updateDragPosition]);
+		}, [cancelOrResetDrag, startAutoScroll, stopAutoScroll, updateDragPosition]);
 
 		const tabSelection = useRef(null);
 		useSafeLayoutEffect(() => () => tabSelection.current?.abort(), [isDark, query, sortBy, filter]);
@@ -820,7 +846,7 @@
 
 		const handleTabPointerUp = useCallback((e, s) => {
 			if (dragLiveRef.current.isSnapping) return;
-			if (dragLiveRef.current.pointerId !== null && e?.pointerId !== dragLiveRef.current.pointerId) return;
+			if (dragLiveRef.current.pointerId === null || e?.pointerId !== dragLiveRef.current.pointerId) return;
 			if (longPressTimerRef.current) {
 				clearTimeout(longPressTimerRef.current);
 				longPressTimerRef.current = null;
@@ -855,11 +881,20 @@
 					}
 				}
 
+				// Only the gap left at release matters. Keep small corrections quick
+				// and taper off below 480ms even far outside the tab strip.
+				const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+				const distance = Math.abs(dragLiveRef.current.currentOverlayX - snapX);
+				const travel = Math.max(0, distance - 32);
+				const snapDuration = reducedMotion ? 0 : 240 + Math.round(240 * (1 - Math.exp(-travel / 300)));
 				setDragState((prev) => prev ? {
 					...prev,
 					isSnapping: true,
+					snapDuration,
 					snapTargetX: snapX,
 					snapTargetY: snapY,
+					hovered: e.pointerType !== "touch" && e.clientX >= snapX && e.clientX < snapX + draggedWidth
+						&& e.clientY >= snapY && e.clientY < snapY + prev.height,
 				} : null);
 
 				snapFinishRef.current = () => {
@@ -899,14 +934,13 @@
 					snapTimerRef.current = null;
 					updateTabsMask();
 				};
-				// transitionend is the normal completion path; the timer handles
-				// interrupted transitions and reduced-motion (which has no event).
-				const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-				snapTimerRef.current = setTimeout(() => snapFinishRef.current?.(), reducedMotion ? 0 : 320);
+				// Safety net for hosts without animation promises or a stalled timeline.
+				snapTimerRef.current = setTimeout(() => snapFinishRef.current?.(), reducedMotion ? 0 : snapDuration + 80);
 				return;
 			}
 
-			if (!isLongPressTriggeredRef.current && s) selectSourceTab(s.id);
+			dragLiveRef.current.pointerId = null;
+			if (e.button === 0 && !isLongPressTriggeredRef.current && s && s.id === dragLiveRef.current.sourceId) selectSourceTab(s.id);
 		}, [state.sources, selectSourceTab, setState, showToast, stopAutoScroll, updateTabsMask, updateDragPosition]);
 
 		useEffect(() => {
@@ -1754,7 +1788,7 @@
 
 							if (dragState?.active) {
 								if (isBeingDragged) {
-									tabClassExtra = " is-placeholder";
+									tabClassExtra = dragState.hovered ? " is-placeholder is-hovered" : " is-placeholder";
 								} else {
 									const slotSize = dragLiveRef.current.slotSize || (dragLiveRef.current.draggedWidth ? dragLiveRef.current.draggedWidth + 2 : 60);
 									if (dragState.fromIndex < dragState.toIndex) {
@@ -2133,20 +2167,20 @@
 				}),
 			),
 
-			// ────────────────────────────── Modern Floating Drag Overlay (Zero Container Clipping) ──────────────────────────────
-			dragState?.active && h("div", {
+			// Outside the scrolling mask, with the same typography and contour as the source.
+			dragState?.active && h("button", {
 				ref: dragOverlayRef,
-				className: "cpm-tab-drag-overlay" + (isDark ? " cpm-dark" : ""),
-				onTransitionEnd: (e) => {
-					if (e.target === e.currentTarget && e.propertyName === "transform") snapFinishRef.current?.();
-				},
+				type: "button",
+				tabIndex: -1,
+				"aria-hidden": true,
+				className: "cpm-tab cpm-tab-drag-overlay"
+					+ (dragState.sourceId === activeSourceId && !isMcpTab && !showingUpdates ? " active" : "")
+					+ (dragState.hovered ? " is-hovered" : "")
+					+ (dragState.isSnapping ? " is-snapping" : ""),
 				style: {
-					width: dragState.width || "auto",
-					height: dragState.height || 30,
-					transform: dragState.isSnapping
-						? `translate3d(${dragState.snapTargetX}px, ${dragState.snapTargetY}px, 0) scale(1)`
-						: `translate3d(${dragLiveRef.current.currentOverlayX}px, ${dragLiveRef.current.startOverlayY - 4}px, 0) scale(1.04)`,
-					transition: dragState.isSnapping ? "transform 260ms cubic-bezier(0.16, 1, 0.3, 1)" : "none",
+					width: dragState.width,
+					height: dragState.height,
+					"--cpm-tab-snap-duration": dragState.isSnapping ? `${dragState.snapDuration}ms` : undefined,
 				},
 			},
 				h("span", null, dragState.sourceName)
