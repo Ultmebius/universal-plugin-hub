@@ -56,7 +56,7 @@
 		disposers.push(() => store.dispose());
 		// DSH delivers bundle changes over the remote event bus. Keep the
 		// optional subscription scoped so it follows service reloads.
-		collectDisposer(ctx.inject?.(["remote", "remote.pluginManager"], (scope) => {
+		collectDisposer(ctx.inject?.(["remote", remoteServiceKey(ctx, "pluginManager")], (scope) => {
 			if (typeof scope?.remote?.$on !== "function") return;
 			scope.effect?.(() => scope.remote.$on("plugin-manager/changed", store.invalidate),
 				"universal-plugin-hub: @ plugins remote changes");

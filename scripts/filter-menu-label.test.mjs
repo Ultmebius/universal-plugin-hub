@@ -233,7 +233,7 @@ for (const registered of [true, false]) test(`native MCP badge, disclosure and e
         bind({pluginNavigation:{openBundle:name=>opened.push(name),openList:()=>opened.push('list')},effect(fn){stops.push(fn())}})
         return
       }
-      if (!service.startsWith('remote.')) return
+      if (!service.startsWith('remote:') && !service.startsWith('remote.')) return
       let stop
       bind({ remote, effect(fn) { stop = fn() } })
       return { dispose() { stop?.() } }
@@ -329,6 +329,68 @@ for (const registered of [true, false]) test(`native MCP badge, disclosure and e
   assert.equal(draft.env[0].value, '')
   assert.deepEqual(Array.from(draft.args), ['one two'])
   assert.doesNotMatch(JSON.stringify([...storage]), /credential:EXAMPLE/)
+})
+
+test('DSH 0.4 MCP row click navigates directly via pluginNavigation.openSection without connectors.actions', async (t) => {
+  const streams = {}, stops = [], opened = []
+  let actionMounted = false
+  const server = { id: 'native', name: 'context7', raw: { transport: 'stdio', command: 'node' }, state: 'on' }
+  const remote = {
+    $on: () => () => {},
+    $stream({ name }) {
+      let next
+      return streams[name] = {
+        [Symbol.asyncIterator]() { return this },
+        next() { return new Promise(resolve => { next = resolve }) },
+        emit(value) { next({ done: false, value: { value, accept() {} } }) },
+        dispose() { next?.({ done: true }) }, restart() {},
+      }
+    },
+    pluginManager: { listBundles: async () => ({ ok: true, value: [] }), setBundleEnabled() {} },
+    connectors: { setServerEnabled() {}, removeServer() {}, saveServer: async () => ({ ok: true }) },
+    connectorAccounts: {},
+    mcpManager: {},
+  }
+  const host = {
+    get: key => key === 'layout' ? { panelInfo: { getSnapshot: () => ({ activePanelId: 'plugins' }) }, selectPanel() { opened.push('selectPanel') } } : undefined,
+    onConnectorAction: () => { actionMounted = true },
+    querySelector: () => { throw new Error('DSH 0.4 openSection must not query legacy connectors tab DOM') },
+    effect(fn, label) { if (label.endsWith('MCP list')) stops.push(fn()) },
+    inject([service], bind) {
+      if (service === 'pluginNavigation') {
+        bind({
+          pluginNavigation: {
+            openBundle: name => opened.push(['openBundle', name]),
+            openSection: (sectionId, entryId) => opened.push(['openSection', sectionId, entryId]),
+          },
+          effect(fn) { stops.push(fn()) },
+        })
+        return
+      }
+      if (!service.startsWith('remote:')) return
+      let stop
+      bind({ remote, effect(fn) { stop = fn() } })
+      return { dispose() { stop?.() } }
+    },
+  }
+  const Main = loadMainComponent({
+    sources: [{ id: 'first', name: 'First' }],
+    plugins: [], rows: { first: [] }, mcps: [],
+    host, storage: new Map(),
+    dshRequest: () => ({ available: true, servers: [], revision: '', catalog: [] }),
+  })
+  streams.connectors.emit({ available: true, servers: [server], revision: 'v1' })
+  await flush()
+  let renderer
+  t.after(async () => { await act(() => renderer?.unmount()); stops.forEach(fn => fn()) })
+  await act(async () => { renderer = create(React.createElement(Main), { createNodeMock: makeMockNode }) })
+  await flush()
+  const btn = label => renderer.root.find(n => n.type === 'button' && textOf(n) === label)
+  await act(async () => { await btn('MCP').props.onClick({ detail: 0, stopPropagation() {} }) })
+  const native = renderer.root.findByProps({ 'data-connector-source': 'dsh-custom' })
+  await act(async () => { native.props.onClick({ target: { closest: () => null } }) })
+  assert.equal(actionMounted, true, 'slot registration remains harmlessly wired for DSH 0.3 hosts')
+  assert.deepEqual(opened, [['openSection', 'connectors', 'server:native']])
 })
 
 test('filter menu shows total installed plugin count on 已安装 alongside current source count on 全部插件', async (t) => {

@@ -5551,6 +5551,9 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		try {
 			if (ctx && ctx.theme) {
 				const t = typeof ctx.theme.getTheme === "function" ? ctx.theme.getTheme() : (typeof ctx.theme.current === "string" ? ctx.theme.current : (typeof ctx.theme === "string" ? ctx.theme : null));
+				const scheme = typeof t?.active?.colorScheme === "string" ? t.active.colorScheme.toLowerCase() : null;
+				if (scheme === "dark") return true;
+				if (scheme === "light") return false;
 				if (t === "dark") return true;
 				if (t === "light") return false;
 				if (typeof ctx.theme.isDark === "boolean") return ctx.theme.isDark;
@@ -5561,13 +5564,15 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		try {
 			const html = document.documentElement;
 			const body = document.body;
-			const htmlTheme = (html.getAttribute("data-theme") || "").toLowerCase();
-			const bodyTheme = (body.getAttribute("data-theme") || "").toLowerCase();
+			if (html?.hasAttribute?.("data-ds-dark-theme") || body?.hasAttribute?.("data-ds-dark-theme")) return true;
+
+			const htmlTheme = (html?.getAttribute?.("data-theme") || "").toLowerCase();
+			const bodyTheme = (body?.getAttribute?.("data-theme") || "").toLowerCase();
 			if (htmlTheme === "light" || bodyTheme === "light") return false;
 			if (htmlTheme === "dark" || bodyTheme === "dark") return true;
 
-			if (html.classList.contains("light") || body.classList.contains("light")) return false;
-			if (html.classList.contains("dark") || body.classList.contains("dark")) return true;
+			if (html?.classList?.contains?.("light") || body?.classList?.contains?.("light")) return false;
+			if (html?.classList?.contains?.("dark") || body?.classList?.contains?.("dark")) return true;
 		} catch {}
 
 		// 3. Inspect computed background of settings container or parent elements
@@ -8465,10 +8470,10 @@ progress.cpm-spin-ring::-moz-progress-bar { display: none; }
 		useEffect(() => {
 			const update = () => setIsDark(getEffectiveTheme());
 			const observer = new MutationObserver(update);
-			observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-theme", "style"] });
-			observer.observe(document.body, { attributes: true, attributeFilter: ["class", "data-theme", "style"] });
+			observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-theme", "data-ds-dark-theme", "style"] });
+			observer.observe(document.body, { attributes: true, attributeFilter: ["class", "data-theme", "data-ds-dark-theme", "style"] });
 			if (rootRef.current && rootRef.current.parentElement) {
-				observer.observe(rootRef.current.parentElement, { attributes: true, attributeFilter: ["class", "data-theme", "style"] });
+				observer.observe(rootRef.current.parentElement, { attributes: true, attributeFilter: ["class", "data-theme", "data-ds-dark-theme", "style"] });
 			}
 			return () => observer.disconnect();
 		}, [getEffectiveTheme]);
@@ -9545,6 +9550,35 @@ function groupMcpRows(native, hub, plugins, query, order = []) {
         plugins: plugins.filter(row => matches(row.name, row.owner)),
     };
 }
+// Probe which associated-service separator the host Cordis runtime uses:
+// Cordis 4.2+/4.3+ uses ':' (and exposes reflect.namespace() + props.std),
+// while Cordis 4.1 uses '.'. Always return the key for the requested `name`.
+function remoteServiceKey(ctx, name) {
+    try {
+        const reflect = ctx?.reflect;
+        const props = reflect?.props;
+        if (props && typeof props === 'object') {
+            if (Object.hasOwn(props, 'remote:' + name))
+                return 'remote:' + name;
+            if (Object.hasOwn(props, 'remote.' + name))
+                return 'remote.' + name;
+            for (const key of Object.keys(props)) {
+                if (key.startsWith('remote:'))
+                    return 'remote:' + name;
+                if (key.startsWith('remote.'))
+                    return 'remote.' + name;
+            }
+            // No remote* key declared yet: infer Cordis 4.3+ via `std` or `namespace()`,
+            // otherwise treat a bare reflect.props object as Cordis 4.1.
+            if (Object.hasOwn(props, 'std'))
+                return 'remote:' + name;
+            if (typeof reflect?.namespace !== 'function')
+                return 'remote.' + name;
+        }
+    }
+    catch { /* fall back to Cordis 4.3+ colon separator */ }
+    return 'remote:' + name;
+}
 // DSH 0.3 uses connectors/refused both for non-writes and for saved
 // switches that need a restart. Match only the host's fixed diagnostics.
 // Never forward arbitrary native errors, which may contain credentials.
@@ -9614,7 +9648,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
             }
             else if (nativeKeys.has(row.key)) {
                 const source = editableServers.find(s => s.id === row.entryId);
-                row.canOpenSettings = !!(edit && !row.legacy && row.entryId && navigation?.openList);
+                row.canOpenSettings = !!(edit && !row.legacy && row.entryId && (navigation?.openSection || navigation?.openList));
                 row.canEdit = !!(source?.raw && row.revision && edit?.saveServer);
                 row.canRemove = !!(row.canEdit && !source?.inherited && edit?.removeServer);
                 row.canToggle &&= !!edit?.setServerEnabled;
@@ -9691,7 +9725,7 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
         await Promise.all([readServers(), readBundles()]);
     }
     function bind(name, start) {
-        const fiber = ctx.inject(['remote.' + name, 'remote'], scope => {
+        const fiber = ctx.inject([remoteServiceKey(ctx, name), 'remote'], scope => {
             if (!stopped)
                 scope.effect(() => start(scope), 'universal-plugin-hub: ' + name);
         });
@@ -9945,6 +9979,10 @@ function connectDsh(ctx, publish, fallback, writeFallback) {
                 return false;
             if (live.packageName && navigation?.openBundle) {
                 navigation.openBundle(live.packageName);
+                return true;
+            }
+            if (live.entryId && navigation?.openSection) {
+                navigation.openSection('connectors', 'server:' + live.entryId);
                 return true;
             }
             const nav = navigation;
@@ -18787,7 +18825,7 @@ body[data-ds-dark-theme] .cpm-at-plugin-popover,
 		disposers.push(() => store.dispose());
 		// DSH delivers bundle changes over the remote event bus. Keep the
 		// optional subscription scoped so it follows service reloads.
-		collectDisposer(ctx.inject?.(["remote", "remote.pluginManager"], (scope) => {
+		collectDisposer(ctx.inject?.(["remote", remoteServiceKey(ctx, "pluginManager")], (scope) => {
 			if (typeof scope?.remote?.$on !== "function") return;
 			scope.effect?.(() => scope.remote.$on("plugin-manager/changed", store.invalidate),
 				"universal-plugin-hub: @ plugins remote changes");

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
 import semver from 'semver'
+import { Context } from '@deepseek-ai/cordis'
 
 const read = file => readFileSync(new URL('../' + file, import.meta.url), 'utf8')
 const manifest = JSON.parse(read('package.json'))
@@ -16,9 +17,11 @@ function bridge() {
   return sandbox
 }
 test('both DSH release lines share the installed Cordis and React runtime', () => {
-  for (const version of ['4.1.0','4.2.0-alpha.4','4.2.0']) assert.ok(semver.satisfies(version, manifest.peerDependencies['@deepseek-ai/cordis']), version)
+  for (const version of ['4.1.0','4.2.0-alpha.4','4.2.0','4.3.0']) assert.ok(semver.satisfies(version, manifest.peerDependencies['@deepseek-ai/cordis']), version)
   assert.ok(!semver.satisfies('5.0.0', manifest.peerDependencies['@deepseek-ai/cordis']))
   assert.ok(!manifest.dsh.client.inject.includes('@deepseek-ai/dsh-client-runtime'))
+  assert.ok(manifest.dsh.client.inject.includes('@deepseek-ai/dsh-client-input-trigger'))
+  assert.ok(manifest.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-input-trigger'))
   assert.ok(!manifest.dependencies.react && !manifest.scripts.postinstall)
   assert.ok(!js.includes('name: "plugins.tab"'))
 })
@@ -186,7 +189,10 @@ function fixture() {
     }}
   const clean={}
   const ctx={remote,on:remote.$on,inject([dep,...rest],cb){
-    if (dep.startsWith('remote.')) assert.ok(rest.includes('remote'), 'Cordis requires injection of the parent remote namespace')
+    if (dep.startsWith('remote:') || dep.startsWith('remote.')) {
+      assert.ok(dep.startsWith('remote:'), 'default remote service keys use Cordis 4.3+ colon separator')
+      assert.ok(rest.includes('remote'), 'Cordis requires injection of the parent remote namespace')
+    }
     const host={remote,pluginNavigation:{openBundle:(...args)=>calls.push(['open',...args])},effect:fn=>{clean[dep]=fn()}}
     cb(host)
     return {dispose(){clean[dep]?.()}}
@@ -215,7 +221,7 @@ test('a late bundle service marks the list pending even if the fallback was fast
   const {connectDsh}=bridge()
   let attach, finish
   const pending=[]
-  const ctx={on:()=>()=>{},inject([dep],cb){if(dep==='remote.pluginManager')attach=cb}}
+  const ctx={on:()=>()=>{},inject([dep],cb){if(dep==='remote:pluginManager')attach=cb}}
   const live=connectDsh(ctx,(_rows,_ready,initial)=>pending.push(initial),async()=>demo)
   try {
     await settle()
@@ -478,7 +484,7 @@ test('when the optional UI is unavailable, fallback rows remain visible but cann
   f.streams.connectors.emit(demo)
   await settle()
   assert.equal(f.last().find(r=>r.entryId).canToggle,true)
-  f.clean['remote.connectors']()
+  f.clean['remote:connectors']()
   await settle()
   assert.equal(f.last().find(r=>r.entryId).canToggle,false)
   f.live.dispose()
@@ -686,4 +692,133 @@ test('MCP overview renders official-only, mixed and empty results in existing Hu
   }
   assert.doesNotMatch(view(['C']),/calc\(/)
   assert.match(view([],[],[],true),/没有找到/)
+})
+
+test('remoteServiceKey resolves remote: on real Cordis 4.3 and falls back to remote. on Cordis 4.1-shaped contexts', async () => {
+  const { remoteServiceKey, connectDsh } = bridge()
+  assert.equal(remoteServiceKey(undefined, 'pluginManager'), 'remote:pluginManager')
+  assert.equal(remoteServiceKey({}, 'pluginManager'), 'remote:pluginManager')
+  assert.equal(remoteServiceKey({ reflect: { props: { 'remote.connectors': { type: 'service' } } } }, 'pluginManager'), 'remote.pluginManager')
+  assert.equal(remoteServiceKey({ reflect: { props: { 'remote:connectors': { type: 'service' } } } }, 'pluginManager'), 'remote:pluginManager')
+  assert.equal(remoteServiceKey({ reflect: { props: {} } }, 'pluginManager'), 'remote.pluginManager')
+  assert.equal(remoteServiceKey({ reflect: { props: { std: { type: 'accessor' } } } }, 'pluginManager'), 'remote:pluginManager')
+  assert.equal(remoteServiceKey({ reflect: { props: {}, namespace() {} } }, 'pluginManager'), 'remote:pluginManager')
+
+  // Real Cordis 4.3 Context with remote namespace services
+  const root = new Context()
+  let lastRows = []
+  let streamRef
+  const pluginManager = {
+    listBundles: async () => ({ ok: true, value: [{ name: '@deepseek-ai/dsh-notion', installed: true, enabled: true }] }),
+    setBundleEnabled: async () => ({ ok: true, value: { application: 'applied' } }),
+  }
+  const remote = {
+    pluginManager,
+    connectors: { watchServers() {}, setServerEnabled: async () => ({ ok: true }) },
+    connectorAccounts: { watch() {} },
+    mcpManager: { watch() {} },
+    $on: () => () => {},
+    $stream({ name }) {
+      let take
+      const s = {
+        dispose() { s.closed = true; take?.({ done: true }) },
+        restart() {},
+        [Symbol.asyncIterator]() { return this },
+        next() { return new Promise(r => { take = r }) },
+        emit(value) { take({ done: false, value: { value, accept() {} } }) },
+      }
+      if (name === 'connectors') streamRef = s
+      return s
+    },
+  }
+  root.reflect.provide('remote', remote)
+  root.reflect.provide('remote:pluginManager', pluginManager)
+  root.reflect.provide('remote:connectors', remote.connectors)
+  root.reflect.provide('remote:mcpManager', remote.mcpManager)
+  root.reflect.provide('remote:connectorAccounts', remote.connectorAccounts)
+  assert.equal(remoteServiceKey(root, 'pluginManager'), 'remote:pluginManager')
+  const live = connectDsh(root, rows => { lastRows = rows }, async () => ({ available: false, servers: [], revision: '' }))
+  try {
+    await settle()
+    assert.ok(streamRef, 'connectors stream should bind via remote:connectors on real Cordis 4.3')
+    streamRef.emit(demo)
+    await settle()
+    assert.equal(lastRows.find(r => r.source === 'dsh-official')?.name, 'Notion')
+    assert.equal(lastRows.find(r => r.source === 'dsh-custom')?.name, 'docs')
+  } finally {
+    live.dispose()
+  }
+
+  // Cordis 4.1-shaped context fallback
+  const injectedDeps = []
+  const legacyCtx = {
+    reflect: { props: { 'remote.pluginManager': { type: 'service' } } },
+    on: () => () => {},
+    inject(deps) { injectedDeps.push(deps); return { dispose() {} } },
+  }
+  const legacyLive = connectDsh(legacyCtx, () => {}, async () => ({ available: false, servers: [], revision: '' }))
+  legacyLive.dispose()
+  assert.deepEqual(
+    injectedDeps.filter(d => d.includes('remote')).map(d => d[0]),
+    ['remote.pluginManager', 'remote.connectors', 'remote.mcpManager', 'remote.connectorAccounts'],
+  )
+})
+
+test('custom MCP settings prefer DSH 0.4 pluginNavigation.openSection and fall back to DSH 0.3 openList', async () => {
+  const { connectDsh } = bridge()
+  for (const mode of ['openSectionOnly', 'both', 'openListOnly']) {
+    const calls = []
+    let stream
+    const remote = {
+      connectors: { watchServers() {}, setServerEnabled: async () => ({ ok: true }) },
+      $on: () => () => {},
+      $stream({ name }) {
+        let take
+        const s = {
+          dispose() { take?.({ done: true }) },
+          restart() {},
+          [Symbol.asyncIterator]() { return this },
+          next() { return new Promise(r => { take = r }) },
+          emit(value) { take({ done: false, value: { value, accept() {} } }) },
+        }
+        if (name === 'connectors') stream = s
+        return s
+      },
+    }
+    const pluginNavigation = {
+      openBundle: pkg => calls.push(['openBundle', pkg]),
+      ...(mode !== 'openListOnly' ? { openSection: (...args) => calls.push(['openSection', ...args]) } : {}),
+      ...(mode !== 'openSectionOnly' ? { openList: () => calls.push(['openList']) } : {}),
+    }
+    let lastRows = []
+    const ctx = {
+      remote,
+      on: () => () => {},
+      inject([dep], cb) {
+        if (dep === 'remote:connectors') cb({ remote, effect: fn => fn() })
+        if (dep === 'pluginNavigation') cb({ pluginNavigation, effect: fn => fn() })
+        return { dispose() {} }
+      },
+    }
+    const live = connectDsh(ctx, rows => { lastRows = rows }, async () => ({ available: false, servers: [], revision: '' }))
+    try {
+      stream.emit(demo)
+      await settle()
+      const row = lastRows.find(r => r.entryId === 'row')
+      assert.equal(row.canOpenSettings, true, mode)
+      const ok = live.openSettings(row, (id, openList) => {
+        calls.push(['openServer', id])
+        openList()
+        return true
+      })
+      assert.equal(ok, true, mode)
+      if (mode === 'openListOnly') {
+        assert.deepEqual(calls, [['openServer', 'row'], ['openList']], mode)
+      } else {
+        assert.deepEqual(calls, [['openSection', 'connectors', 'server:row']], mode)
+      }
+    } finally {
+      live.dispose()
+    }
+  }
 })

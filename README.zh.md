@@ -54,7 +54,7 @@ Universal Plugin Hub 为 DSH 扩展插件来源。你可以浏览内置的 Claud
 
 **MCP 管理**：「服务器」同时显示 DSH 原生和 Hub 自有服务器，但配置分别保存。DSH 自建服务器回原生「连接器」页编辑；Hub 自建服务器在 Hub 里编辑，也可以逐个开关工具。已安装的官方连接器、第三方插件提供的服务器分别显示。
 
-Hub 的本地服务（stdio）可填写工作目录，留空时使用默认目录。远程服务支持 Bearer 认证和高级 OAuth。如需从 Codex 或 Claude Code 导入 MCP，请在 DSH 0.3 的连接器页面操作。导入的服务由 DSH 管理，Hub 会同步显示。[DSH 0.3 RC1 连接器文档](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/packages/experimental/client-ui-connectors/README.zh.md)。
+Hub 的本地服务（stdio）可填写工作目录，留空时使用默认目录。远程服务支持 Bearer 认证和高级 OAuth。如需从 Codex 或 Claude Code（DSH 0.4 亦支持 Kimi Code、ZCode、Antigravity）导入 MCP，请在 DSH 0.3 / 0.4 的插件「连接器」页面/分区操作。导入的服务由 DSH 管理，Hub 会同步显示。[DSH 0.4 RC1 连接器文档](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-rc.1/packages/experimental/client-ui-connectors/README.zh.md)。
 
 ![MCP 服务器、连接器与工具管理](https://raw.githubusercontent.com/Ultmebius/universal-plugin-hub/main/assets/MCP.png)
 

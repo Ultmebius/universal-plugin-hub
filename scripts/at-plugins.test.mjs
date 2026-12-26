@@ -3229,3 +3229,66 @@ test('Option A degrades cleanly when sessionTitle service is absent (zero withou
     await root.fiber.dispose()
   }
 })
+
+test('installAtPlugins injects remote:pluginManager on Cordis 4.3+ and falls back to remote.pluginManager on 4.1-shaped ctx', () => {
+  const clientSource = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+  const start = clientSource.indexOf('// DSH connector adapter')
+  const end = clientSource.indexOf('// End DSH connector adapter', start)
+  assert.ok(start !== -1 && end > start)
+  const installStart = clientSource.indexOf('const AT_PLUGINS_ACTIVE_DISPOSE_KEY')
+  assert.ok(installStart !== -1)
+  const installSrc = clientSource.slice(installStart)
+  const fnEnd = installSrc.indexOf('\n\tconst name = "universal-plugin-hub";')
+  assert.ok(fnEnd !== -1)
+  const sandbox = {
+    Map, Set, WeakMap, WeakSet, Array, Object, String, Boolean, Number, RegExp, JSON, Promise, Math, Date, Error,
+    createAtPluginsStore: () => ({ dispose() {}, subscribe: () => () => {}, subscribeTheme: () => () => {}, warm() {}, isDark: () => false, isHydrated: () => true, getByLowerName: () => new Map(), lexicon: () => [], lexiconKey: () => '', invalidate() {} }),
+    AT_PLUGINS_CSS: '',
+    React: { Fragment: Symbol('frag') },
+    h: () => null, useState: v => [v, () => {}], useEffect() {}, useMemo: fn => fn(), useRef: v => ({ current: v }), useSafeLayoutEffect() {},
+    require: () => null,
+    document: undefined,
+    queueMicrotask,
+  }
+  vm.runInNewContext(clientSource.slice(start, end) + '\n' + installSrc.slice(0, fnEnd), sandbox)
+
+  const checkCtx = (reflect) => {
+    const seen = []
+    const dispose = sandbox.installAtPlugins({
+      ...(reflect ? { reflect } : {}),
+      inject(deps) { seen.push(deps); return { dispose() {} } },
+      slots: { inject() { return () => {} }, register() { return () => {} } },
+    })
+    dispose()
+    const match = seen.find(deps => deps.includes('remote'))
+    return match ? Array.from(match) : match
+  }
+
+  assert.deepEqual(checkCtx(undefined), ['remote', 'remote:pluginManager'])
+  assert.deepEqual(checkCtx({ props: { 'remote:pluginManager': { type: 'service' } } }), ['remote', 'remote:pluginManager'])
+  assert.deepEqual(checkCtx({ props: { 'remote.pluginManager': { type: 'service' } } }), ['remote', 'remote.pluginManager'])
+  assert.deepEqual(checkCtx({ props: {} }), ['remote', 'remote.pluginManager'])
+  assert.deepEqual(checkCtx({ props: {}, namespace() {} }), ['remote', 'remote:pluginManager'])
+})
+
+test('isDarkMode reads DSH ThemeSnapshot.active.colorScheme and body[data-ds-dark-theme]', () => {
+  const themeSrc = readFileSync(new URL('../client/src/ui/theme.js', import.meta.url), 'utf8')
+  const mkDoc = (hasDsDark = false, dataTheme = null) => ({
+    documentElement: { getAttribute: () => null, hasAttribute: () => false, classList: { contains: () => false } },
+    body: { getAttribute: attr => attr === 'data-theme' ? dataTheme : null, hasAttribute: attr => hasDsDark && attr === 'data-ds-dark-theme', classList: { contains: () => false } },
+    querySelector: () => null,
+  })
+  const run = (ctx, hasDsDark = false, dataTheme = null) => {
+    const sandbox = { document: mkDoc(hasDsDark, dataTheme), window: { getComputedStyle: () => ({ backgroundColor: 'rgba(0, 0, 0, 0)', color: 'rgb(0, 0, 0)' }), matchMedia: () => ({ matches: false }) } }
+    vm.runInNewContext(themeSrc, sandbox)
+    return sandbox.isDarkMode(ctx)
+  }
+
+  assert.equal(run({ theme: { getTheme: () => ({ active: { id: 'custom', colorScheme: 'dark' } }) } }), true)
+  assert.equal(run({ theme: { getTheme: () => ({ active: { id: 'custom', colorScheme: 'light' } }) } }), false)
+  assert.equal(run({ theme: { getTheme: () => 'dark' } }), true)
+  assert.equal(run({ theme: { isDark: true } }), true)
+  assert.equal(run({}, true), true)
+  assert.equal(run({}, true, 'light'), true)
+  assert.equal(run({}, false), false)
+})

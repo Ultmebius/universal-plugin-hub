@@ -173,10 +173,37 @@ type DshRemote = {
 }
 type DshContext = {
   remote:DshRemote
-  pluginNavigation?: { openBundle?(packageName:string):void, openList?():void }
+  reflect?: { namespace?: unknown, props?: Record<string, unknown> }
+  pluginNavigation?: { openBundle?(packageName:string):void, openList?():void, openSection?(sectionId:string, entryId:string):void }
   on(event:string,fn:()=>void):()=>void
   inject(deps:string[], callback:(ctx:DshContext)=>void):{ dispose():void }
   effect(fn:()=>()=>void, label:string):void
+}
+
+// Probe which associated-service separator the host Cordis runtime uses:
+// Cordis 4.2+/4.3+ uses ':' (and exposes reflect.namespace() + props.std),
+// while Cordis 4.1 uses '.'. Always return the key for the requested `name`.
+function remoteServiceKey(
+  ctx: { reflect?: { namespace?: unknown, props?: Record<string, unknown> } } | null | undefined,
+  name: string,
+): string {
+  try {
+    const reflect = ctx?.reflect
+    const props = reflect?.props
+    if (props && typeof props === 'object') {
+      if (Object.hasOwn(props, 'remote:' + name)) return 'remote:' + name
+      if (Object.hasOwn(props, 'remote.' + name)) return 'remote.' + name
+      for (const key of Object.keys(props)) {
+        if (key.startsWith('remote:')) return 'remote:' + name
+        if (key.startsWith('remote.')) return 'remote.' + name
+      }
+      // No remote* key declared yet: infer Cordis 4.3+ via `std` or `namespace()`,
+      // otherwise treat a bare reflect.props object as Cordis 4.1.
+      if (Object.hasOwn(props, 'std')) return 'remote:' + name
+      if (typeof reflect?.namespace !== 'function') return 'remote.' + name
+    }
+  } catch { /* fall back to Cordis 4.3+ colon separator */ }
+  return 'remote:' + name
 }
 
 // DSH 0.3 uses connectors/refused both for non-writes and for saved
@@ -243,7 +270,7 @@ function connectDsh(ctx:DshContext, publish:(rows:DshRow[],ready:boolean,initial
         row.canOpenSettings=!!navigation?.openBundle
       } else if (nativeKeys.has(row.key)) {
         const source=editableServers.find(s=>s.id===row.entryId)
-        row.canOpenSettings=!!(edit && !row.legacy && row.entryId && navigation?.openList)
+        row.canOpenSettings=!!(edit && !row.legacy && row.entryId && (navigation?.openSection || navigation?.openList))
         row.canEdit=!!(source?.raw && row.revision && edit?.saveServer)
         row.canRemove=!!(row.canEdit && !source?.inherited && edit?.removeServer)
         row.canToggle &&= !!edit?.setServerEnabled
@@ -302,7 +329,7 @@ function connectDsh(ctx:DshContext, publish:(rows:DshRow[],ready:boolean,initial
     await Promise.all([readServers(),readBundles()])
   }
   function bind(name:string, start:(scope:DshContext)=>()=>void) {
-    const fiber=ctx.inject(['remote.'+name, 'remote'],scope=>{
+    const fiber=ctx.inject([remoteServiceKey(ctx, name), 'remote'],scope=>{
       if (!stopped) scope.effect(()=>start(scope),'universal-plugin-hub: '+name)
     })
     disposers.push(()=>fiber?.dispose?.())
@@ -518,6 +545,10 @@ function connectDsh(ctx:DshContext, publish:(rows:DshRow[],ready:boolean,initial
     if (stopped || !live) return false
     if (live.packageName && navigation?.openBundle) {
       navigation.openBundle(live.packageName)
+      return true
+    }
+    if (live.entryId && navigation?.openSection) {
+      navigation.openSection('connectors', 'server:' + live.entryId)
       return true
     }
     const nav=navigation

@@ -83,10 +83,10 @@
 		useEffect(() => {
 			const update = () => setIsDark(getEffectiveTheme());
 			const observer = new MutationObserver(update);
-			observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-theme", "style"] });
-			observer.observe(document.body, { attributes: true, attributeFilter: ["class", "data-theme", "style"] });
+			observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-theme", "data-ds-dark-theme", "style"] });
+			observer.observe(document.body, { attributes: true, attributeFilter: ["class", "data-theme", "data-ds-dark-theme", "style"] });
 			if (rootRef.current && rootRef.current.parentElement) {
-				observer.observe(rootRef.current.parentElement, { attributes: true, attributeFilter: ["class", "data-theme", "style"] });
+				observer.observe(rootRef.current.parentElement, { attributes: true, attributeFilter: ["class", "data-theme", "data-ds-dark-theme", "style"] });
 			}
 			return () => observer.disconnect();
 		}, [getEffectiveTheme]);

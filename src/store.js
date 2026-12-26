@@ -109,7 +109,7 @@ export function safeRmDir(dir, { allowTrash = true, quarantineRoot = trashRoot()
     } catch {}
   }
   try {
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(dir, { recursive: true, force: true, maxRetries: 0, retryDelay: 0 })
     return
   } catch (err) {
     if (allowTrash && quarantineRoot && !isSameOrInsidePath(dir, quarantineRoot) && !isSameOrInsidePath(quarantineRoot, dir)) {
@@ -128,7 +128,7 @@ export function safeRmDir(dir, { allowTrash = true, quarantineRoot = trashRoot()
         } catch {}
         try {
           execFileSync('attrib.exe', ['-r', '-s', '-h', join(dir, '*'), '/s', '/d'], { stdio: 'ignore', windowsHide: true })
-          rmSync(dir, { recursive: true, force: true })
+          rmSync(dir, { recursive: true, force: true, maxRetries: 0, retryDelay: 0 })
           return
         } catch {}
       }

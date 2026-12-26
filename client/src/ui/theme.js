@@ -13,6 +13,9 @@
 		try {
 			if (ctx && ctx.theme) {
 				const t = typeof ctx.theme.getTheme === "function" ? ctx.theme.getTheme() : (typeof ctx.theme.current === "string" ? ctx.theme.current : (typeof ctx.theme === "string" ? ctx.theme : null));
+				const scheme = typeof t?.active?.colorScheme === "string" ? t.active.colorScheme.toLowerCase() : null;
+				if (scheme === "dark") return true;
+				if (scheme === "light") return false;
 				if (t === "dark") return true;
 				if (t === "light") return false;
 				if (typeof ctx.theme.isDark === "boolean") return ctx.theme.isDark;
@@ -23,13 +26,15 @@
 		try {
 			const html = document.documentElement;
 			const body = document.body;
-			const htmlTheme = (html.getAttribute("data-theme") || "").toLowerCase();
-			const bodyTheme = (body.getAttribute("data-theme") || "").toLowerCase();
+			if (html?.hasAttribute?.("data-ds-dark-theme") || body?.hasAttribute?.("data-ds-dark-theme")) return true;
+
+			const htmlTheme = (html?.getAttribute?.("data-theme") || "").toLowerCase();
+			const bodyTheme = (body?.getAttribute?.("data-theme") || "").toLowerCase();
 			if (htmlTheme === "light" || bodyTheme === "light") return false;
 			if (htmlTheme === "dark" || bodyTheme === "dark") return true;
 
-			if (html.classList.contains("light") || body.classList.contains("light")) return false;
-			if (html.classList.contains("dark") || body.classList.contains("dark")) return true;
+			if (html?.classList?.contains?.("light") || body?.classList?.contains?.("light")) return false;
+			if (html?.classList?.contains?.("dark") || body?.classList?.contains?.("dark")) return true;
 		} catch {}
 
 		// 3. Inspect computed background of settings container or parent elements
